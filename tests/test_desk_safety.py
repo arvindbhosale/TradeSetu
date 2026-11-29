@@ -223,7 +223,7 @@ def intraday_engine(tmp_path, **settings):
     clock = Clock("2026-11-16 10:01")
     desk, prices, sent = make_desk(tmp_path, clock, **settings)
     history = pd.concat([candles_for(d, [100.0] * 75) for d in ("2026-11-12", "2026-11-13")])
-    feed = {"bars": pd.concat([history, candles_for("2026-11-16", [100, 101, 102, 103, 104, 105, 106, 107, 108])])}
+    feed = {"bars": pd.concat([history, candles_for("2026-11-16", [100, 100, 100, 100, 100, 100, 100, 100, 108])])}
     engine = AlgoEngine(desk, tmp_path / "algos.json", fetch=lambda s, interval="1d": feed["bars"], now=clock)
     prices["p"] = 108.0
     return engine, desk, prices, clock, feed
@@ -288,7 +288,7 @@ def flat(closes, end):
 
 
 def test_a_daily_trailing_stop_raises_the_gtt_and_never_lowers_it(tmp_path):
-    down, up = [100.0] * 30 + [90.0] * 8, [100.0] * 30 + [90.0] * 8 + [120.0] * 4
+    down, up = [100.0] * 30 + [90.0] * 8, [100.0] * 30 + [90.0] * 8 + [120.0]
     clock = Clock("2026-11-16 16:00")
     desk, prices, _ = make_desk(tmp_path, clock, enforce_trade_window=False)
     feed = {"bars": flat(down, "2026-11-16")}

@@ -34,7 +34,7 @@ def bought(tmp_path):
     engine, prices = engine_for(tmp_path, feed, clock)
     algo_id = engine.create(SPEC)["id"]
     engine.set_enabled(algo_id, True)
-    feed["bars"] = pd.concat([history, candles_for("2026-11-16", [100, 104, 105, 106])])
+    feed["bars"] = pd.concat([history, candles_for("2026-11-16", [100, 100, 100, 106])])
     prices["p"] = 106.0
     engine.tick()
     algo = engine.get(algo_id)

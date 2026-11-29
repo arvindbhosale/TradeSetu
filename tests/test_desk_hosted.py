@@ -269,7 +269,7 @@ def engine(tmp_path, feed, clock, kite=None, **settings):
 
 
 DOWN = [100.0] * 30 + [90.0] * 8          # fast average below slow: flat
-UP = DOWN + [120.0] * 4                   # then crosses above: long
+UP = DOWN + [120.0]                         # then crosses above on the newest candle: a fresh buy signal
 
 
 def new_algo(eng, **changes):
@@ -326,12 +326,13 @@ def test_a_paper_algo_buys_on_a_fresh_signal_and_sells_when_it_ends(tmp_path):
 
 def test_a_new_algo_does_not_join_a_trend_already_running(tmp_path):
     clock = Clock("2026-11-20 16:00")
-    eng = engine(tmp_path, {"bars": series(UP, "2026-11-20")}, clock)
+    eng = engine(tmp_path, {"bars": series(UP + [120.0] * 3, "2026-11-20")}, clock)   # crossed 3 days ago
     algo_id = new_algo(eng)["id"]
     eng.set_enabled(algo_id, True)
     eng.tick()
     algo = eng.get(algo_id)
-    assert algo["position"] == 0 and "fresh entry" in algo["status"] and not eng.desk.journal_rows()
+    assert algo["position"] == 0 and "new buy signal" in algo["status"] and not eng.desk.journal_rows()
+    assert any("3 candles ago" in e["message"] for e in algo["log"])
 
 
 def test_algos_run_only_after_the_close_on_weekdays_and_never_on_a_forming_bar(tmp_path):
