@@ -56,7 +56,7 @@ def bought(tmp_path, **settings):
         engine.tick()
         return engine.get(algo_id)
 
-    algo = at("09:36", [100, 104, 105, 106], 106.0)
+    algo = at("09:36", [100, 100, 100, 106], 106.0)
     assert algo["position"] > 0
     return engine, algo_id, clock, prices, at
 
@@ -74,17 +74,17 @@ def test_an_exit_request_sells_even_with_the_kill_switch_on_and_stops_the_algo(t
 def test_held_entries_block_buys_until_released_but_not_sells(tmp_path):
     feed, clock = {"bars": HISTORY}, Clock("2026-11-16 09:36")
     engine, prices = algo_engine(tmp_path, feed, clock)
-    algo_id = engine.create(SPEC)["id"]
+    algo_id = engine.create({**SPEC, "late_candles": 1})["id"]   # the held signal may still be bought a candle late
     engine.set_enabled(algo_id, True)
     engine.hold_entries(algo_id, "2026-11-16", "test")
-    feed["bars"] = pd.concat([HISTORY, candles_for("2026-11-16", [100, 104, 105, 106])])
+    feed["bars"] = pd.concat([HISTORY, candles_for("2026-11-16", [100, 100, 100, 106])])
     prices["p"] = 106.0
     engine.tick()
     algo = engine.get(algo_id)
     assert algo["position"] == 0 and algo["status"] == "Running: new buys held"
     engine.release_hold(algo_id)
     clock.set("2026-11-16 09:41")
-    feed["bars"] = pd.concat([HISTORY, candles_for("2026-11-16", [100, 104, 105, 106, 107])])
+    feed["bars"] = pd.concat([HISTORY, candles_for("2026-11-16", [100, 100, 100, 106, 107])])
     engine._retry_at.clear()
     engine.tick()
     assert engine.get(algo_id)["position"] > 0

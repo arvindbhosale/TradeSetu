@@ -212,14 +212,14 @@ def test_a_positional_algo_buys_cnc_protects_with_a_gtt_and_carries_overnight(tm
         engine.tick()
         return engine.get(algo_id)
 
-    algo = at("2026-11-16", "09:36", [100, 104, 105, 106], 106.0)
+    algo = at("2026-11-16", "09:36", [100, 100, 100, 106], 106.0)
     assert algo["position"] > 0 and algo["entry_day"] == "2026-11-16"
     assert engine.desk.journal_rows()[0]["product"] == "CNC"
     gtt = engine.desk.paper.gtt(algo["protect"])
     assert gtt["kind"] == "oco" and gtt["stop"] == pytest.approx(102.8, abs=0.05)
     held = algo["position"]
 
-    closes = [100, 104, 105, 106] + [107.0] * 70
+    closes = [100, 100, 100, 106] + [107.0] * 70
     algo = at("2026-11-16", "15:25", closes, 107.0)                   # past the square-off time: still held
     assert algo["position"] == held and not any("square-off" in e["message"] for e in algo["log"])
     clock.set("2026-11-16 20:00")
@@ -243,7 +243,7 @@ def test_a_positional_algo_is_not_sold_by_the_daily_loss_limit_and_its_gtt_can_c
     engine, prices = engine_for(tmp_path, feed, clock)
     algo_id = engine.create(SPEC)["id"]
     engine.set_enabled(algo_id, True)
-    feed["bars"] = pd.concat([history, candles_for("2026-11-16", [100, 104, 105, 106])])
+    feed["bars"] = pd.concat([history, candles_for("2026-11-16", [100, 100, 100, 106])])
     prices["p"] = 106.0
     engine.tick()
     assert engine.get(algo_id)["position"] > 0

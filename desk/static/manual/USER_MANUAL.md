@@ -1058,7 +1058,7 @@ Everything is on one screen. At the top, **What to test** picks the kind of back
 2. **Use of capital per trade %**: how much of the capital each buy uses.
 3. **Entry when and exit when.** Pick a **Strategy** (built-in or one you saved), or **My own rules** to type the rules right here: *Buy when* (entry) and *Sell when* (exit), exactly as on the Strategies tab, time and day rules included. **Save these rules as a strategy** keeps them for later.
 4. For an intraday trade, **Start buying at**, **Stop buying at** and **Sell everything at** set the trading hours for this test (empty = your Settings trade window). A positional trade has no such times.
-5. **Exit rules** (0 means off), below. For a positional trade, **Advanced → Sell after holding this many trading days** sells it at the open of that trading day after the buy (1 = the next session; 0 = no limit).
+5. **Exit rules** (0 means off), below. A buy is made only on a new buy signal, as an algo does (see *Rules every algo follows*); **Advanced → Buy late** allows it a few candles later. For a positional trade, **Advanced → Sell after holding this many trading days** sells it at the open of that trading day after the buy (1 = the next session; 0 = no limit).
 6. Press **Run backtest**.
 
 ### Exit rules: stoploss, target, trailing, re-entry
@@ -1665,6 +1665,8 @@ Open **Activity** to see everything the algo did and why.
 
 ### Rules every algo follows
 
+- **Buys only on a new buy signal.** An algo buys on the candle where the buy signal starts, such as an EMA crossover on the newest finished candle, never into a signal that started candles or days earlier. A new, restarted or edited algo that finds the strategy already saying buy writes when that signal started and waits for the next one. A signal missed while the desk was off, Kite was signed out or the kill switch was on is not bought later. On an intraday trade, candles that finish before the trade window opens do not count. The backtest follows the same rule, so its trades match what the algo would have done.
+- **Advanced → Buy late** allows a buy up to that many candles after the signal candle (0 = only on the signal), but not when the price is already more than the given % above that candle's close. A re-entry after a stoploss is not limited by this.
 - Your risk limits, trade window and kill switch apply to every algo order.
 - A live order counts as a position only after Zerodha reports it filled.
 - An intraday limit order still unfilled after 3 minutes is cancelled.

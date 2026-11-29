@@ -696,6 +696,7 @@
     syncTradeType(form);
   }
   const holdDays = (form) => (form.trade_type.value === "positional" ? Math.max(0, Math.round(Number(form.max_hold_days.value || 0))) : 0);
+  const lateBuy = (form) => ({ late_candles: Math.max(0, Math.round(Number(form.late_candles.value || 0))), late_max_pct: Number(form.late_max_pct.value || 1) });
 
   function syncStockForm() {
     const form = $("#form-bt"), intraday = syncTradeType(form) === "intraday";
@@ -710,7 +711,7 @@
       capital: Number(form.capital.value), allocation_pct: Number(form.allocation_pct.value),
       exits: levels ? null : $("#bt-exits").read(), steps: levels ? null : $("#bt-steps").read(), adds: levels ? null : $("#bt-adds").read() };
     if (own) body.rules = $("#bt-rules").read(); else { body.strategy = form.strategy.value; body.strategy_params = params; }
-    body.trade_type = form.trade_type.value; body.max_hold_days = holdDays(form);
+    body.trade_type = form.trade_type.value; body.max_hold_days = holdDays(form); Object.assign(body, lateBuy(form));
     if (body.trade_type === "intraday") Object.assign(body, { trade_start: form.trade_start.value, trade_end: form.trade_end.value, square_off: form.square_off.value });
     return body;
   }
@@ -884,7 +885,8 @@
         const levels = (state.app.strategies.find((s) => s.key === strategy) || {}).own_levels;
         if (levels) params = { ...params, direction: 1 };          // a stock algo buys only
         await stockAlgo({ symbol: body.symbol, strategy, strategy_params: params, interval: body.interval,
-          trade_type: body.trade_type, max_hold_days: body.max_hold_days || 0, exits: levels ? null : body.exits,
+          trade_type: body.trade_type, max_hold_days: body.max_hold_days || 0, late_candles: body.late_candles || 0,
+          late_max_pct: body.late_max_pct || 1, exits: levels ? null : body.exits,
           steps: levels ? null : body.steps, adds: levels ? null : body.adds });
       } else if (kind === "optimise") {
         await stockAlgo({ symbol: body.symbol, strategy: body.strategy, strategy_params: optimiserPick(result).params, interval: body.interval,
@@ -1587,7 +1589,7 @@
       const levels = (choices().find((s) => s.key === form.strategy.value) || {}).own_levels;
       const body = { name: form.name.value, symbol: form.symbol.value, strategy: form.strategy.value,
         strategy_params: strategyParams, budget: Number(form.budget.value), mode: form.mode.value, interval: form.interval.value,
-        trade_type: form.trade_type.value, max_hold_days: holdDays(form), exits: levels ? null : $("#algo-exits").read(),
+        trade_type: form.trade_type.value, max_hold_days: holdDays(form), ...lateBuy(form), exits: levels ? null : $("#algo-exits").read(),
         steps: levels ? null : $("#algo-steps").read(), adds: levels ? null : $("#algo-adds").read() };
       let saved = false;
       try {
@@ -1658,6 +1660,7 @@
     form.interval.value = a.interval; form.budget.value = a.budget; form.mode.value = a.mode;
     form.trade_type.dataset.chosen = a.trade_type || (a.product === "MIS" ? "intraday" : "positional");
     form.max_hold_days.value = a.max_hold_days || 0; syncTradeType(form);
+    form.late_candles.value = a.late_candles || 0; form.late_max_pct.value = a.late_max_pct || 1;
     $("#algo-exits").load(a.exits || { unit: "pct", stop_loss: a.stop_loss_pct || 0, target: a.target_pct || 0 });
     $("#algo-steps").load(a.steps);
     $("#algo-adds").load(a.adds);

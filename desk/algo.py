@@ -46,7 +46,12 @@ Every order passes the desk's risk checks. Things to know before going live:
 - Yahoo's intraday candles are delayed. A live intraday algo uses Kite's candles
   when the API key has historical data, and refuses to act on stale candles.
 - A live order counts as a position only once Kite reports it filled.
-- A new daily algo waits for a fresh entry signal rather than joining a trend.
+- An algo buys only on a fresh buy signal: on the candle where the signal starts (an EMA crossover on the newest
+  finished candle, say), never into a signal that has stood for a while. A new, restarted or edited algo that finds
+  the strategy already saying buy waits for the next new signal, as the backtest does. Under Advanced, "Buy late"
+  (``late_candles``) allows a buy up to that many candles after the signal candle, unless the price has already
+  risen more than ``late_max_pct`` above that candle's close. A signal missed while the desk was off is not bought
+  late beyond that. A re-entry after a stoploss is not a new signal and is not limited by this.
 """
 
 from __future__ import annotations
@@ -68,6 +73,7 @@ from . import data, market, risk, scalein, scaleout
 from .broker import MIS_MARGIN_PCT, Desk, OrderRejected
 from .kite import KiteError
 from .settings import home
+from .strategies import MAX_LATE_CANDLES, MAX_LATE_PCT, late_entry_check, run_starts, signal_start
 
 logger = logging.getLogger(__name__)
 
@@ -208,6 +214,14 @@ class AlgoEngine:
         except ValueError as exc:
             raise AlgoError(f"{str(exc)[:1].upper()}{str(exc)[1:]}.") from None
         levels.update(target_pct=0.0, stop_loss_pct=0.0)       # kept for algos saved before exit rules
+        late = raw.get("late_candles") or 0
+        if isinstance(late, bool) or not isinstance(late, (int, float)) or late != int(late) \
+                or not 0 <= late <= MAX_LATE_CANDLES:
+            raise AlgoError(f"Buy late must be a whole number of candles from 0 to {MAX_LATE_CANDLES}.")
+        late_pct = raw.get("late_max_pct")
+        late_pct = 1.0 if late_pct in (None, "") else late_pct
+        if isinstance(late_pct, bool) or not isinstance(late_pct, (int, float)) or not 0 < late_pct <= MAX_LATE_PCT:
+            raise AlgoError(f"The late-buy price limit must be above 0 and at most {MAX_LATE_PCT:g}%.")
         try:
             steps = scaleout.from_payload(raw.get("steps"), "stock")
         except ValueError as exc:
@@ -227,6 +241,7 @@ class AlgoEngine:
                 "params": params, "interval": interval, "trade_type": kind, "max_hold_days": int(hold),
                 "product": "CNC" if kind == "positional" else "MIS",
                 "mode": mode, "budget": float(budget), **levels, "exits": exits.as_dict(),
+                "late_candles": int(late), "late_max_pct": float(late_pct),
                 "steps": steps.as_dict() if steps.active else None, "adds": adds.as_dict() if adds.active else None}
 
     @staticmethod
@@ -238,8 +253,12 @@ class AlgoEngine:
         exits = AlgoEngine.rules(algo).text()
         steps = scaleout.of(algo.get("steps")).text("stock")
         adds = scalein.of(algo.get("adds")).text("stock")
+        late = algo.get("late_candles") or 0
+        late_text = (f"buys up to {late} candle{'s' if late > 1 else ''} after a buy signal unless the price is "
+                     f"{algo.get('late_max_pct') or 1.0:g}% past it" if late else "")
         return (f"{algo['strategy_name']} on {algo['symbol']}, ₹{algo['budget']:,.0f}, {algo['mode']}, {kind}; "
-                f"{exits}" + (f"; {steps}" if steps else "") + (f"; {adds}" if adds else ""))
+                f"{exits}" + (f"; {steps}" if steps else "") + (f"; {adds}" if adds else "")
+                + (f"; {late_text}" if late_text else ""))
 
     def create(self, raw: dict) -> dict:
         config = self._config(raw)
@@ -293,7 +312,7 @@ class AlgoEngine:
             algo.update(config)
             if core:
                 # A different stock, strategy or candle is a new algo in all but name: wait for a fresh signal.
-                algo.update(last_bar=None, last_signal=None, seen_flat=False, blocked=False, rearm=None,
+                algo.update(last_bar=None, last_signal=None, seen_flat=False, blocked=False, rearm=None, stale_from=None,
                             peak=None, trail_stop=None, stop_kind=None, stop_level=None, mc=None)
                 self._retry_at.pop(algo_id, None)
             if "mode" in changed and was_enabled:
@@ -645,6 +664,40 @@ class AlgoEngine:
             algo["reentries_left"] = self.rules(algo).reentry
         algo["rearm"] = None
 
+    # -- fresh buy signals ---------------------------------------------------
+
+    def _not_fresh(self, algo: dict, bars: pd.DataFrame, j: int, start: int, counted: int, price: float | None,
+                   fmt: str, why_none: str = "") -> dict | None:
+        """None when the buy signal that began on bar ``start`` may be bought now (after bar ``j``), else the
+        result that says why not. ``counted`` is the bar its age is counted from. Logged once per signal."""
+        late, late_pct = algo.get("late_candles") or 0, algo.get("late_max_pct") or 1.0
+        signal_close = float(bars["Close"].iloc[start]) if start >= 0 else 0.0
+        why = late_entry_check(j - counted if start >= 0 else -1, late, late_pct, signal_close, price)
+        if why is None:
+            algo["stale_from"] = None
+            return None
+        last_bar = bars.index[j].strftime(fmt)
+        key = f"{why}:{bars.index[start].strftime(fmt) if start >= 0 else bars.index[j].strftime('%Y-%m-%d')}"
+        message = None
+        if algo.get("stale_from") != key:
+            algo["stale_from"] = key
+            if why == "none":
+                message = why_none or f"{last_bar}: no new buy signal."
+            elif why == "old":
+                age = j - counted
+                began = bars.index[start].strftime(fmt)
+                since = f"at least the {began} candle (the oldest one read)" if start == 0 else f"the {began} candle"
+                allowed = (f" or up to {late} candle{'s' if late > 1 else ''} after it" if late else "")
+                message = (f"{last_bar}: the strategy has said buy since {since}, {age} candle{'s' if age > 1 else ''} "
+                           f"ago, so this is not a new buy signal. The algo buys only on the candle where a buy "
+                           f"signal starts{allowed}. Waiting for the next one.")
+            else:
+                message = (f"{last_bar}: late buy not taken: the price ₹{price:,.2f} is "
+                           f"{(price / signal_close - 1) * 100:.1f}% above the ₹{signal_close:,.2f} close of the "
+                           f"{bars.index[start].strftime(fmt)} signal candle, more than the {late_pct:g}% allowed.")
+        status = "Running: waiting for today's buy signal" if why == "none" else "Running: waiting for a new buy signal"
+        return self._result(algo, status, True, message)
+
     # -- daily ---------------------------------------------------------------
 
     def _daily(self, algo: dict, force: bool) -> dict:
@@ -694,7 +747,8 @@ class AlgoEngine:
         if not force and (algo["last_bar"] == last_bar or last_bar != today):
             return self._result(algo, "Waiting for today's bar", False)
         try:
-            target = int(self._strategy(algo).positions(bars, algo["params"]).iloc[-1])
+            held = self._strategy(algo).positions(bars, algo["params"])
+            target = int(held.iloc[-1])
         except ValueError as exc:
             return self._result(algo, "Blocked: strategy error", False, f"Strategy error: {exc}")
         close = float(bars["Close"].iloc[-1])
@@ -711,10 +765,6 @@ class AlgoEngine:
             side, reason = "SELL", f"held {limit} day{'s' if limit > 1 else ''}"
             algo["blocked"], algo["rearm"] = True, None
         elif target == 1 and algo["position"] == 0:
-            if not algo["seen_flat"]:
-                return self._result(algo, "Running: waiting for a fresh entry", True,
-                                    f"{last_bar}: strategy is already long. Waiting for it to go flat and signal "
-                                    f"a new entry rather than joining mid-trend.")
             if algo["blocked"] and self._reentry_due(algo, float(bars["High"].iloc[-1])):
                 self._mark_entry(algo, reentry=True)
                 reason = f"{last_bar} re-entry after stoploss"
@@ -725,6 +775,12 @@ class AlgoEngine:
                 return self._result(algo, status, True,
                                     f"{last_bar}: still a buy after the target or stoploss exit{waiting}.")
             else:
+                # Only a fresh signal: the day the strategy turned to buy (sent at the next trade window).
+                j = len(bars) - 1
+                start = signal_start(run_starts(held.to_numpy() > 0), j)
+                stale = self._not_fresh(algo, bars, j, start, start, close, "%Y-%m-%d")
+                if stale:
+                    return stale
                 self._mark_entry(algo, reentry=False)
             side = "BUY"
         elif target == 0 and algo["position"] > 0:
@@ -853,16 +909,11 @@ class AlgoEngine:
             held = strategy.positions(bars, algo["params"])
             target = int(held.iloc[-1])
             # Intraday: a buy latched on an earlier day is not carried into today. Rules with their own buy
-            # condition buy again only when today's latest candle meets it (the backtest does the same).
+            # condition buy again only when today's candles meet it (the backtest does the same).
             signal = getattr(strategy, "entry_signal", None)
             fresh = signal(bars, algo["params"]) if signal and target == 1 and not carry else None
         except ValueError as exc:
             return self._result(algo, "Blocked: strategy error", False, f"Strategy error: {exc}")
-        stale = False
-        if fresh is not None:
-            flat = np.flatnonzero(held.to_numpy() == 0)
-            began = bars.index[flat[-1] + 1] if len(flat) else bars.index[0]
-            stale = began.normalize() < stamp.normalize() and not bool(fresh.iloc[-1])
         close = float(bars["Close"].iloc[-1])
         algo["last_bar"] = last_bar
         algo["last_signal"] = {"bar": last_bar, "target": target, "close": round(close, 2)}
@@ -872,11 +923,10 @@ class AlgoEngine:
             algo["blocked"], algo["rearm"] = False, None
         if target == 0 and algo["position"]:
             return self._send(algo, "SELL", f"{last_bar} signal", fallback_price=price or close)
-        if target == 1 and not algo["position"] and not algo["blocked"] and stale:
-            return self._result(algo, "Running: waiting for today's buy signal", True,
-                                f"{last_bar}: the buy signal is from an earlier day and the buy rules do not hold "
-                                f"now; an intraday trade buys only on today's signal.")
         if target == 1 and not algo["position"] and not algo["blocked"]:
+            stale = self._intraday_not_fresh(algo, bars, held, fresh, carry, minutes, price or close, cfg)
+            if stale:
+                return stale
             if self.desk.settings.get("kill_switch"):
                 return self._result(algo, "Blocked: kill switch is on", False,
                                     f"{last_bar}: BUY signal not taken: the kill switch is on.")
@@ -891,6 +941,30 @@ class AlgoEngine:
             self._mark_entry(algo, reentry=False)
             return self._send(algo, "BUY", f"{last_bar} signal", fallback_price=price or close)
         return self._result(algo, f"Running: {self._holding(algo)}", True)
+
+    def _intraday_not_fresh(self, algo: dict, bars: pd.DataFrame, held: pd.Series, fresh: pd.Series | None,
+                            carry: bool, minutes: int, price: float, cfg: dict) -> dict | None:
+        """The fresh-signal check on intraday candles, counted as the backtest counts it."""
+        j = len(bars) - 1
+        days = bars.index.normalize()
+        first_today = int(np.argmax(days == days[j]))
+        fresh_starts = run_starts(fresh.to_numpy(bool)) if fresh is not None else None
+        target_starts = run_starts(held.to_numpy() > 0)
+        start = signal_start(target_starts, j, fresh_starts, None if carry else first_today)
+        counted = start
+        if start >= 0 and (not carry or cfg["enforce_trade_window"]):
+            # Candles that closed before today's trade window opened do not make a signal late.
+            opens = pd.Timestamp(f"{days[j]:%Y-%m-%d} {cfg['trade_start']}")
+            closes = bars.index[first_today:] + pd.Timedelta(minutes=minutes)
+            inside = np.flatnonzero(closes >= opens)
+            counted = min(max(start, first_today + int(inside[0])) if len(inside) else j, j)
+        if start >= 0 and carry and counted == first_today - 1 and j >= first_today:
+            # A signal on the last candle of a session can be acted on only after today's first candle closes
+            # (the backtest buys at the open): that candle does not make it late.
+            counted = first_today
+        return self._not_fresh(algo, bars, j, start, counted, price, "%Y-%m-%d %H:%M",
+                               f"{bars.index[j]:%Y-%m-%d %H:%M}: the buy signal is from an earlier day and the buy "
+                               f"rules do not hold now; an intraday trade buys only on today's signal.")
 
     # -- mother candle breakout (own price levels) --------------------------------------------------------------
 
@@ -1483,6 +1557,7 @@ _BLANK = {
     "exit_requested": False, "hold_until": None, "trade_type": None, "max_hold_days": 0, "entry_day": None,
     "entry_at": None, "steps": None, "steps_done": 0, "entry_qty": 0,
     "adds": None, "adds_done": 0, "add_stop": None, "first_price": None, "first_qty": 0, "risk0": 0.0, "adds_made": [],
+    "late_candles": 0, "late_max_pct": 1.0, "stale_from": None,
     "mc": None,
 }
 
