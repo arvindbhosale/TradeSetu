@@ -161,25 +161,79 @@ def test_no_lookahead_trades_do_not_change_when_later_candles_do():
     assert full["mother"]["setups"] > 5
 
 
-def test_trend_filter_reads_only_completed_bigger_candles():
-    rows = pad(300, 10)                                              # a steady rise: weekly uptrend
-    bars = frame(rows)
+def wave(n: int, slope: float, start: float = 200.0, amp: float = 25.0, period: int = 30) -> list:
+    """Day candles rising (slope > 0) or falling in waves, so swings form and the structure trend is set."""
+    import math
+
+    rows, prev = [], start
+    for t in range(n):
+        c = start + slope * t + amp * math.sin(2 * math.pi * t / period)
+        rows.append((prev, max(prev, c) + 1, min(prev, c) - 1, c))
+        prev = c
+    return rows
+
+
+def test_trend_filter_is_the_weekly_market_structure_of_finished_weeks():
+    from desk import structure
+
+    bars = frame(wave(300, 0.6))
     side = mc.trend(bars, intraday=False)
     assert side[-2] == 1 and side[0] == 0
-    # The first candle of a week sees only earlier weeks: changing that week's own prices changes nothing for it.
-    changed = bars.copy()
+    weeks = mc.bigger_candles(bars, intraday=False)
+    after_week = dict(zip(weeks.index.to_period("W"), structure.trend_series(weeks), strict=True))
+    word = {"up": 1, "down": -1, None: 0}
+    for k, day in enumerate(bars.index):
+        before = day.to_period("W") - 1                     # the week before this day's week
+        assert side[k] == word[after_week.get(before)]
+    assert mc.trend(frame(wave(300, -0.6)), intraday=False)[-2] == -1
+
+
+def test_trend_filter_never_reads_the_bigger_candle_it_is_part_of():
+    bars = frame(wave(300, 0.6))
+    side = mc.trend(bars, intraday=False)
     week = bars.index.to_period("W")
-    last_week = week == week[-1]
-    changed.loc[last_week, "Close"] = 1.0
-    assert (mc.trend(changed, False)[:-1][last_week] == side[:-1][last_week]).all()
+    this_week = week == week[-1]
+    changed = bars.copy()
+    changed.loc[this_week, ["Open", "High", "Low", "Close"]] = 1.0      # a crash this week: no effect on this week
+    assert (mc.trend(changed, False)[:-1][this_week] == side[:-1][this_week]).all()
+    # A candle in the next week (``after``) reads the week that has now finished.
+    from desk import structure
+
+    nxt = bars.index[-1] + pd.Timedelta(days=7)
+    for candles in (bars, changed):
+        finished = structure.trend_series(mc.bigger_candles(candles, False)).iloc[-1]
+        assert mc.trend(candles, False, after=nxt)[-1] == {"up": 1, "down": -1, None: 0}[finished]
+
+
+def test_intraday_trend_reads_yesterdays_daily_structure_from_day_candles():
+    from desk import structure
+
+    days = frame(wave(300, -0.6, start=400))
+    last = days.index[-1]
+    today = pd.date_range(f"{last:%Y-%m-%d} 09:15", periods=20, freq="5min")
+    bars = pd.DataFrame({"Open": 100.0, "High": 101.0, "Low": 99.0, "Close": 100.5, "Volume": 1}, index=today)
+    expected = {"up": 1, "down": -1, None: 0}[structure.trend_series(days.iloc[:-1]).iloc[-1]]
+    side = mc.trend(bars, intraday=True, bigger=days)
+    assert expected == -1 and (side == expected).all()
+    # Today's own day candle (still forming) is never read.
+    wild = days.copy()
+    wild.iloc[-1] = [9999.0, 9999.0, 9998.0, 9999.0, 1]
+    assert (mc.trend(bars, intraday=True, bigger=wild) == side).all()
+    # Without day candles the days are built from the bars: one day only, so no trend yet.
+    assert (mc.trend(bars, intraday=True) == 0).all()
 
 
 def test_trend_filter_blocks_a_buy_against_a_downtrend():
-    down = [(400 - i, 401 - i, 398 - i, 399 - i) for i in range(260)]
-    rows = down + [(140, 150, 130, 145), (144, 148, 135, 140), (141, 153, 139, 152)] + after(30, 160)
-    assert run(rows, trend=0)["trades"]
+    down = wave(260, -0.6, start=400)
+    base = down[-1][3]
+    mother = [(base, base + 20, base - 20, base + 5), (base + 4, base + 8, base - 5, base)]
+    rows = down + mother + [(base + 1, base + 23, base - 1, base + 22)] + pad(30, base + 40)
+    day = frame(rows).index[len(down)].strftime("%Y-%m-%d")
+    assert [t for t in run(rows, trend=0)["trades"] if t["mother"] == day and t["side"] == "LONG"]
     blocked = run(rows, trend=1)
-    assert blocked["trades"] == [] and blocked["mother"]["against_trend"] == 1
+    assert not [t for t in blocked["trades"] if t["mother"] == day]
+    assert blocked["mother"]["against_trend"] >= 1
+    assert all(t["side"] == "SHORT" for t in blocked["trades"])          # only sells, with the downtrend
 
 
 def test_intraday_setup_does_not_carry_into_the_next_session():
@@ -286,6 +340,44 @@ def test_an_intraday_mother_algo_buys_the_break_at_the_live_price_and_stops_out_
         config_module._config = saved
 
 
+@pytest.mark.parametrize("slope, buys", [(0.6, True), (-0.6, False)])
+def test_an_intraday_mother_algo_takes_the_bigger_trend_from_day_candles(tmp_path, monkeypatch, slope, buys):
+    import tradingagents.dataflows.config as config_module
+    from desk.algo import AlgoEngine
+    from tests.test_desk_positional import make_desk
+    from tests.test_desk_trading import Clock
+
+    saved = _algo_env(tmp_path, monkeypatch)
+    try:
+        flat = [(100.0, 100.0, 100.0, 100.0)] * 75
+        intraday = pd.concat([ohlc("2026-11-12", flat), ohlc("2026-11-13", flat),
+                              ohlc("2026-11-16", [(100, 100, 100, 100)] * 3 + [(100, 104, 96, 101), (101, 103, 97, 100)])])
+        days = pd.DataFrame([{"Open": o, "High": h, "Low": low, "Close": c, "Volume": 1.0}
+                             for o, h, low, c in wave(300, slope)], index=pd.bdate_range(end="2026-11-13", periods=300))
+        asked = []
+
+        def fetch(symbol, interval="1d"):
+            asked.append(interval)
+            return days if interval == "1d" else intraday
+
+        clock = Clock("2026-11-16 09:41")
+        desk, prices = make_desk(tmp_path, clock, price={"p": 100.0})
+        engine = AlgoEngine(desk, tmp_path / "algos.json", fetch=fetch, now=clock)
+        algo_id = engine.create({**MOTHER_SPEC, "strategy_params": {**BASE, "direction": 1, "trend": 1}})["id"]
+        engine.set_enabled(algo_id, True)
+        prices["p"] = 104.5
+        engine.tick()
+        algo = engine.get(algo_id)
+        assert "1d" in asked and "Yahoo day candles" in algo["mc"]["plan"]["trend_from"]
+        assert algo["mc"]["plan"]["trend"] == (1 if slope > 0 else -1)
+        if buys:
+            assert algo["position"] > 0
+        else:
+            assert algo["position"] == 0 and algo["status"] == "Running: bigger trend not up"
+    finally:
+        config_module._config = saved
+
+
 def test_a_daily_mother_algo_reads_finished_days_and_protects_with_a_gtt(tmp_path, monkeypatch):
     import tradingagents.dataflows.config as config_module
     from tests.test_desk_positional import engine_for
@@ -339,3 +431,40 @@ def test_the_backtest_api_warms_up_before_the_start_and_exports(tmp_path):
         assert refused.status_code == 400 and "own stoploss and target" in refused.text
         book = client.post("/api/backtest/export.xlsx", json={"result": {**r, "symbol": "RELIANCE"}, "checks": [], "notes": []})
         assert book.status_code == 200 and book.content[:2] == b"PK"
+
+
+def test_the_intraday_backtest_api_reads_the_bigger_trend_on_day_candles(tmp_path):
+    pytest.importorskip("fastapi")
+    import numpy as np
+    from fastapi.testclient import TestClient
+
+    from desk.server import create_app
+    from desk.settings import Settings
+
+    end = pd.Timestamp.now().normalize() - pd.Timedelta(days=1)
+    sessions = pd.bdate_range(end=end, periods=20)
+    rng = np.random.default_rng(1)
+    parts = []
+    for d in sessions:
+        c = 100 + np.cumsum(rng.normal(0, 0.4, 75))
+        o = np.r_[c[0], c[:-1]]
+        parts.append(pd.DataFrame({"Open": o, "High": np.maximum(o, c) + 0.3, "Low": np.minimum(o, c) - 0.3, "Close": c,
+                                   "Volume": 1000.0},
+                                  index=pd.date_range(d + pd.Timedelta(hours=9, minutes=15), periods=75, freq="5min")))
+    intraday = pd.concat(parts)
+    days = pd.DataFrame([{"Open": o, "High": h, "Low": low, "Close": c, "Volume": 1.0} for o, h, low, c in wave(400, 0.6)],
+                        index=pd.bdate_range(end=end, periods=400))
+    app = create_app(settings=Settings(tmp_path / "settings.json"), token="t0ken",
+                     fetch=lambda s, interval="1d": days if interval == "1d" else intraday)
+    body = {"symbol": "RELIANCE", "start": sessions[5].strftime("%Y-%m-%d"), "end": end.strftime("%Y-%m-%d"),
+            "strategy": "mother_candle", "strategy_params": {"trend": 1, "min_size": 0.5}, "capital": 200_000,
+            "interval": "5m", "trade_type": "intraday"}
+    with TestClient(app, headers={"X-Desk-Token": "t0ken"}) as client:
+        res = client.post("/api/backtest/strategy", json=body)
+        assert res.status_code == 200, res.text
+        r = res.json()
+        off = client.post("/api/backtest/strategy", json={**body, "strategy_params": {"trend": 0, "min_size": 0.5}}).json()
+    assert any("daily market structure" in n and "Yahoo" in n for n in r["mother"]["notes"])
+    # Rising day candles: the daily trend is up, so sell breakouts are not taken; without the filter they are.
+    assert r["trades"] and all(t["side"] == "LONG" for t in r["trades"]) and r["mother"]["against_trend"] > 0
+    assert any(t["side"] == "SHORT" for t in off["trades"])

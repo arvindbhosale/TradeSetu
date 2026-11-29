@@ -1099,9 +1099,13 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         steps = scaleout.from_payload(payload.get("steps"), "stock")
         adds = scalein.from_payload(payload.get("adds"), "stock")
         if own_levels:
+            bigger, bigger_note = own_level_bigger(canonical, interval, strategy, payload.get("strategy_params"),
+                                                   warm_from or start)
             result = own_level_run(canonical, interval, bars, strategy, payload.get("strategy_params"),
                                    replace(params, steps=steps if steps.active else None,
-                                           adds=adds if adds.active else None), benchmark, start)
+                                           adds=adds if adds.active else None), benchmark, start, bigger=bigger)
+            if bigger_note:
+                result["mother"]["notes"].append(bigger_note)
         else:
             result = scalein.run_all(lambda s, a: run_strategy(
                 bars, strategy, payload.get("strategy_params"),
@@ -1112,7 +1116,26 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         result["data_note"], result["data_source"] = source["note"], source
         return result
 
-    def own_level_run(canonical: str, interval: str, bars, strategy, strategy_params, params, benchmark, start: str):
+    def own_level_bigger(canonical: str, interval: str, strategy, strategy_params, first: str):
+        """Day candles for the bigger trend of an intraday mother candle test (the broker first, Yahoo otherwise),
+        and a note saying where they came from. None on day candles (their weeks are built from the candles
+        themselves) or with the trend filter off."""
+        import pandas as pd
+
+        from . import mothercandle, structure
+
+        if interval == "1d" or not strategy.resolve(strategy_params).get("trend"):
+            return None, None
+        since = (pd.Timestamp(first) - pd.Timedelta(days=mothercandle.TREND_DAILY_DAYS)).strftime("%Y-%m-%d")
+        try:
+            days, meta = structure.load(kite, canonical, "1d", datetime.now(), fetch=fetch, start=since)
+        except data.NoData as exc:
+            return None, (f"Day candles for the bigger trend could not be loaded ({str(exc)[:160]}); the trend is read "
+                          f"on days built from the test's own candles, so it is not known for the first weeks.")
+        return days, f"The bigger trend is the daily market structure on {meta['candles']:,} day candles from {meta['name']}."
+
+    def own_level_run(canonical: str, interval: str, bars, strategy, strategy_params, params, benchmark, start: str,
+                      bigger=None):
         """A strategy that trades at its own levels (mother candle): run it, then settle its ambiguous candles on
         smaller candles (your broker first, Yahoo for the days it still keeps) and run it again, at most three times, since
         a settled candle can change which candles come later."""
@@ -1128,7 +1151,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         factors = bars.attrs.get("adjusted") or []
         status = kite.status() if kite.connected else {}
         broker = "Kite" if status.get("broker", "kite") == "kite" else (status.get("broker_label") or "Your broker")
-        result = run_strategy(bars, strategy, strategy_params, params, benchmark, trade_from=start)
+        result = run_strategy(bars, strategy, strategy_params, params, benchmark, trade_from=start, bigger=bigger)
         for _ in range(3):
             wanted = [d for d in dict.fromkeys(t[:10] for t in result["mother"]["unresolved"]) if d not in tried]
             if not wanted or not finer_size:
@@ -1157,7 +1180,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             if not loaded:
                 break
             finer = pd.concat(loaded.values()).sort_index()
-            result = run_strategy(bars, strategy, strategy_params, params, benchmark, finer=finer, trade_from=start)
+            result = run_strategy(bars, strategy, strategy_params, params, benchmark, finer=finer, trade_from=start,
+                                  bigger=bigger)
             if len(tried) >= FINER_DAYS_MAX:
                 break
         label = data.INTERVALS[finer_size]["label"] if finer_size else ""
