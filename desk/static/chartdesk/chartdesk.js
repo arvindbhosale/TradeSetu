@@ -16,6 +16,7 @@ import { mountPaper } from "./paper.js";
 import { mountTrade } from "./trade.js";
 import { mountReplay, whenText } from "./replay.js";
 import { cleanSettings as cleanPatternSettings, mountPatterns } from "./patternpanel.js";
+import { cleanSettings as cleanStructureSettings, mountStructure } from "./structurepanel.js";
 
 /** @typedef {import("./indicators.js").Bar} Bar */
 /** @typedef {import("./drawings.js").Drawing} Drawing */
@@ -161,7 +162,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
     selected: /** @type {string|null} */ (null), drag: /** @type {any} */ (null),
     layoutReady: /** @type {Promise<void>|null} */ (null), saveTimer: /** @type {any} */ (0), touched: false,
     replaying: false, blind: false, blindLabel: /** @type {null|((t: number, clock: boolean) => string)} */ (null), picking: false,
-    patterns: cleanPatternSettings(null),
+    patterns: cleanPatternSettings(null), structure: cleanStructureSettings(null),
   };
 
   /** @param {any} saved */
@@ -174,11 +175,12 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
       .map(cleanActive).filter(Boolean).map((a) => ({ uid: ++uid, .../** @type {any} */ (a) }));
     st.patterns = cleanPatternSettings(s.patterns);
     if (compact) st.patterns = { ...st.patterns, on: false };
+    st.structure = cleanStructureSettings(s.structure);
   }
   function layout() {
     return { venue: st.venue, symbol: st.symbol, tf: st.tf, type: st.type, volume: st.volume,
       indicators: st.active.map((a) => ({ kind: a.kind, params: a.params, colors: a.colors, width: a.width, hidden: a.hidden })),
-      patterns: st.patterns };
+      patterns: st.patterns, structure: st.structure };
   }
   applyLayout({ ...loadLocal(storeKey, defaults), ...(seed || {}) });
   let lastSymbol = st.venue + ":" + st.symbol;
@@ -218,6 +220,9 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
   const patternBtn = h("button", { type: "button", class: "cd-btn", hidden: compact, text: "Patterns", title: "Candle patterns, what followed them on this chart, and a range of likely prices",
     onclick: () => { st.patterns = { ...st.patterns, on: !st.patterns.on }; save(); patterns.changed(); renderControls(); if (st.patterns.on) patternRoot.scrollIntoView({ behavior: "smooth", block: "nearest" }); } });
   const patternRoot = h("section", { class: "panel cd-patterns", hidden: true, "aria-label": "Candle patterns" });
+  const structureBtn = h("button", { type: "button", class: "cd-btn", text: "Structure", title: "Swing highs and lows, break of structure and change of character",
+    onclick: () => { st.structure = { ...st.structure, on: !st.structure.on }; save(); structure.changed(); renderControls(); if (st.structure.on && !compact) structureRoot.scrollIntoView({ behavior: "smooth", block: "nearest" }); } });
+  const structureRoot = h("section", { class: "panel cd-patterns cd-structure", hidden: true, "aria-label": "Market structure" });
   const replayBtn = lite ? null : h("button", { type: "button", class: "cd-btn", text: "Replay", title: "Practise on past candles, shown one at a time", onclick: () => replay.toggleSetup() });
   const replayBar = h("div", { class: "cd-replaybar", role: "toolbar", "aria-label": "Replay controls", hidden: true });
   const replayRoot = h("section", { class: "panel cd-replay", hidden: true, "aria-label": "Replay practice" });
@@ -249,9 +254,9 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
       h("form", { class: "cd-bar", onsubmit: (/** @type {Event} */ e) => { e.preventDefault(); st.symbol = symbolInput.value.trim().toUpperCase(); open(); } },
         venueSeg,
         h("div", { class: "cd-symbol" }, symbolInput, symbolList, h("button", { class: "primary", type: "submit", text: "Show" })),
-        tfSeg, typeSeg, indicatorBtn, drawToggle, patternBtn, replayBtn, popBtn),
+        tfSeg, typeSeg, indicatorBtn, drawToggle, patternBtn, structureBtn, replayBtn, popBtn),
       importPanel, replayBar, head, error, note, extra, loading, chartArea),
-    compact ? null : patternRoot, lite ? null : replayRoot, lite ? null : tradeRoot, lite ? null : paperRoot);
+    compact ? null : patternRoot, compact ? null : structureRoot, lite ? null : replayRoot, lite ? null : tradeRoot, lite ? null : paperRoot);
   root.replaceChildren(compact ? h("div", { class: "cd-compact" }, column, dialog)
     : classic ? h("div", { class: "cd-grid cd-solo" }, column, dialog) : h("div", { class: "cd-grid" }, watchRoot, column, dialog));
 
@@ -286,6 +291,14 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
     format: (v) => (plain() ? "" : "₹") + num(v), when: (t) => (st.blind && st.blindLabel ? st.blindLabel(t, intraday()) : whenText(t, !intraday())),
     heikinAshi: () => st.type === "ha", busyTool: () => !!(st.tool || st.picking || st.drag) });
 
+  const structure = mountStructure(compact ? null : structureRoot, { api, bars: () => st.bars, venue: () => (classic ? "india" : st.venue),
+    symbol: () => st.symbol, tf: () => st.tf, replaying: () => st.replaying,
+    live: () => !st.replaying && !!st.info && st.venue !== "imported" && (st.venue === "crypto" || !!(st.info.session && st.info.session.open)),
+    chart: () => (st.main && st.price ? { main: st.main, price: st.price } : null), settings: () => st.structure,
+    save: (next) => { st.structure = next; save(); structure.changed(); },
+    format: (v) => (plain() ? "" : "₹") + num(v), when: (t) => (st.blind && st.blindLabel ? st.blindLabel(t, intraday()) : whenText(t, !intraday())),
+    blind: () => st.blind, heikinAshi: () => st.type === "ha" });
+
   /** A replay shows its candles: no live feed, its own drawings, the trade and paper panels put away.
    * @param {{ info: any, bars: Bar[], blind: boolean, fresh: boolean, label: (t: number, clock: boolean) => string }} r */
   function enterReplay(r) {
@@ -295,7 +308,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
     st.info = r.info; st.bars = r.bars;
     if (st.bars.length) st.decimals = decimalsFor(st.venue, st.bars[st.bars.length - 1].close);
     if (r.fresh) { st.drawings = []; st.tool = null; st.clicks = []; st.selected = null; }
-    patterns.reset();
+    patterns.reset(); structure.reset();
     error.hidden = true; loading.hidden = true; chartArea.hidden = false;
     const notes = r.info.notes || [];
     note.textContent = notes.join(" "); note.hidden = !notes.length;
@@ -365,6 +378,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
     symbolList.replaceChildren(...list.map(([value, label]) => h("option", { value, label })));
     indicatorBtn.textContent = `Indicators${st.active.length ? ` (${st.active.length})` : ""}`;
     patternBtn.setAttribute("aria-pressed", String(st.patterns.on));
+    structureBtn.setAttribute("aria-pressed", String(st.structure.on));
     renderDrawBar(); renderEditBar(); renderImport(); watch.render();
     if (!lite) { if (st.visible && paperVenue() && !st.replaying) paper.show(); else paper.hide(); }
     if (st.visible && st.info && !st.replaying) trade.show(); else trade.hide();
@@ -811,7 +825,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
       const notes = info.notes || [];
       note.textContent = notes.join(" "); note.hidden = !notes.length;
       st.drawings = []; st.tool = null; st.clicks = []; st.selected = null;
-      patterns.reset();
+      patterns.reset(); structure.reset();
       draw(true);
       startLive();
       renderControls(); paper.symbolChanged(); trade.symbolChanged();
@@ -935,6 +949,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
     trade.chartDrawn();
     replay.chartDrawn();
     patterns.chartDrawn();
+    structure.chartDrawn();
     const n = st.bars.length;
     main.timeScale().setVisibleLogicalRange(keep || { from: Math.max(0, n - 150), to: n + Math.max(4, patterns.room()) });
   }
@@ -1009,7 +1024,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
       if (made && r) fillIndicator(a, made, r);
     });
     st.results = results; index(results);
-    patterns.update();
+    patterns.update(); structure.update();
     describe(null); renderHead();
   }
 
@@ -1039,7 +1054,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
         shade(a, r);
       });
       st.results = results; index(results);
-      describe(null); renderHead(); trade.priceChanged(); patterns.update();
+      describe(null); renderHead(); trade.priceChanged(); patterns.update(); structure.update();
       if (st.selected) renderPlanOnly();
     });
   }

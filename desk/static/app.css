@@ -398,3 +398,13 @@ table.tax-statement tr.section th { text-align: left; background: var(--surface-
 table.tax-statement tr.strong td { font-weight: 700; }
 table.tax-statement td:first-child { white-space: normal; min-width: 220px; }
 .tax-loss { align-items: flex-end; }
+
+/* Market structure (Market tools) */
+.st-cell { min-width: 9rem; line-height: 1.35; }
+.st-cell .hint { font-size: 12px; margin: 0; }
+tr.st-sub td:first-child { padding-left: 1.5rem; color: var(--text2); }
+.st-verdict { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line-strong); white-space: nowrap; }
+.st-verdict.v-more { color: var(--good); border-color: var(--good); }
+.st-verdict.v-less { color: var(--bad); border-color: var(--bad); }
+.st-verdict.v-maybe_more, .st-verdict.v-maybe_less { border-style: dashed; }
+.st-verdict.v-few { color: var(--muted); }
