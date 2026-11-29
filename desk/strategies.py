@@ -78,6 +78,57 @@ class Strategy:
                 "markets": list(self.markets), "legend": self.legend, "note": self.note}
 
 
+# -- fresh buy signals -----------------------------------------------------------
+# A buy is taken only on the candle where the buy signal starts (or a few candles after it, when the user allows a
+# late entry), never into a signal that has stood for days. The backtest and the live algos both use these, so an algo
+# started mid-trend waits for the next new signal exactly as the backtest would.
+
+MAX_LATE_CANDLES = 20
+MAX_LATE_PCT = 20.0
+
+
+def run_starts(flags) -> np.ndarray:
+    """For each bar, the index of the bar where the run of True ending there began; -1 where it is False."""
+    a = np.asarray(flags, dtype=bool)
+    if not len(a):
+        return np.zeros(0, dtype=int)
+    idx = np.arange(len(a))
+    begins = np.where(a & ~np.r_[False, a[:-1]], idx, -1)
+    return np.where(a, np.maximum.accumulate(begins), -1)
+
+
+def signal_start(target_starts: np.ndarray, j: int, fresh_starts: np.ndarray | None = None,
+                 session_first: int | None = None) -> int:
+    """The bar where the buy signal standing on bar ``j`` began, or -1 when there is none to take.
+
+    ``session_first`` (intraday trades only) is the first bar of the session the order goes into. A signal that
+    began in an earlier session was squared off at its close and is not bought again, unless the strategy has its
+    own buy condition (``fresh_starts``) and that holds on today's candles: then the signal starts where it began
+    holding today."""
+    if j < 0 or target_starts[j] < 0:
+        return -1
+    start = int(target_starts[j])
+    if session_first is None or start >= session_first:
+        return start
+    if j < session_first or fresh_starts is None or fresh_starts[j] < 0:
+        return -1
+    return max(int(fresh_starts[j]), session_first)
+
+
+def late_entry_check(age: int, late_candles: int, late_max_pct: float, signal_close: float,
+                     price: float | None) -> str | None:
+    """None when a buy may be taken ``age`` candles after the candle where its signal began (0: right after it),
+    else why not: "old" (more candles have passed than allowed) or "ran" (the price has run too far past the
+    signal candle's close for a late buy). A negative age means there is no signal: "none"."""
+    if age < 0:
+        return "none"
+    if age > late_candles:
+        return "old"
+    if age > 0 and price and signal_close > 0 and price > signal_close * (1 + late_max_pct / 100):
+        return "ran"
+    return None
+
+
 def _rsi(close: pd.Series, period: int) -> pd.Series:
     delta = close.diff()
     gain = delta.clip(lower=0).ewm(alpha=1 / period, adjust=False, min_periods=period).mean()
@@ -298,7 +349,8 @@ STRATEGIES: dict[str, Strategy] = {s.key: s for s in (
              (Param("fast", "Fast EMA", 9, 2, 100), Param("slow", "Slow EMA", 21, 5, 300)), vwap_trend, intraday_only=True),
     Strategy("orb", "Opening range breakout (intraday)", "Buy a close above the high of the first minutes after 09:15; out below its low.",
              (Param("minutes", "Opening range (minutes)", 15, 5, 120),), opening_range_breakout, intraday_only=True),
-    Strategy("buy_hold", "Buy and hold", "Buy on the first day and hold. The baseline.", (), buy_hold),
+    Strategy("buy_hold", "Buy and hold", "Buy on the first day and hold. The baseline.", (), buy_hold,
+             entries=buy_hold),     # always a buy: an intraday run buys again each morning
 )}
 
 

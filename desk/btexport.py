@@ -65,6 +65,8 @@ SETTING_WORDS = {
     "slippage_bps": ("Slippage (basis points)", "num"), "slippage_pct": ("Slippage", "pct"),
     "risk_free_rate_pct": ("Safe rate (risk-free) a year", "pct"), "exchange": ("Exchange", "text"),
     "intraday": ("Intraday", "yes"), "positional": ("Positional", "yes"), "max_hold_days": ("Holding limit (days, 0 = none)", "num"),
+    "late_candles": ("Buy late, up to this many candles after the signal", "num"),
+    "late_max_pct": ("...unless the price is this far above the signal candle", "pct"),
     "trade_start": ("Buy from", "text"), "trade_end": ("Buy until", "text"), "square_off": ("Sell everything at", "text"),
     "trade_type": ("Trade type", "text"), "direction": ("Direction", "text"), "lots": ("Lots", "num"),
     "lot_size": ("Lot size", "num"), "margin_pct": ("Margin", "pct"), "stop_pct": ("Stoploss on the whole trade", "pct"),

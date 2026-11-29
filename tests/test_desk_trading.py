@@ -353,7 +353,7 @@ def test_a_live_gtt_reaches_kite_with_the_right_legs(tmp_path):
 # -- algos: the daily queue and intraday --------------------------------------------
 
 DOWN = [100.0] * 30 + [90.0] * 8
-UP = DOWN + [120.0] * 4
+UP = DOWN + [120.0]                         # then crosses above on the newest candle: a fresh buy signal
 
 
 def algo_engine(tmp_path, feed, clock, **settings):
@@ -431,7 +431,7 @@ def test_an_intraday_algo_enters_in_the_window_takes_its_target_and_squares_off(
 
     algo = at("09:26", [100, 104], 104.0)                    # a BUY signal at 09:25, before the window
     assert algo["position"] == 0 and "outside the entry window" in algo["status"]
-    algo = at("09:36", [100, 104, 105, 106], 106.0)          # still long by the strategy, window open
+    algo = at("09:31", [100, 104, 105], 106.0)               # still long, and the first candle the window counts
     assert algo["position"] == 50_000 // market.round_to_tick(106.0 * 1.003, "BUY") and algo["average_price"] == 106.0
     row = engine.desk.journal_rows()[0]
     assert row["product"] == "MIS" and row["source"] == "algo:Intra"
@@ -443,7 +443,7 @@ def test_an_intraday_algo_enters_in_the_window_takes_its_target_and_squares_off(
 
     algo = at("10:36", [100, 104, 105, 106, 106.5, 108] + [90.0] * 10, 90.0)
     assert algo["position"] == 0 and not algo["blocked"]     # the strategy went flat: the block lifts
-    closes = [100, 104, 105, 106, 106.5, 108] + [90.0] * 20 + [95.0, 99.0, 104.0, 109.0]
+    closes = [100, 104, 105, 106, 106.5, 108] + [90.0] * 20 + [90.0, 90.0, 90.0, 109.0]
     algo = at("11:46", closes, 109.0)                        # a fresh cross
     assert algo["position"] > 0 and not algo["blocked"]
     held = algo["position"]
@@ -463,7 +463,7 @@ def test_an_intraday_algo_stops_out_and_refuses_stale_candles(tmp_path):
                              "strategy_params": {"fast": 2, "slow": 5}, "budget": 50_000, "mode": "paper",
                              "interval": "5m", "stop_loss_pct": 1})["id"]
     engine.set_enabled(algo_id, True)
-    feed["bars"] = pd.concat([history, candles_for("2026-11-16", [100, 101, 102, 103, 104, 105, 106, 107, 108])])
+    feed["bars"] = pd.concat([history, candles_for("2026-11-16", [100, 100, 100, 100, 100, 100, 100, 100, 108])])
     prices["p"] = 108.0
     engine.tick()
     assert engine.get(algo_id)["position"] > 0
@@ -599,7 +599,7 @@ def test_an_intraday_algo_reenters_when_the_price_comes_back_after_a_points_stop
                              "strategy_params": {"fast": 2, "slow": 5}, "budget": 50_000, "mode": "paper", "interval": "5m",
                              "exits": {"unit": "points", "stop_loss": 2, "reentry": 1}})["id"]
     engine.set_enabled(algo_id, True)
-    feed["bars"] = pd.concat([history, candles_for("2026-11-16", [100, 101, 102, 103, 104, 105, 106, 107, 108])])
+    feed["bars"] = pd.concat([history, candles_for("2026-11-16", [100, 100, 100, 100, 100, 100, 100, 100, 108])])
     prices["p"] = 108.0
     engine.tick()
     entry = engine.get(algo_id)["average_price"]

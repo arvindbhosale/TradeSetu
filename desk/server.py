@@ -919,6 +919,17 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             raise ValueError("Sell after (days held) must be a whole number of days")
         return int(value)
 
+    def late_of(payload: dict) -> dict:
+        """Buy late: up to this many candles after a buy signal, unless the price has run this % past it."""
+        late = payload.get("late_candles") or 0
+        if isinstance(late, bool) or not isinstance(late, (int, float)) or late != int(late):
+            raise ValueError("Buy late must be a whole number of candles")
+        pct = payload.get("late_max_pct")
+        pct = 1.0 if pct in (None, "") else pct
+        if isinstance(pct, bool) or not isinstance(pct, (int, float)):
+            raise ValueError("The late-buy price limit must be a number")
+        return {"late_candles": int(late), "late_max_pct": float(pct)}
+
     @app.post("/api/backtest/strategy")
     def backtest_strategy(payload: dict):
         payload = body_of(payload)
@@ -945,7 +956,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             risk_free_rate_pct=cfg["risk_free_rate_pct"],
             exchange="BSE" if canonical.endswith(".BO") else "NSE",
             intraday=interval != "1d", positional=trade_type_of(payload, interval) == "positional",
-            max_hold_days=hold_days_of(payload), trade_start=str(payload.get("trade_start") or cfg["trade_start"]),
+            max_hold_days=hold_days_of(payload), **late_of(payload),
+            trade_start=str(payload.get("trade_start") or cfg["trade_start"]),
             trade_end=str(payload.get("trade_end") or cfg["trade_end"]),
             square_off=str(payload.get("square_off") or cfg["square_off"]),
         )
@@ -2294,7 +2306,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                                 slippage_bps=cfg["slippage_bps"], risk_free_rate_pct=cfg["risk_free_rate_pct"],
                                 exchange="BSE" if canonical.endswith(".BO") else "NSE", intraday=interval != "1d",
                                 positional=trade_type_of(payload, interval) == "positional",
-                                max_hold_days=hold_days_of(payload),
+                                max_hold_days=hold_days_of(payload), **late_of(payload),
                                 trade_start=cfg["trade_start"], trade_end=cfg["trade_end"], square_off=cfg["square_off"])
         params.validate()
         from .optimiser import grid

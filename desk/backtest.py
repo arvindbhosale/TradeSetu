@@ -6,11 +6,17 @@ How a run trades, so its figures can be read for what they are:
 - Trade type. **Intraday** (intraday candles only, MIS charges): entries only
   inside the trade window, and whatever is open is sold at the square-off time;
   nothing is carried overnight, a buy signal included: rules that latched a buy on an earlier day buy again
-  only when today's candles meet the buy rules. **Positional** (any candle; day candles are always
+  only when today's candles meet the buy rules; other strategies wait for a new buy signal. **Positional** (any candle; day candles are always
   positional): no trade window and no square-off, the position is held across
   days until the strategy, the stoploss, the target or the holding limit closes
   it, with delivery (CNC) charges. A positional trade bought and sold the same
   day is charged at intraday rates, as the exchange treats it.
+- A buy is taken only on a fresh buy signal: at the open after the candle where the signal starts, never into a
+  signal that has stood for a while (an algo started mid-trend does the same). ``late_candles`` allows a buy up to
+  that many candles after the signal candle, unless the price has already risen more than ``late_max_pct`` above
+  that candle's close. On an intraday trade the candles before the trade window opens do not count, and a signal
+  carried over from an earlier session counts only if the strategy's own buy rules hold again today. A re-entry
+  after a stoploss is not a new signal and is not limited by this.
 - An optional holding limit (``max_hold_days``) sells a positional trade at the
   open of the given trading day after the buy: 1 is the next session.
 - Fills are at the open, worse by ``slippage_bps``; a stoploss or target fills
@@ -56,7 +62,14 @@ from .charges import DEFAULT_SCHEDULE, ChargeSchedule, order_charges
 from .risk import ExitRules
 from .scalein import Adds, stop_price
 from .scaleout import NONE as NO_STEPS, Steps
-from .strategies import STRATEGIES
+from .strategies import (
+    MAX_LATE_CANDLES,
+    MAX_LATE_PCT,
+    STRATEGIES,
+    late_entry_check,
+    run_starts,
+    signal_start,
+)
 
 TRADING_DAYS = 252
 
@@ -78,6 +91,8 @@ class BacktestParams:
     trade_start: str = "09:30"         # first entry of the day (intraday trades)
     trade_end: str = "15:00"           # no entries from here on (intraday trades)
     square_off: str = "15:00"          # open intraday positions are closed at this time
+    late_candles: int = 0              # buy up to this many candles after the buy signal's candle; 0 = only right after it
+    late_max_pct: float = 1.0          # ...but not once the price is more than this % above that candle's close
     steps: Steps | None = None         # book profit in steps: part of the shares sold at each profit level
     adds: Adds | None = None           # add to winners: more shares bought at each profit level
 
@@ -119,6 +134,11 @@ class BacktestParams:
         if isinstance(self.max_hold_days, bool) or not isinstance(self.max_hold_days, int) \
                 or not 0 <= self.max_hold_days <= 2000:
             raise ValueError("Sell after (days held) must be a whole number of days from 0 (no limit) to 2000")
+        if isinstance(self.late_candles, bool) or not isinstance(self.late_candles, int) \
+                or not 0 <= self.late_candles <= MAX_LATE_CANDLES:
+            raise ValueError(f"Buy late must be a whole number of candles from 0 to {MAX_LATE_CANDLES}")
+        if not 0 < self.late_max_pct <= MAX_LATE_PCT or not math.isfinite(self.late_max_pct):
+            raise ValueError(f"The late-buy price limit must be above 0 and at most {MAX_LATE_PCT:g}%")
         if self.max_hold_days and not self.holds_overnight:
             raise ValueError("A holding limit in days needs a positional trade: intraday trades close the same day")
         if self.holds_overnight:
@@ -178,13 +198,24 @@ def run_strategy(bars: pd.DataFrame, strategy, strategy_params: dict | None = No
                                               (params.trade_start, params.trade_end, params.square_off))
 
     target = strategy.positions(bars, resolved).to_numpy()
-    # Intraday: a buy signal latched in an earlier session is not carried into today. Rules with their own buy
-    # condition (custom rules) buy only on a candle of today where that condition holds again, or after the
-    # position has gone flat and signalled anew. Strategies without one keep their position as the signal.
+    # Buys only on a fresh signal. Intraday: a buy signal latched in an earlier session is not carried into today.
+    # Rules with their own buy condition (custom rules) buy only on a candle of today where that condition holds
+    # again, or after the position has gone flat and signalled anew; strategies without one wait for a new signal.
     signal = getattr(strategy, "entry_signal", None)
     fresh = signal(bars, resolved) if signal and same_day_only else None
-    fresh = None if fresh is None else fresh.to_numpy(bool)
-    carried = False
+    fresh_starts = None if fresh is None else run_starts(fresh.to_numpy(bool))
+    target_starts = run_starts(target > 0)
+    if same_day_only:
+        # Per bar: the first bar of its session, and the candle before the first one inside today's trade window
+        # (candles closed before the window opens do not make a signal late).
+        firsts = np.r_[True, days[1:] != days[:-1]]
+        session_first = np.maximum.accumulate(np.where(firsts, np.arange(len(bars)), 0))
+        day_number = np.cumsum(firsts) - 1
+        opened: dict[int, int] = {}
+        for k, t in enumerate(times):
+            if t >= window_start:
+                opened.setdefault(int(day_number[k]), k)
+        window_from = np.array([opened.get(int(d), len(bars)) for d in day_number])
     opens, highs, lows, closes = (bars[c].to_numpy(float) for c in ("Open", "High", "Low", "Close"))
     dates = bars.index
     slip = params.slippage_bps / 10_000
@@ -339,13 +370,13 @@ def run_strategy(bars: pd.DataFrame, strategy, strategy_params: dict | None = No
     for i in range(len(bars)):
         want = target[i - 1] if i > 0 else 0
         if want == 0:
-            blocked, rearm, carried = False, None, False
+            blocked, rearm = False, None
         held_before = qty > 0
         may_enter = True
         if same_day_only:
             new_day = i == 0 or days[i] != days[i - 1]
             if new_day:
-                blocked, rearm, carried = False, None, bool(want)
+                blocked, rearm = False, None
                 if held_before:                      # never carried overnight: sold at the last close
                     close_trade(i - 1, closes[i - 1] * (1 - slip), "square-off")
                     equity[i - 1] = cash
@@ -354,8 +385,14 @@ def run_strategy(bars: pd.DataFrame, strategy, strategy_params: dict | None = No
                 close_trade(i, opens[i] * (1 - slip), "square-off")
                 held_before = False
             may_enter = window_start <= times[i] < window_end
-            if carried and fresh is not None and not (fresh[i - 1] and days[i - 1] == days[i]):
-                may_enter = False            # yesterday's signal: wait for today's candles to say buy again
+        # A new buy only on a fresh signal (see the module notes); re-entries after a stoploss are not limited by it.
+        fresh_buy = False
+        if want == 1 and i > 0:
+            start = (signal_start(target_starts, i - 1, fresh_starts, int(session_first[i])) if same_day_only
+                     else signal_start(target_starts, i - 1))
+            counted = min(max(start, int(window_from[i]) - 1), i - 1) if start >= 0 and same_day_only else start
+            fresh_buy = start >= 0 and late_entry_check(i - 1 - counted, params.late_candles, params.late_max_pct,
+                                                        closes[start], opens[i]) is None
 
         # 0. The holding limit: sold at this session's first open once the trade has been held long enough.
         if held_before and max_hold and sessions[i] - sessions[entry_index] >= max_hold:
@@ -376,7 +413,8 @@ def run_strategy(bars: pd.DataFrame, strategy, strategy_params: dict | None = No
             if fill is not None and buy(i, fill * (1 + slip), again=True):
                 reentries_left, rearm = rearm["left"] - 1, None
                 reentries += 1
-        elif not held_before and qty == 0 and want == 1 and not blocked and may_enter and buy(i, opens[i] * (1 + slip)):
+        elif (not held_before and qty == 0 and want == 1 and not blocked and may_enter and fresh_buy
+              and buy(i, opens[i] * (1 + slip))):
             reentries_left = rules.reentry
 
         # 2. Stoploss, profit steps and target on a position held through today.
