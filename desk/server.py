@@ -102,6 +102,7 @@ from .scanner import Scanner
 from .sectors import Sectors
 from .settings import Settings, home
 from .stockinfo import stock_view
+from .structwatch import StructureWatch
 from .supervisor import Supervisor
 from .ticker import Ticker
 from .tradenotes import MISTAKES, TradeNotes
@@ -253,6 +254,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                                                                                else "AI reading is off")),
                            revenue=order_revenue, is_trading_day=reminder.is_trading_day)
     algos.extra_ticks.append(order_wins.tick)
+    structure_watch = StructureWatch(kite, desk.notifier, fetch=fetch, is_trading_day=reminder.is_trading_day)
+    algos.extra_ticks.append(structure_watch.tick)
     local_hosts = ("127.0.0.1", "localhost", "::1", "testserver")
     allowed = {h.strip().lower() for h in (allowed_hosts or []) if h.strip()}
 
@@ -269,6 +272,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     app.state.supervisor = supervisor
     app.state.reminder, app.state.remembered = reminder, remembered
     app.state.order_wins = order_wins
+    app.state.structure_watch = structure_watch
 
     def _secure(request: Request) -> bool:
         return request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
@@ -769,6 +773,120 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             raise HTTPException(409, "A scan is running. Try again in a minute.")
         now = market.now_ist()
         return order_wins.report("morning" if now.hour < 12 else "evening")
+
+    # -- market structure: the scanner, one symbol on every timeframe, and the study ------------------------
+    @app.get("/api/structure")
+    def structure_view():
+        return finite(structure_watch.view())
+
+    @app.put("/api/structure")
+    def structure_configure(payload: dict):
+        return finite(structure_watch.configure(body_of(payload)))
+
+    @app.post("/api/structure/scan")
+    def structure_scan():
+        return {"started": structure_watch.scan_now(), "busy": structure_watch.busy()}
+
+    @app.get("/api/structure/symbol")
+    def structure_symbol(symbol: str = "", width: int = 3, atr_mult: float = 1.0, atr_period: int = 14,
+                         confirm: str = "close"):
+        """One symbol on 15-minute, 1-hour, daily and weekly candles (Kite first, Yahoo when Kite cannot)."""
+        from . import structure as sx
+        params = sx.clean({"width": width, "atr_mult": atr_mult, "atr_period": atr_period, "confirm": confirm})
+        instrument, raw, name = chart_instrument(symbol)
+        if raw:
+            desk_symbol = {v: k for k, v in data.KITE_INDEX.items()}.get(instrument)
+            if desk_symbol:
+                instrument, raw = desk_symbol, False
+        now = market.now_ist()
+        rows = {}
+        for tf in sx.TIMEFRAMES:
+            try:
+                bars, source = sx.load(kite, instrument, tf, now, fetch=fetch, raw=raw)
+                row = sx.status(bars, tf, params)
+                row["source"] = source["name"] + (f" ({source['kite_error']})" if source["kite_error"] else "")
+            except Exception as exc:  # noqa: BLE001 - one timeframe's failure is shown in its row
+                row = {"tf": tf, "label": sx.TIMEFRAMES[tf]["label"], "error": str(exc)[:200]}
+            rows[tf] = row
+        return finite({"symbol": instrument, "name": name, "rows": list(rows.values()), "summary": sx.summary(rows),
+                       "params": params})
+
+    @app.post("/api/structure/study")
+    def structure_study(payload: dict):
+        """What followed each daily break of structure and change of character, across the scanner's list or an
+        NSE index's stocks, measured from the next day's open."""
+        import time as time_module
+        from datetime import timedelta as _td
+
+        from . import aiscan, structure as sx
+        payload = body_of(payload)
+        params = sx.clean(payload.get("params"))
+        source = str(payload.get("source") or "watch")
+        if source == "watch":
+            symbols, title = list(structure_watch.view()["symbols"]), "your list"
+        else:
+            entry = indices.entry(source)
+            if entry is None or not entry[3] or entry[3] == "bse":
+                raise ValueError("Choose your list or an NSE index with a published stock list")
+            symbols = [r["symbol"] for r in indices.constituents(source)]
+            if not symbols:
+                raise ValueError(f"The stock list of {entry[1]} has not loaded yet. Open Indices, wait a moment and try again.")
+            title = entry[1]
+        years = int(_number(payload, "years", 8))
+        if not 2 <= years <= 11:
+            raise ValueError("Years of history must be from 2 to 11")
+        ahead = int(_number(payload, "days", 10))
+        if not 1 <= ahead <= 60:
+            raise ValueError("Days ahead must be from 1 to 60")
+        min_cases = int(_number(payload, "min_cases", sx.MIN_CASES))
+        if not 5 <= min_cases <= 500:
+            raise ValueError("Fewest cases to trust must be from 5 to 500")
+        now = market.now_ist().replace(tzinfo=None)
+        start = (now - _td(days=365 * years)).strftime("%Y-%m-%d")
+        warm = (now - _td(days=365 * years + 180)).strftime("%Y-%m-%d")   # half a year to find the first swings
+        end = now.strftime("%Y-%m-%d")
+        cache = aiscan.PriceCache(home() / "scan_cache")
+
+        def load(symbol: str):
+            key = f"structure-{symbol}"
+            hit = cache.get(key, warm, end)
+            if hit:
+                return hit[0], hit[1]
+            bars, src = sx.load(kite, symbol, "1d", now, fetch=fetch, start=warm)
+            cache.put(key, warm, end, bars, src["name"])
+            if src["name"] != "Yahoo":
+                time_module.sleep(0.35)               # brokers cap history requests (Kite: three a second)
+            return bars, src["name"]
+
+        def work(job):
+            frames, skipped, sources = {}, [], {}
+            job.progress = {"done": 0, "total": len(symbols)}
+            for i, symbol in enumerate(symbols, 1):
+                if job.stop_requested:
+                    job.log(f"Stopped after {i - 1} symbols; counting those.")
+                    break
+                try:
+                    frames[symbol], name = load(symbol)
+                    sources[name] = sources.get(name, 0) + 1
+                except Exception as exc:  # noqa: BLE001 - one missing stock does not stop the study
+                    skipped.append(symbol)
+                    job.log(f"{symbol}: skipped ({str(exc)[:80]})")
+                job.progress = {"done": i, "total": len(symbols)}
+            horizons = sorted({*sx.HORIZONS, ahead})
+            result = sx.study(frames, params, horizons=horizons, min_cases=min_cases, start=start)
+            result.update(title=title, skipped=skipped, start=start, end=end, days=ahead,
+                          sources=", ".join(f"{k}: {v}" for k, v in sorted(sources.items())),
+                          note=(f"Day candles {start} to {end} ({', '.join(f'{v} from {k}' for k, v in sorted(sources.items()))}). "
+                                + ("The stock list is today's, so stocks that dropped out of it are missing; that "
+                                   "flatters the results a little. " if source != "watch" else "")
+                                + "Each case is bought (or sold) at the next day's open, after the break was known "
+                                  "at the close, and measured to the close the given days later. Costs are not "
+                                  "taken off."))
+            job.log("Done")
+            return result
+
+        job = scan_runner.submit("structure", f"Market structure study: {title}", work)
+        return {"job": job.view()}
 
     @app.get("/api/kite/reminder")
     def kite_reminder_status():

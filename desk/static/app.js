@@ -2818,7 +2818,8 @@
   }
   const stockLink = (symbol) => h("button", { type: "button", class: "linkish", text: symbol.replace(/\.(NS|BO)$/, ""), onclick: () => openStock(symbol) });
   const toolState = { tool: "deals", deals: null, drift: null, compass: null, radar: null, compassPeriod: "weekly",
-    sorts: { deals: { key: "value_cr", dir: -1 }, spikes: { key: "times", dir: -1 }, drift: { key: "", dir: -1 }, radar: { key: "score", dir: -1 }, compass: { key: "", dir: -1 }, orders: { key: "", dir: -1 } } };
+    sorts: { deals: { key: "value_cr", dir: -1 }, spikes: { key: "times", dir: -1 }, drift: { key: "", dir: -1 }, radar: { key: "score", dir: -1 }, compass: { key: "", dir: -1 }, orders: { key: "", dir: -1 }, structure: { key: "", dir: -1 } },
+    structureJob: null, structureStudy: null };
 
   function renderDeals() {
     const d = toolState.deals; if (!d) return;
@@ -2992,13 +2993,142 @@
     if (!f.dataset.filled) { f.order_scan.checked = s.order_scan; f.order_scan_evening.value = s.order_scan_evening; f.order_scan_morning.value = s.order_scan_morning; f.order_scan_min_pct.value = s.order_scan_min_pct; f.order_scan_ai.checked = s.order_scan_ai; f.dataset.filled = "1"; }
   }
 
+  // -- market structure ----------------------------------------------------------------------------
+  const STRUCTURE_TFS = ["15m", "1h", "1d", "1w"];
+  const STRUCTURE_SHORT = { bos: "Break", choch: "Turn" };
+  const arrow = (dir) => (dir === "up" ? "↑" : "↓");
+
+  function structureCell(x) {
+    if (!x) return h("span", { class: "hint", text: "Not read yet" });
+    if (x.error) return h("span", { class: "hint", title: x.error, text: "Could not read" });
+    const trend = x.trend === "up" ? "Up" : x.trend === "down" ? "Down" : "No trend";
+    const last = x.last, ago = last ? (last.ago === 0 ? "last candle" : last.ago === 1 ? "1 candle ago" : `${last.ago} candles ago`) : "";
+    const next = [x.next_up ? `${STRUCTURE_SHORT[x.next_up.kind]} up above ₹${inr2.format(x.next_up.price)}` : "",
+      x.next_down ? `${STRUCTURE_SHORT[x.next_down.kind]} down below ₹${inr2.format(x.next_down.price)}` : ""].filter(Boolean).join(" · ");
+    return h("div", { class: "st-cell", title: `${x.label}. Close ₹${inr2.format(x.close)} on ${x.as_of}. Prices from ${x.source}.` + (next ? ` Next: ${next}.` : "") },
+      h("b", { class: x.trend === "up" ? "pos" : x.trend === "down" ? "neg" : "", text: trend }),
+      last ? h("div", { class: "hint", text: `${STRUCTURE_SHORT[last.kind]} ${arrow(last.dir)} ${ago}` }) : null,
+      next ? h("div", { class: "hint", text: next }) : null);
+  }
+
+  function renderStructure() {
+    const d = toolState.structure; if (!d) return;
+    const form = $("#form-structure-view"), q = form.q.value.trim().toUpperCase(), only = form.only.value;
+    const turned = (r) => Object.values(r.timeframes || {}).some((x) => x && x.last && x.last.kind === "choch" && x.last.ago <= 2);
+    const rows = d.rows.filter((r) => (!q || r.symbol.includes(q) || r.name.toUpperCase().includes(q)) && (only !== "turn" || turned(r)));
+    const tfs = STRUCTURE_TFS.filter((tf) => d.timeframes.includes(tf));
+    const rank = { up: 1, down: -1 };
+    sortableTable($("#structure-table"), [
+      { key: "name", label: "Stock or index", cell: (r) => (r.symbol.startsWith("^") || !/\.(NS|BO)$/.test(r.symbol) ? r.name : stockLink(r.symbol)) },
+      ...tfs.map((tf) => ({ key: tf, label: d.timeframe_labels[tf], cell: (r) => structureCell(r.timeframes[tf]),
+        sort: (r) => { const x = r.timeframes[tf]; return x && !x.error ? (rank[x.trend] || 0) : null; } })),
+      { key: "summary", label: "In short", cell: (r) => r.summary || "–" }], rows, toolState.sorts.structure, "Add stocks or indices below, then press Read now.");
+    const alert = d.last_alert ? ` Last Telegram message ${d.last_alert.at}: ${d.last_alert.sent ? `${d.last_alert.lines} breaks sent` : d.last_alert.error || "not sent"}.` : "";
+    $("#structure-status").textContent = `${d.describe} Read ${d.scanned_at || "not yet"}${d.busy ? " (reading now…)" : ""}.`
+      + (d.watch ? "" : " Not reading by itself: tick \"Keep reading the list as candles close\" and save.")
+      + (d.alerts && d.watch ? (d.telegram ? " Telegram alerts are on." : " Telegram alerts are on, but no Telegram chat is linked in Settings → Alerts.") : " Telegram alerts are off.") + alert;
+    $("#tool-updated").textContent = `${rows.length} of ${d.rows.length} shown`;
+    const f = $("#form-structure");
+    if (!f.dataset.filled) {
+      f.symbols.value = d.symbols.map((x) => x.replace(/\.NS$/, "").replace(/^(.*)\.BO$/, "BSE:$1")).join(" ");
+      STRUCTURE_TFS.forEach((tf) => { f["tf_" + tf].checked = d.timeframes.includes(tf); f["alert_" + tf].checked = d.alert_timeframes.includes(tf); });
+      f.watch.checked = d.watch || !d.scanned_at; f.alerts.checked = d.alerts; f.kind_bos.checked = d.alert_kinds.includes("bos"); f.kind_choch.checked = d.alert_kinds.includes("choch");
+      f.width.value = d.params.width; f.atr_mult.value = d.params.atr_mult; f.atr_period.value = d.params.atr_period; f.confirm.value = d.params.confirm;
+      f.dataset.filled = "1";
+    }
+  }
+
+  const pctCell = (v) => (v == null ? "–" : `${v > 0 ? "+" : ""}${v.toFixed(2)}%`);
+  function renderStructureStudy() {
+    const r = toolState.structureStudy, box = $("#structure-study-result");
+    if (!r) { box.replaceChildren(); return; }
+    const hz = String(r.days), base = r.normal[hz];
+    const verdict = (v) => h("span", { class: "st-verdict v-" + v.key,
+      title: v.z == null ? "" : `${v.z > 0 ? "+" : ""}${v.z} standard errors from any day (counting distinct days)`, text: v.text });
+    const row = (g) => { const a = g.after[hz]; return h("tr", { class: g.parent ? "st-sub" : "" },
+      h("td", { text: g.name }), h("td", { class: "num", text: a.cases.toLocaleString("en-IN") }), h("td", { class: "num", text: a.days.toLocaleString("en-IN") }),
+      h("td", { class: "num", text: a.with_pct == null ? "–" : `${a.with_pct.toFixed(1)}%` }), h("td", { class: "num hint", text: `${base[g.dir].with_pct == null ? "–" : base[g.dir].with_pct.toFixed(1) + "%"}` }),
+      h("td", { class: "num " + (a.avg_pct > 0 ? "pos" : a.avg_pct < 0 ? "neg" : ""), text: pctCell(a.avg_pct) }), h("td", { class: "num", text: pctCell(a.median_pct) }),
+      h("td", { class: "num neg", text: pctCell(a.worst_pct) }), h("td", { class: "num pos", text: pctCell(a.best_pct) }),
+      h("td", { class: "num", text: a.failed_pct == null ? "–" : `${a.failed_pct.toFixed(1)}%` }), h("td", {}, verdict(a.verdict))); };
+    const order = ["choch_up", "choch_up_with", "choch_up_against", "choch_up_none", "choch_down", "choch_down_with", "choch_down_against", "choch_down_none", "bos_up", "bos_down"];
+    const groups = order.map((k) => r.groups.find((g) => g.key === k)).filter((g) => g && (!g.parent || g.after[hz].cases));
+    const all = h("table", {}, h("thead", {}, h("tr", {}, ["Break", "Cases", "Days", "Went that way", "Any day", "Average", "Median", "Worst", "Best", "Back through the level", "Verdict"].map((t, i) => h("th", { class: i ? "num" : "", text: t })))),
+      h("tbody", {}, groups.map(row)));
+    const horizons = r.horizons;
+    const turns = r.groups.filter((g) => g.key === "choch_up" || g.key === "choch_down");
+    const byDays = h("table", {}, h("thead", {}, h("tr", {}, h("th", { text: "Days after" }), turns.flatMap((g) => [h("th", { class: "num", text: `${g.name}: went that way` }), h("th", { class: "num", text: "Average" })]))),
+      h("tbody", {}, horizons.map((d) => h("tr", {}, h("td", { text: String(d) }), turns.flatMap((g) => { const a = g.after[String(d)]; return [h("td", { class: "num", text: a.with_pct == null ? "–" : `${a.with_pct.toFixed(1)}% (any day ${r.normal[String(d)][g.dir].with_pct.toFixed(1)}%)` }), h("td", { class: "num", text: pctCell(a.avg_pct) })]; })))));
+    const recent = r.recent.filter((x) => x.kind === "choch").slice(0, 60);
+    const recentTable = h("table", {}, h("thead", {}, h("tr", {}, ["Date", "Stock", "Turn", "Level ₹", "Close ₹", "Weekly trend then", `After ${hz} days`].map((t, i) => h("th", { class: i >= 3 && i !== 5 ? "num" : "", text: t })))),
+      h("tbody", {}, recent.map((x) => h("tr", {}, h("td", { text: x.date }), h("td", { text: x.symbol.replace(/\.(NS|BO)$/, "") }), h("td", { class: x.dir === "up" ? "pos" : "neg", text: x.dir === "up" ? "Up" : "Down" }),
+        h("td", { class: "num", text: inr2.format(x.level) }), h("td", { class: "num", text: inr2.format(x.close) }), h("td", { text: x.weekly === "up" ? "Up" : x.weekly === "down" ? "Down" : "Not set" }),
+        h("td", { class: "num " + ((x.after[hz] || 0) > 0 ? "pos" : (x.after[hz] || 0) < 0 ? "neg" : ""), text: x.after[hz] == null ? "not yet" : pctCell(x.after[hz]) })))));
+    box.replaceChildren(
+      h("p", { class: "hint", text: `${r.title}: ${r.stocks} stocks. ${r.note}` + (r.skipped.length ? ` Skipped: ${r.skipped.join(", ")}.` : "") }),
+      h("h3", { text: `${hz} days after the break` }), h("div", { class: "scroll tall" }, all),
+      h("h3", { text: "Changes of character by days after" }), h("div", { class: "scroll" }, byDays),
+      h("details", {}, h("summary", { text: `Latest changes of character (${recent.length})` }), h("div", { class: "scroll" }, recentTable)));
+  }
+
+  async function pollStructureStudy() {
+    const id = toolState.structureJob; if (!id) return;
+    try {
+      const job = await api(`/jobs/${id}`);
+      if (job.status === "done") { toolState.structureJob = null; toolState.structureStudy = job.result; $("#structure-study-status").textContent = ""; $("#structure-study-stop").hidden = true; renderStructureStudy(); return; }
+      if (job.status === "error" || job.status === "stopped") { toolState.structureJob = null; $("#structure-study-stop").hidden = true; $("#structure-study-status").textContent = `Not finished: ${job.error || job.status}`; return; }
+      const p = job.progress || {};
+      $("#structure-study-status").textContent = p.total ? `Day candles loaded for ${p.done} of ${p.total} stocks… (the first run takes a minute or two)` : "Waiting for its turn…";
+    } catch (err) { toolState.structureJob = null; $("#structure-study-status").textContent = `Lost track of the study: ${err.message}`; return; }
+    setTimeout(pollStructureStudy, 1500);
+  }
+
+  function startStructureTool() {
+    const view = $("#form-structure-view");
+    view.q.addEventListener("input", renderStructure); view.only.addEventListener("change", renderStructure); view.addEventListener("submit", (e) => e.preventDefault());
+    $("#structure-scan").addEventListener("click", async (e) => {
+      busy(e.target, true, "Reading…");
+      try { await api("/structure/scan", { method: "POST" }); for (let i = 0; i < 60; i++) { await new Promise((r) => setTimeout(r, 3000)); await loadTool("structure"); if (!toolState.structure.busy) break; } } catch (err) { showError("#tool-error", err); }
+      busy(e.target, false);
+    });
+    $("#structure-from-chart").addEventListener("click", async () => {
+      try {
+        const items = (await api("/md/watchlist")).items.filter((x) => x.venue === "india").map((x) => x.symbol.replace(/^IDX:/, ""));
+        const f = $("#form-structure"), have = f.symbols.value.split(/[\s,]+/).filter(Boolean);
+        f.symbols.value = [...new Set([...have, ...items])].join(" ");
+        $("#structure-saved").textContent = items.length ? `${items.length} added from the chart watchlist. Press Save.` : "The chart watchlist has no NSE or BSE symbols.";
+      } catch (err) { showError("#tool-error", err); }
+    });
+    $("#form-structure").addEventListener("submit", async (e) => {
+      e.preventDefault(); const f = e.target;
+      const pick = (prefix) => STRUCTURE_TFS.filter((tf) => f[prefix + tf].checked);
+      try {
+        toolState.structure = await api("/structure", { method: "PUT", body: { symbols: f.symbols.value, timeframes: pick("tf_"), alert_timeframes: pick("alert_"),
+          alert_kinds: [f.kind_bos.checked ? "bos" : null, f.kind_choch.checked ? "choch" : null].filter(Boolean), alerts: f.alerts.checked, watch: f.watch.checked,
+          params: { width: Number(f.width.value), atr_mult: Number(f.atr_mult.value), atr_period: Number(f.atr_period.value), confirm: f.confirm.value } } });
+        showError("#tool-error", null); f.dataset.filled = ""; renderStructure();
+        $("#structure-saved").textContent = "Saved. Press Read now to read the list at once (it is read by itself as candles close).";
+      } catch (err) { showError("#tool-error", err); }
+    });
+    $("#form-structure-study").addEventListener("submit", async (e) => {
+      e.preventDefault(); const f = e.target, p = $("#form-structure");
+      try {
+        const { job } = await api("/structure/study", { method: "POST", body: { source: f.source.value, years: Number(f.years.value), days: Number(f.days.value),
+          params: { width: Number(p.width.value), atr_mult: Number(p.atr_mult.value), atr_period: Number(p.atr_period.value), confirm: p.confirm.value } } });
+        toolState.structureJob = job.id; toolState.structureStudy = null; renderStructureStudy(); $("#structure-study-stop").hidden = false;
+        $("#structure-study-status").textContent = "Starting…"; pollStructureStudy();
+      } catch (err) { $("#structure-study-status").textContent = `Not started: ${err.message}`; }
+    });
+    $("#structure-study-stop").addEventListener("click", async () => { if (toolState.structureJob) { try { await api(`/jobs/${toolState.structureJob}/stop`, { method: "POST" }); } catch (err) { /* finishes anyway */ } } });
+  }
+
   async function loadTool(name) {
     const paths = { deals: () => { const f = $("#form-deals"); return `/tools/deals?days=${f.days.value}&min_value=${Number(f.min_value.value) || 0}`; },
       drift: () => `/tools/drift?min_move=${Number($("#form-drift").min_move.value) || 4}`, compass: () => `/tools/rotation?period=${toolState.compassPeriod}`, radar: () => "/tools/radar",
-      orders: () => { const f = $("#form-orders"); return `/order-wins?days=${f.days.value}&all=${f.only.value === "everything"}`; } };
+      orders: () => { const f = $("#form-orders"); return `/order-wins?days=${f.days.value}&all=${f.only.value === "everything"}`; }, structure: () => "/structure" };
     try { toolState[name] = await api(paths[name]()); } catch (err) { showError("#tool-error", err); return; }
     showError("#tool-error", null);
-    ({ deals: renderDeals, drift: renderDrift, compass: drawCompass, radar: renderRadar, orders: renderOrders })[name]();
+    ({ deals: renderDeals, drift: renderDrift, compass: drawCompass, radar: renderRadar, orders: renderOrders, structure: renderStructure })[name]();
   }
 
   function showTool(name) {
@@ -3036,6 +3166,7 @@
         await loadState(); $("#orders-saved").textContent = "Saved."; loadTool("orders");
       } catch (err) { showError("#tool-error", err); }
     });
+    startStructureTool();
     const radarForm = $("#form-radar"); radarForm.q.addEventListener("input", renderRadar); radarForm.only.addEventListener("change", renderRadar); radarForm.addEventListener("submit", (e) => e.preventDefault());
     if (!$("#tab-markets").hidden) refreshPulse();
     setInterval(() => {

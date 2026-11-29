@@ -324,3 +324,7 @@ dialog.cd-confirm::backdrop { background: rgba(8, 11, 18, .55); }
   .cdg-home { margin-left: 0; }
   .cd-compact .cd-symbol { flex-basis: 100%; }
 }
+
+/* Market structure overlay */
+.cd-st-state p { margin: 2px 0; }
+.cd-st-block { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
