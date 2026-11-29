@@ -438,7 +438,7 @@ def _register_more() -> None:
                   P("direction", "Trade", 0, 0, 2, choices=((0, "Buy and sell breakouts"), (1, "Buy breakouts only"),
                                                            (2, "Sell breakouts only"))),
                   P("trend", "Only with the bigger trend", 0, 0, 1,
-                    choices=((0, "No"), (1, "Yes: weekly trend on day candles, daily trend on intraday candles"))),
+                    choices=((0, "No"), (1, "Yes: weekly market structure on day candles, daily on intraday candles"))),
                   P("entry", "Enter", 0, 0, 1, choices=((0, "As price crosses the level"),
                                                        (1, "On a candle close past the level, at the next open")),
                     advanced=True),
