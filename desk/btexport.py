@@ -381,9 +381,12 @@ def _trade_cols(r: dict, trades: list[dict]) -> list[Col]:
     cols = [Col("n", "No.", "int", 6)]
     if r.get("simulated") or r.get("structure"):
         cols.append(Col("contract", "Contract", width=34))
-    if r.get("futures"):
-        cols.append(Col("side", "Side", width=8, get=lambda t: {"LONG": "Long", "SHORT": "Short"}.get(str(t.get("side")), t.get("side")),
-                        tone="side"))
+    if r.get("futures") or r.get("mother"):
+        words = {"LONG": "Buy", "SHORT": "Sell"} if r.get("mother") else {"LONG": "Long", "SHORT": "Short"}
+        cols.append(Col("side", "Side", width=8, get=lambda t: words.get(str(t.get("side")), t.get("side")), tone="side"))
+    if r.get("mother"):
+        cols += [Col("mother", "Mother candle", "date", 17),
+                 Col("mother_high", "Mother high ₹", "price", 13), Col("mother_low", "Mother low ₹", "price", 13)]
     cols += [Col("entry", "Entry", "date", 17, get=lambda t: t.get("entry_date")),
              Col("exit", "Exit", "date", 17, get=lambda t: t.get("exit_date") or None)]
     if any_("reentry"):
@@ -407,6 +410,9 @@ def _trade_cols(r: dict, trades: list[dict]) -> list[Col]:
                  Col("margin", "Margin", "money", 14)]
     if r.get("futures"):
         cols.append(Col("rolls", "Rolls", "int", 7))
+    if r.get("mother"):
+        cols += [Col("stop", "Stoploss ₹", "price", 12), Col("target", "Target ₹", "price", 12),
+                 Col("r_multiple", "Result in R", "ratio", 10, tone="pnl"), Col("how", "Bought / sold", width=24)]
     if any_("partials"):
         cols.append(Col("steps", "Booked in steps", width=44, get=lambda t: _parts(t.get("partials"), steps=True)))
     if any_("adds"):
@@ -439,8 +445,9 @@ def _trades(ws: Worksheet, r: dict, head: str) -> None:
     for n, t in enumerate(trades, 1):
         total += _f(t.get("pnl")) or 0.0
         t["n"], t["cum"] = n, round(total, 2)
-        for key in ("entry_date", "exit_date"):
-            t[key] = _day(t.get(key))
+        for key in ("entry_date", "exit_date", "mother"):
+            if key in t:
+                t[key] = _day(t.get(key))
     cols = _trade_cols(r, trades)
     wins = sum(1 for t in trades if (_f(t.get("pnl")) or 0) > 0)
     _sheet(ws, "Every trade", f"{head} · {len(trades)} trades, {wins} in profit · oldest first · after charges and slippage",
@@ -713,8 +720,13 @@ def _settings(ws: Worksheet, r: dict, head: str, notes: list[str]) -> None:
         rows.append({"item": "Symbol", "value": str(r["symbol"]).removesuffix(".NS")})
     strategy = r.get("strategy") or {}
     rows.append({"item": "Strategy", "value": strategy.get("name") or ""})
+    from .strategies import STRATEGIES
+
+    known = {p.name: p for p in getattr(STRATEGIES.get(str(strategy.get("key") or "")), "params", ())}
     for k, v in (strategy.get("params") or {}).items():
-        rows.append({"item": f"Strategy · {k.replace('_', ' ')}", "value": v})
+        p = known.get(k)
+        words = dict(p.choices).get(v) if p and p.choices else None      # a pick list's choice, in its words
+        rows.append({"item": f"Strategy · {p.label if p else k.replace('_', ' ')}", "value": words or v})
     if r.get("legs_text"):
         rows.append({"item": "Legs", "value": r["legs_text"]})
     if r.get("interval"):

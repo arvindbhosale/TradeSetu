@@ -380,7 +380,8 @@
         <label>Mode <select name="mode"><option value="paper">Paper</option><option value="live">Live · real money</option></select></label>
       </div>
       <div class="row" id="algo-params"></div>
-      <h3>Exit rules</h3>
+      <p class="hint" id="algo-own-levels" hidden></p>
+      <h3 id="algo-exits-title">Exit rules</h3>
       <div id="algo-exits"></div>
       <div id="algo-steps"></div>
       <details class="advanced tt-positional"><summary>Advanced</summary>
@@ -1000,7 +1001,8 @@
           <label>Sell everything at <input name="square_off" type="time" min="09:15" max="15:30"></label>
         </div>
         <p class="hint tt-positional">Positional: held overnight until the exit rule, the stoploss or the target closes it, with delivery (CNC) charges. When the price opens past the stoploss or the target, it sells at that open price. A trade bought and sold the same day pays intraday charges.</p>
-        <h3>Exit rules</h3>
+        <p class="hint" id="bt-own-levels" hidden></p>
+        <h3 id="bt-exits-title">Exit rules</h3>
         <div id="bt-exits"></div>
         <div id="bt-steps"></div>
         <details class="advanced tt-positional"><summary>Advanced</summary>
@@ -1032,6 +1034,7 @@
       </div>
       <div id="bt-export-error" class="error" hidden></div>
       <div class="tiles" id="bt-tiles"></div>
+      <div class="panel" id="bt-mother" hidden></div>
       <div class="panel" id="bt-steps-compare" hidden></div>
       <div class="panel" id="bt-adds-compare" hidden></div>
       <div class="panel" id="bt-checks"></div>

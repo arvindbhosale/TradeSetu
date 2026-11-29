@@ -991,6 +991,17 @@ Heikin-Ashi, Parabolic SAR, Awesome Oscillator and Dual Thrust follow the strate
 - **It starts flat**: it buys nothing until it has the training bars, so the first year of a backtest shows no trades. Give it a longer period.
 - **What to expect**: on a test series with a pattern planted in it, it finds the pattern; on a random walk it finds nothing, as it should. Real stocks are close to random from day to day, and a simple forecast has little edge once charges are paid. Run it through the **AI scan**, which judges it on prices its settings never saw and against buy and hold, before you trust it with an algo.
 
+### Mother candle breakout
+
+A large candle (the *mother*) followed by one or more candles that stay inside its high and low. The market is pausing; the strategy trades the side it breaks out of.
+
+- **Settings**: *Mother candle at least × the average candle* (1: as large as an average candle of the last 14), *Breakout must come within* (5 candles after the mother), *Target* (1.5 × the mother's size beyond the break; 0 = none), *Stoploss at the mother's middle when it is over × the average candle* (2; 0 = always the other end), *Trade* (buy and sell, buy only, sell only), *Only with the bigger trend* (the week's trend on day candles, the day's on intraday candles, from finished weeks or days only). Under **Advanced strategy settings**: *Enter* as price crosses the level (default) or on a candle close past it, *Inside candles needed*, *Average candle over*.
+- **How it fills**: at the mother's high or low as price crosses it, or at the open when the candle opens beyond it. A candle that opens past the target is skipped. The stoploss and target are prices fixed at the entry; the Exit rules boxes are not used.
+- **One candle, two prices**: a candle shows its high and low, not which came first. When a candle reaches the stoploss and the target (or the entry level and the stoploss), the backtest loads smaller candles for that day (your broker first, Yahoo for recent days) and follows the prices in order. Where it cannot, it takes the stoploss first, the worse case, and says how many candles that was.
+- **Selling short** needs an intraday trade. On a positional (delivery) trade sell breakouts are counted and skipped.
+- **Weak spots**: a very large mother means a wide stoploss (the middle stoploss and the size setting limit it); in sideways markets many breakouts reverse into the stoploss. The bigger-trend filter and entering on a close cut some of them, at the cost of fewer trades and later entries. Judge it by **Result in R** (1R = the planned loss to the stoploss).
+- **As an algo**: a stock algo reads the same setups from finished candles (your broker first, Yahoo when it cannot serve them, day candles too), watches the live price during market hours and buys when it crosses the mother's high, with the same stoploss and target prices (also as a GTT when positional). It buys only, trades each mother candle once, and takes no new entry in the candle a trade closed in, as the backtest.
+
 ### Strategies of market legends
 
 Strategies built from the published rules of well-known traders, plus scalping and swing set-ups. In every strategy picker they are grouped (**Market legends, Trend following, Breakout, Swing trading, Mean reversion, Scalping & intraday, Baseline**). Choosing one shows its rules, the book they come from, and where it works:

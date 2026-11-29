@@ -106,6 +106,8 @@ def test_tick_rounding_keeps_a_limit_marketable():
 def test_every_strategy_runs_and_never_sees_the_future():
     data = bars()
     for key, strategy in STRATEGIES.items():
+        if strategy.engine is not None:      # own price levels: tested for lookahead in test_desk_mother_candle
+            continue
         full = strategy.positions(data)
         assert set(full.unique()) <= {0, 1}, key
         # A signal on day t must not change when later bars are removed.

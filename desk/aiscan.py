@@ -71,7 +71,8 @@ VERDICTS = {   # verdict: (rank order, plain meaning)
 
 def strategy_keys() -> list[str]:
     """Built-in strategies that run on day candles, the baseline last."""
-    keys = [k for k, s in STRATEGIES.items() if not s.intraday_only and not k.startswith("custom:") and k != BASELINE]
+    keys = [k for k, s in STRATEGIES.items() if not s.intraday_only and not k.startswith("custom:") and k != BASELINE
+            and s.engine is None]          # own-level strategies set their own stoploss and target
     return [*keys, BASELINE]
 
 

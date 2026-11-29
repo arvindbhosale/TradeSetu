@@ -352,8 +352,10 @@
       strategy.custom ? "" : h("span", { class: "regimes" }, h("b", { text: "Markets: " }), mark("bull"), mark("sideways"), mark("bear"),
         strategy.note ? h("span", { class: "hint", text: " " + strategy.note }) : ""));
   }
-  function strategyOptions(select, keep = () => true) {
-    const current = select.value, list = state.app.strategies.filter(keep);
+  // ``withOwn``: also list strategies that trade at their own price levels (mother candle): only the stock backtest
+  // and stock algos run them.
+  function strategyOptions(select, keep = () => true, withOwn = false) {
+    const current = select.value, list = state.app.strategies.filter((s) => keep(s) && (withOwn || !s.own_levels));
     const group = (label, items) => (items.length ? h("optgroup", { label }, items.map((s) => h("option", { value: s.key, text: s.name }))) : null);
     const styles = [["Legend", "Market legends"], ["Trend", "Trend following"], ["Breakout", "Breakout"], ["Swing", "Swing trading"],
       ["Mean reversion", "Mean reversion (sideways markets)"], ["Scalping", "Scalping & intraday (1-15 min candles)"], ["Machine learning", "Machine learning"], ["Baseline", "Baseline"], ["Other", "Other"]];
@@ -361,6 +363,32 @@
       ...styles.map(([key, label]) => group(label, list.filter((s) => !s.custom && (s.style || "Other") === key)))].filter(Boolean));
     if (list.some((s) => s.key === current)) select.value = current;
   }
+  // A strategy's settings as form fields: a number, or a pick list where the setting has choices; the technical ones
+  // under Advanced. ``only`` limits a setting's choices ({ direction: [1] }).
+  function paramFields(strategy, only = {}) {
+    const field = (p) => {
+      if (p.choices && p.choices.length) {
+        const allowed = p.choices.filter(([v]) => !only[p.name] || only[p.name].includes(v));
+        const pick = allowed.some(([v]) => v === p.default) ? p.default : allowed[0][0];
+        return h("label", {}, p.label, h("select", { name: "p_" + p.name },
+          allowed.map(([v, text]) => h("option", { value: v, text, selected: v === pick }))));
+      }
+      return h("label", {}, p.label, h("input", { name: "p_" + p.name, type: "number", min: p.minimum, max: p.maximum,
+        step: p.integer ? 1 : 0.1, value: p.default, required: true }));
+    };
+    const basic = strategy.params.filter((p) => !p.advanced).map(field), extra = strategy.params.filter((p) => p.advanced).map(field);
+    return extra.length ? [...basic, h("details", { class: "advanced params-advanced" }, h("summary", { text: "Advanced strategy settings" }), h("div", { class: "row" }, ...extra))] : basic;
+  }
+  const readParams = (box) => { const out = {}; $$("[name^='p_']", $(box)).forEach((el) => { out[el.name.slice(2)] = Number(el.value); }); return out; };
+  // A strategy with its own stoploss and target (mother candle): the exit rule boxes do not apply, so they are hidden.
+  function ownLevels(strategy, boxes, hint) {
+    const own = Boolean(strategy && strategy.own_levels);
+    boxes.forEach((id) => { const el = $(id); if (el) el.hidden = own; });
+    const note = $(hint);
+    if (note) { note.hidden = !own; note.textContent = own ? "This strategy sets its own stoploss and target from the mother candle (above), so the exit rules below are not used." : ""; }
+    return own;
+  }
+
   function intervalOptions(select) {
     select.replaceChildren(...Object.entries(state.app.intervals).reverse().map(([key, label]) => h("option", { value: key, text: label })));
     select.value = "1d";
@@ -370,7 +398,7 @@
 
   function btStrategyOptions() {
     const select = $("#form-bt").strategy, current = select.value;
-    strategyOptions(select);
+    strategyOptions(select, () => true, true);
     select.prepend(h("optgroup", { label: "Build your own" }, h("option", { value: OWN_RULES, text: "My own rules: entry when / exit when (below)" })));
     if (current === OWN_RULES) select.value = OWN_RULES;
   }
@@ -381,14 +409,16 @@
     if (key === OWN_RULES) {
       $("#bt-desc").textContent = "Buys when the entry rules pass and sells when the exit rules pass. Use Time of day and Day of week for time conditions (intraday candles).";
       $("#bt-params").replaceChildren();
+      ownLevels(null, BT_EXIT_BOXES, "#bt-own-levels");
       return;
     }
     const strategy = state.app.strategies.find((s) => s.key === key);
     $("#bt-desc").replaceChildren(strategyBlurb(strategy));
-    $("#bt-params").replaceChildren(...strategy.params.map((p) =>
-      h("label", {}, p.label, h("input", { name: "p_" + p.name, type: "number", min: p.minimum, max: p.maximum,
-        step: p.integer ? 1 : 0.1, value: p.default, required: true }))));
+    $("#bt-params").replaceChildren(...paramFields(strategy));
+    ownLevels(strategy, BT_EXIT_BOXES, "#bt-own-levels");
   }
+  const BT_EXIT_BOXES = ["#bt-exits-title", "#bt-exits", "#bt-steps", "#bt-adds"];
+  const ALGO_EXIT_BOXES = ["#algo-exits-title", "#algo-exits", "#algo-steps", "#algo-adds"];
 
   // -- one Backtest screen: what to test, then one set of dates and capital ----------------
 
@@ -673,12 +703,12 @@
   }
 
   function stockBody(form) {
-    const params = {};
-    $$("#bt-params input").forEach((input) => { params[input.name.slice(2)] = Number(input.value); });
+    const params = readParams("#bt-params");
     const own = form.strategy.value === OWN_RULES;
+    const levels = !own && (state.app.strategies.find((s) => s.key === form.strategy.value) || {}).own_levels;
     const body = { symbol: form.symbol.value, start: form.start.value, end: form.end.value, interval: form.interval.value,
-      capital: Number(form.capital.value), allocation_pct: Number(form.allocation_pct.value), exits: $("#bt-exits").read(),
-      steps: $("#bt-steps").read(), adds: $("#bt-adds").read() };
+      capital: Number(form.capital.value), allocation_pct: Number(form.allocation_pct.value),
+      exits: levels ? null : $("#bt-exits").read(), steps: levels ? null : $("#bt-steps").read(), adds: levels ? null : $("#bt-adds").read() };
     if (own) body.rules = $("#bt-rules").read(); else { body.strategy = form.strategy.value; body.strategy_params = params; }
     body.trade_type = form.trade_type.value; body.max_hold_days = holdDays(form);
     if (body.trade_type === "intraday") Object.assign(body, { trade_start: form.trade_start.value, trade_end: form.trade_end.value, square_off: form.square_off.value });
@@ -822,6 +852,15 @@
         + ` It closes everything at the maximum loss you set here (filled from the backtest's maximum loss in ₹ when you set one).` + expiryNote : "",
       futures: "The algo holds the near-month future while this strategy says so, on day candles, with this stoploss and target in % of the price and the backtest's target in ₹. It closes everything at the maximum loss you set here (filled from the backtest's maximum loss in ₹ when you set one).",
     };
+    if (kind === "stock" && result.mother) {
+      const set = state.app.settings, closeEntry = Number((body.strategy_params || {}).entry) === 1;
+      notes.stock = "The algo uses these mother candle settings and this candle size. It reads the setups from finished candles (your broker first, Yahoo when it cannot serve them), "
+        + (closeEntry ? "and buys at the live price right after a candle closes above the mother candle's high," : "watches the live price and buys when it crosses the mother candle's high,")
+        + " with the same stoploss and target prices, and trades each mother candle once."
+        + (positional ? " It is positional: delivery (CNC), held overnight, with the stoploss and target also placed at your broker as a GTT. It buys during market hours (inside the trade window in Settings only if Settings enforces it)."
+          : ` It is intraday: it buys inside the trade window in Settings (${set.trade_start}–${set.trade_end}) and sells everything at ${set.square_off}.`)
+        + (Number((body.strategy_params || {}).direction) !== 1 ? " A stock algo buys only: the backtest's sell trades are not part of it. Run the backtest with Trade set to Buy breakouts only to see what the algo would have done." : "");
+    }
     $("#bt-deploy-what").textContent = notes[kind] + tail;
   }
 
@@ -842,8 +881,11 @@
           strategy = saved.key; params = {};
           await reloadStrategies();
         }
+        const levels = (state.app.strategies.find((s) => s.key === strategy) || {}).own_levels;
+        if (levels) params = { ...params, direction: 1 };          // a stock algo buys only
         await stockAlgo({ symbol: body.symbol, strategy, strategy_params: params, interval: body.interval,
-          trade_type: body.trade_type, max_hold_days: body.max_hold_days || 0, exits: body.exits, steps: body.steps, adds: body.adds });
+          trade_type: body.trade_type, max_hold_days: body.max_hold_days || 0, exits: levels ? null : body.exits,
+          steps: levels ? null : body.steps, adds: levels ? null : body.adds });
       } else if (kind === "optimise") {
         await stockAlgo({ symbol: body.symbol, strategy: body.strategy, strategy_params: optimiserPick(result).params, interval: body.interval,
           trade_type: body.trade_type, max_hold_days: 0, exits: { unit: "pct", stop_loss: Number(body.stop_loss_pct || 0) } });
@@ -917,6 +959,7 @@
       m.reentries ? tile("Re-entries", String(m.reentries), "after a stoploss") : null,
       r.data_source ? tile("Prices from", r.data_source.name, `${r.data_source.first} to ${r.data_source.last}`) : null].filter(Boolean));
     renderChecks(r);
+    renderMother(r);
     renderStepsCompare(r);
     renderAddsCompare(r);
     $("#bt-chart-title").textContent = `Portfolio value · ${r.symbol} · ${r.strategy.name} · ${state.app.intervals[r.interval]} candles · ${r.trade_type === "intraday" ? "Intraday" : "Positional"} · ${r.period.start} to ${r.period.end}`;
@@ -945,6 +988,8 @@
       ...(r.structure ? [{ label: "Legs stopped out", num: true, get: (t) => t.legs_stopped }, { label: "Re-entries", num: true, get: (t) => t.reentries || 0 },
         { label: "Margin", num: true, get: (t) => rupees(t.margin) }] : []),
       ...(r.futures ? [{ label: "Side", get: (t) => t.side }, { label: "Rolls", num: true, get: (t) => t.rolls }] : []),
+      ...(r.mother ? [{ label: "Buy / Sell", get: (t) => (t.side === "SHORT" ? "Sell" : "Buy"), tone: (t) => (t.side === "SHORT" ? -1 : 1) },
+        { label: "Mother candle", get: (t) => `${t.mother} (₹${inr2.format(t.mother_low)}–₹${inr2.format(t.mother_high)})` }] : []),
       { label: "Entry", get: (t) => t.entry_date + (t.reentry ? " (re-entry)" : "") }, { label: "Exit", get: (t) => t.exit_date || "open" },
       { label: "Qty", num: true, get: (t) => inr.format(t.quantity) },
       { label: r.structure ? "Net credit (+) / debit (−) per unit" : "Entry ₹", num: true, get: (t) => inr2.format(t.entry_price) },
@@ -952,6 +997,10 @@
       { label: "Net P&L", num: true, get: (t) => rupees(t.pnl), tone: (t) => tone(t.pnl) },
       { label: "Return", num: true, get: (t) => pct(t.return_pct), tone: (t) => tone(t.pnl) },
       ...(r.trades.some((t) => t.worst_pct != null) ? [{ label: "Lowest / highest", num: true, get: (t) => `${pct(t.worst_pct, false)} / ${pct(t.best_pct)}` }] : []),
+      ...(r.mother ? [{ label: "Stoploss ₹", num: true, get: (t) => inr2.format(t.stop) },
+        { label: "Target ₹", num: true, get: (t) => (t.target == null ? "none" : inr2.format(t.target)) },
+        { label: "Result in R", num: true, get: (t) => (t.r_multiple == null ? "–" : (t.r_multiple > 0 ? "+" : "") + t.r_multiple.toFixed(2) + "R"), tone: (t) => tone(t.pnl) },
+        { label: "Bought / sold", get: (t) => t.how }] : []),
       { label: "Days", num: true, get: (t) => t.days }, { label: "Exit reason", get: (t) => t.exit },
       ...(r.trades.some((t) => t.partials) ? [{ label: "Booked in steps", get: (t) => (t.partials ? stepsText(t.partials) : "") }] : []),
       ...(r.trades.some((t) => t.adds) ? [{ label: "Added", get: (t) => (t.adds ? addsText(t.adds) : "") },
@@ -985,6 +1034,25 @@
     busy(button, false);
   }
   $("#bt-export").addEventListener("click", exportBacktest);
+
+  // Mother candle breakout: how many setups formed, which were traded, and why the rest were not.
+  function renderMother(r) {
+    const panel = $("#bt-mother"), x = r.mother;
+    panel.hidden = !x;
+    if (!x) { panel.replaceChildren(); return; }
+    const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+    const skipped = Object.entries(x.skipped || {}).map(([why, n]) => `${n} ${why}`);
+    const lines = [
+      `${plural(x.setups, "mother candle", "mother candles")} with an inside candle; ${x.armed} armed in the test period; ${plural(x.entries, "trade", "trades")} (${x.long_trades} buy, ${x.short_trades} sell closed).`,
+      x.average_r == null ? null : `Average closed trade: ${x.average_r > 0 ? "+" : ""}${x.average_r.toFixed(2)}R, where 1R is the planned loss from the entry to the stoploss (charges included in the result).`,
+      x.against_trend ? `${plural(x.against_trend, "breakout", "breakouts")} against the bigger trend not taken.` : null,
+      skipped.length ? `Not taken: ${skipped.join(", ")}.` : null,
+      ...(x.notes || []),
+      x.finer && x.finer.days_loaded ? `Smaller candles (${x.finer.label}, from ${x.finer.source}) were loaded for ${plural(x.finer.days_loaded, "day", "days")}.` : null,
+    ].filter(Boolean);
+    panel.replaceChildren(h("h3", { text: "Mother candle breakouts" }), h("p", { class: "hint", text: x.rules + "." }),
+      h("ul", {}, lines.map((t) => h("li", { text: t }))));
+  }
 
   // With profit steps the same backtest is also run with one exit: did the steps help?
   function renderStepsCompare(r) {
@@ -1499,11 +1567,12 @@
   function startAlgos() {
     const form = $("#form-algo");
     const choices = () => state.app.strategies.filter((s) => s.key !== "buy_hold");
-    strategyOptions(form.strategy, (s) => s.key !== "buy_hold"); intervalOptions(form.interval);
+    strategyOptions(form.strategy, (s) => s.key !== "buy_hold", true); intervalOptions(form.interval);
     const params = () => {
       const strategy = choices().find((s) => s.key === form.strategy.value);
-      $("#algo-params").replaceChildren(...strategy.params.map((p) => h("label", {}, p.label,
-        h("input", { name: "p_" + p.name, type: "number", min: p.minimum, max: p.maximum, step: p.integer ? 1 : 0.1, value: p.default, required: true }))));
+      // A stock algo buys only: a breakout strategy's sell side is not offered.
+      $("#algo-params").replaceChildren(...paramFields(strategy, strategy.own_levels ? { direction: [1] } : {}));
+      ownLevels(strategy, ALGO_EXIT_BOXES, "#algo-own-levels");
     };
     form.strategy.addEventListener("change", params); params();
     watchTradeType(form);
@@ -1514,11 +1583,12 @@
       event.preventDefault();
       const editing = algoEdit.stock;
       const button = $("button[type=submit]", form); showError("#algo-error", null); busy(button, true, editing ? "Saving…" : "Creating…");
-      const strategyParams = {};
-      $$("#algo-params input").forEach((input) => { strategyParams[input.name.slice(2)] = Number(input.value); });
+      const strategyParams = readParams("#algo-params");
+      const levels = (choices().find((s) => s.key === form.strategy.value) || {}).own_levels;
       const body = { name: form.name.value, symbol: form.symbol.value, strategy: form.strategy.value,
         strategy_params: strategyParams, budget: Number(form.budget.value), mode: form.mode.value, interval: form.interval.value,
-        trade_type: form.trade_type.value, max_hold_days: holdDays(form), exits: $("#algo-exits").read(), steps: $("#algo-steps").read(), adds: $("#algo-adds").read() };
+        trade_type: form.trade_type.value, max_hold_days: holdDays(form), exits: levels ? null : $("#algo-exits").read(),
+        steps: levels ? null : $("#algo-steps").read(), adds: levels ? null : $("#algo-adds").read() };
       let saved = false;
       try {
         if (editing) await api(`/algos/${editing.id}`, { method: "PUT", body });
@@ -4954,7 +5024,7 @@
   async function reloadStrategies() {
     const data = await api("/strategies");
     state.app.strategies = data.strategies;
-    btStrategyOptions(); strategyOptions($("#form-algo").strategy, (s) => s.key !== "buy_hold"); strategyOptions($("#form-fno").strategy, (s) => s.key !== "buy_hold");
+    btStrategyOptions(); strategyOptions($("#form-algo").strategy, (s) => s.key !== "buy_hold", true); strategyOptions($("#form-fno").strategy, (s) => s.key !== "buy_hold");
     return data;
   }
 
