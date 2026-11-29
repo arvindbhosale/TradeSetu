@@ -256,7 +256,7 @@ The **heat map** below it colours each Nifty sector index (or each Nifty 50 stoc
 
 ### Market tools
 
-A tab of its own with five tools.
+A tab of its own with six tools.
 
 - **Whale Deals**: NSE's **bulk deals** (one client trading more than 0.5% of a company's shares in a day) and **block deals** (trades of ₹10 crore or more in the block window), with the client's name, side, shares, price and value. NSE publishes them after the close; the desk reads the file every two hours and keeps 30 days. Filter by days, minimum value or name. Below: **volume spikes**, stocks trading at least 3 times their 20-day average volume today.
 - **Results Drift** (post-earnings drift): stocks that announced results in the last 60 days (BSE's results calendar, or NSE's event calendar when BSE refuses), the price **reaction** (close before the board meeting to the close of the next session), the volume on those days, and the move **since**. **Drifting up**: reacted up by at least your threshold (4% by default), still above the low of the reaction days, and higher since. **Holding up**: above that low but not higher since. The same downwards. Only stocks the desk prices are listed (the Nifty 500 and your sectors).
@@ -272,6 +272,11 @@ A tab of its own with five tools.
   - **Telegram**: an evening report (19:00 IST by default, every day, holidays too) and a morning one (08:30 on trading days, with what was filed overnight), biggest first; each order is sent once. Set the times, the smallest order to send (% of market value, 0 for all) and the AI reading below the table. **Check now** reads the filings at once; the desk also checks every half hour from 08:00 to 23:30. **Send to Telegram now** sends what has not been sent yet.
   - **On a server** the desk reads NSE and BSE through your exchange proxy (below), so that computer must be on at report time. When it is off, Telegram says so once and the desk tries again every 15 minutes until 23:30 (09:10 for the morning report).
   - **How stocks reacted** (3,117 filings, Sep 2024 to Nov 2026, against the Nifty Smallcap 250): filed after the close, the stock opened +1.7% higher on average (84% of the time up), then lost −0.4% by the close and −1.2% over the next four sessions. Orders of 5% or more of market value opened +3.4% higher and then fell −0.9% by the close. The news is in the opening price: buying at the open has lost money on average. Use the report to know what will move and why, not as a buy signal.
+
+- **Market Structure**: your list of stocks and indices (up to 50) on 15-minute, 1-hour, daily and weekly candles, side by side: the trend of each, the last break, and the prices the next break needs. See [Market structure](#market-structure-break-of-structure-and-change-of-character) under Charts for the rules.
+  - **Keep reading the list as candles close**: 15 minutes and 1 hour a minute and a half after each candle closes, daily at 15:45 (the exchange's closing price comes out after 15:30), weekly on Friday at 15:45. **Read now** reads every timeframe at once.
+  - **Send each new break to Telegram**: one message per reading, each break once, only for a break on one of the two newest candles (a desk that was off does not send old news), with the symbol's other timeframes beside it ("Daily: uptrend, 1h: change of character down"). Pick which timeframes and which kind (break of structure, change of character). Uses the bot and chat in Settings → Alerts, even with "Send alerts" off.
+  - **What followed a daily change of character**: every daily break on your list or an NSE index's stocks over up to 11 years. Each case is bought (or sold) at the **next day's open**, after the break was known at the close, and measured to the close N days after. It shows how often the price went the break's way against any day, the average, the worst and best, how often it closed back through the broken level, and the same split by the weekly trend at the time. Breaks across many stocks bunch on the same days, so the verdict counts distinct days, not cases. Costs are not taken off, and an index's list is today's, which flatters results a little.
 
 NSE's and BSE's files are read from the server the desk runs on. If either site refuses it, the tool says so and keeps the last data it read.
 
@@ -839,6 +844,19 @@ Charges are the paper desk's (brokerage, STT and the rest for shares; 0.1% a sid
 
 **In strategies.** "Candle pattern *is one of* …" is a rule in Strategies, so you can backtest a pattern with charges before trusting it.
 
+### Market structure: break of structure and change of character
+
+**Structure** (on the chart's bar) draws each break as a line from the swing it broke to the candle that closed through it: **Break ↑/↓** is a break of structure (the trend went on), **Turn ↑/↓** a change of character (the trend flipped). Two dotted price lines show the prices the next break up and down need. The panel under the chart says where the chart stands ("Downtrend since 23 Nov: break of structure down through ₹2,102.85. Next: a close above ₹2,286.64 is a change of character up …"), and for NSE/BSE, **All timeframes** reads the same symbol on 15 minutes, 1 hour, daily and weekly candles (Kite first, Yahoo when Kite cannot serve them; each row says which).
+
+The rules:
+
+- **Swing high**: a candle whose high is above the highs of the 3 candles before it and not below the 3 after it (a swing low the same, upside down). It is known only when those 3 later candles have closed, so nothing is drawn before then.
+- **Too small to count**: a swing counts only if the move to it from the last swing the other way is at least 1 × ATR(14). This skips the small wiggles of a sideways range. Two swing highs in a row keep the higher one.
+- **Uptrend**: a close above the top of the latest up leg is a **break of structure up**; a close below the last swing low is a **change of character down**. **Downtrend** the same, upside down. Before the first break there is no trend. A close above a lower high inside an uptrend is not a break: only a new high past the leg's top is.
+- Breaks count on the candle's **close**, not its wick, and only closed candles are read (a forming candle in market hours is left out).
+
+**Advanced** changes the candles each side of a swing, the smallest swing (× ATR, 0 counts every swing), the ATR candles, and whether a break counts on the close or on the high/low. **Show swing highs and lows** labels each swing Higher high, Lower high, Higher low or Lower low. The same rules run the scanner, the Telegram alerts and the study on Market tools → Market Structure.
+
 ### Classic chart
 
 NSE/BSE candles through the desk, with the same indicators and drawing tools as the live chart.
@@ -972,6 +990,17 @@ Heikin-Ashi, Parabolic SAR, Awesome Oscillator and Dual Thrust follow the strate
 - **Settings**: *Forecast days ahead* (5), *Buy when forecast rise above %* (0.5), *Training bars* (250, about a year).
 - **It starts flat**: it buys nothing until it has the training bars, so the first year of a backtest shows no trades. Give it a longer period.
 - **What to expect**: on a test series with a pattern planted in it, it finds the pattern; on a random walk it finds nothing, as it should. Real stocks are close to random from day to day, and a simple forecast has little edge once charges are paid. Run it through the **AI scan**, which judges it on prices its settings never saw and against buy and hold, before you trust it with an algo.
+
+### Mother candle breakout
+
+A large candle (the *mother*) followed by one or more candles that stay inside its high and low. The market is pausing; the strategy trades the side it breaks out of.
+
+- **Settings**: *Mother candle at least × the average candle* (1: as large as an average candle of the last 14), *Breakout must come within* (5 candles after the mother), *Target* (1.5 × the mother's size beyond the break; 0 = none), *Stoploss at the mother's middle when it is over × the average candle* (2; 0 = always the other end), *Trade* (buy and sell, buy only, sell only), *Only with the bigger trend* (the week's trend on day candles, the day's on intraday candles, from finished weeks or days only). Under **Advanced strategy settings**: *Enter* as price crosses the level (default) or on a candle close past it, *Inside candles needed*, *Average candle over*.
+- **How it fills**: at the mother's high or low as price crosses it, or at the open when the candle opens beyond it. A candle that opens past the target is skipped. The stoploss and target are prices fixed at the entry; the Exit rules boxes are not used.
+- **One candle, two prices**: a candle shows its high and low, not which came first. When a candle reaches the stoploss and the target (or the entry level and the stoploss), the backtest loads smaller candles for that day (your broker first, Yahoo for recent days) and follows the prices in order. Where it cannot, it takes the stoploss first, the worse case, and says how many candles that was.
+- **Selling short** needs an intraday trade. On a positional (delivery) trade sell breakouts are counted and skipped.
+- **Weak spots**: a very large mother means a wide stoploss (the middle stoploss and the size setting limit it); in sideways markets many breakouts reverse into the stoploss. The bigger-trend filter and entering on a close cut some of them, at the cost of fewer trades and later entries. Judge it by **Result in R** (1R = the planned loss to the stoploss).
+- **As an algo**: a stock algo reads the same setups from finished candles (your broker first, Yahoo when it cannot serve them, day candles too), watches the live price during market hours and buys when it crosses the mother's high, with the same stoploss and target prices (also as a GTT when positional). It buys only, trades each mother candle once, and takes no new entry in the candle a trade closed in, as the backtest.
 
 ### Strategies of market legends
 

@@ -254,6 +254,27 @@ def clean_layout(layout) -> dict:
     patterns = layout.get("patterns")
     if patterns is not None:
         out["patterns"] = _clean_patterns(patterns)
+    structure = layout.get("structure")
+    if structure is not None:
+        out["structure"] = _clean_structure(structure)
+    return out
+
+
+def _clean_structure(raw) -> dict:
+    """The market structure overlay's settings: true/false, numbers and short words only (the browser checks
+    their ranges and falls back to defaults)."""
+    if not isinstance(raw, dict) or len(raw) > 12:
+        raise ValueError("market structure settings must be an object")
+    out: dict = {}
+    for k, v in raw.items():
+        if not isinstance(k, str) or not _KEY.fullmatch(k):
+            raise ValueError("a market structure setting's name is a short word")
+        if isinstance(v, bool) or (isinstance(v, (int, float)) and math.isfinite(v)):
+            out[k] = v
+        elif isinstance(v, str):
+            out[k] = _text(v, k)
+        else:
+            raise ValueError(f"market structure setting {k} must be a number, a word or true/false")
     return out
 
 

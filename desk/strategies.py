@@ -24,6 +24,8 @@ class Param:
     minimum: float
     maximum: float
     integer: bool = True
+    choices: tuple = ()                 # ((value, "plain words"), ...): a pick list instead of a number
+    advanced: bool = False              # shown under Advanced
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,8 @@ class Strategy:
     note: str = ""                      # how it behaves in each kind of market
     history_days: int = 0               # calendar days of intraday history a live algo must load (weekly pivots: 14)
     entries: object = None              # the raw buy condition (bars, **params) -> bool Series, for latched rules
+    engine: object = None               # its own backtest (bars, resolved, params, benchmark, schedule, **kw) -> result:
+                                        # a strategy that trades at its own price levels, not on a position per candle
 
     def entry_signal(self, bars: pd.DataFrame, params: dict | None = None) -> pd.Series | None:
         """Where the buy condition itself holds, or None when the strategy has no separate one (its position is
@@ -61,19 +65,25 @@ class Strategy:
                 raise ValueError(f"{p.label} must be a number") from None
             if not np.isfinite(value) or not p.minimum <= value <= p.maximum:
                 raise ValueError(f"{p.label} must be between {p.minimum:g} and {p.maximum:g}")
+            if p.choices and value not in [c[0] for c in p.choices]:
+                raise ValueError(f"{p.label} must be one of: " + ", ".join(f"{c[0]:g} ({c[1]})" for c in p.choices))
             out[p.name] = int(round(value)) if p.integer else value
         if given:
             raise ValueError(f"unknown parameter(s) for {self.name}: {', '.join(sorted(given))}")
         return out
 
     def positions(self, bars: pd.DataFrame, params: dict | None = None) -> pd.Series:
+        if self.engine is not None:
+            raise ValueError(f"{self.name} buys and sells at its own price levels inside the candle, so it runs in "
+                             f"the stock backtest and in stock algos only")
         resolved = self.resolve(params)
         target = self.fn(bars, **resolved)
         return target.reindex(bars.index).fillna(0).astype(int).clip(0, 1)
 
     def describe(self) -> dict:
         return {"key": self.key, "name": self.name, "description": self.description,
-                "params": [p.__dict__ for p in self.params], "intraday_only": self.intraday_only,
+                "params": [{**p.__dict__, "choices": [list(c) for c in p.choices]} for p in self.params],
+                "intraday_only": self.intraday_only, "own_levels": self.engine is not None,
                 "source": self.source, "custom": self.key.startswith("custom:"), "style": self.style or "Other",
                 "markets": list(self.markets), "legend": self.legend, "note": self.note}
 
@@ -354,6 +364,16 @@ STRATEGIES: dict[str, Strategy] = {s.key: s for s in (
 )}
 
 
+def _no_positions(bars, **_):
+    raise ValueError("this strategy trades at its own price levels")
+
+
+def _mother_engine(*args, **kwargs):
+    from .mothercandle import run
+
+    return run(*args, **kwargs)
+
+
 def _register_more() -> None:
     from dataclasses import replace
 
@@ -455,6 +475,29 @@ def _register_more() -> None:
                  "Out below the mother bar's low or after the holding period.",
                  (P("hold", "Hold at most (days)", 10, 1, 40),), lg.inside_bar),
     )
+    more += (
+        Strategy("mother_candle", "Mother candle breakout",
+                 "A large candle (the mother) followed by one or more candles that stay inside its high and low. Buy "
+                 "when price breaks above the mother's high, sell when it breaks below its low. Stoploss at the other "
+                 "end of the mother (at its middle when the mother is very large), target a multiple of the mother's "
+                 "size. Each breakout is traded once, at the level, inside the candle. Sell breakouts are traded only "
+                 "intraday (delivery cannot sell short).",
+                 (P("min_size", "Mother candle at least × the average candle", 1.0, 0.0, 5.0, integer=False),
+                  P("wait", "Breakout must come within (candles after the mother)", 5, 2, 30),
+                  P("target", "Target, × the mother candle's size (0 = no target)", 1.5, 0.0, 5.0, integer=False),
+                  P("big", "Stoploss at the mother's middle when it is over × the average candle (0 = never)", 2.0, 0.0,
+                    10.0, integer=False),
+                  P("direction", "Trade", 0, 0, 2, choices=((0, "Buy and sell breakouts"), (1, "Buy breakouts only"),
+                                                           (2, "Sell breakouts only"))),
+                  P("trend", "Only with the bigger trend", 0, 0, 1,
+                    choices=((0, "No"), (1, "Yes: weekly trend on day candles, daily trend on intraday candles"))),
+                  P("entry", "Enter", 0, 0, 1, choices=((0, "As price crosses the level"),
+                                                       (1, "On a candle close past the level, at the next open")),
+                    advanced=True),
+                  P("min_inside", "Inside candles needed", 1, 1, 10, advanced=True),
+                  P("atr_period", "Average candle over (candles)", 14, 5, 100, advanced=True)),
+                 _no_positions, engine=_mother_engine, history_days=50),
+    )
     meta = {
         # key: (style, markets, legend, note)
         "minervini": ("Legend", ("bull",), "Mark Minervini", "Bull: its home. Sideways: few setups, some failed breakouts. Bear: no stock passes the template, so it sits in cash."),
@@ -476,6 +519,9 @@ def _register_more() -> None:
         "orb": ("Scalping", ("bull",), "Toby Crabel", "Days that trend from the open. Range days: false breaks."),
         "pullback_50": ("Swing", ("bull",), "", "Healthy bull markets with pullbacks."),
         "inside_bar": ("Swing", ("bull", "sideways"), "", "After pauses inside a trend or range."),
+        "mother_candle": ("Breakout", ("bull", "bear"), "", "Trends that pause and go on. Sideways markets: false "
+                          "breakouts that reverse into the stoploss; the bigger-trend filter and a close past the level "
+                          "cut some of them. A very large mother means a wide stoploss unless it moves to the middle."),
         "sma_cross": ("Trend", ("bull",), "", "Long trends; whipsaws in ranges; in cash in bear markets (short in futures)."),
         "ema_cross": ("Trend", ("bull",), "", "Like the SMA cross, a little faster."),
         "supertrend": ("Trend", ("bull", "bear"), "Olivier Seban", "Clear trends either way; sideways markets flip it often."),

@@ -137,6 +137,7 @@
       <button data-tool="compass" aria-pressed="false">Sector Compass</button>
       <button data-tool="radar" aria-pressed="false">Stock Radar</button>
       <button data-tool="orders" aria-pressed="false">Order Wins</button>
+      <button data-tool="structure" aria-pressed="false">Market Structure</button>
     </div>
     <p class="hint" id="tool-updated"></p>
   </div>
@@ -221,6 +222,54 @@
         <p class="hint">By size (filings with a stated value, after the close): orders under 0.5% of market value opened +0.8% higher; 5% or more, +3.4% (96% up), and then fell −0.9% by the close (34% up). The bigger the opening jump, the more it gave back: a jump of 2-5% lost −0.8% more by the close (30% up).</p>
         <p class="hint"><b>What it means:</b> the news is in the opening price. Buying at the open after an order win has lost money on average; the move after the open has been a fade, not a follow-through. The report is for knowing what will move and why, not a buy signal. A short at the open on a big jump has been right about 70% of the time, but small stocks are often not available to short and the opening price is hard to get.</p>
       </div></details>
+    </div>
+  </div>
+  <div class="tool" id="tool-structure" hidden>
+    <div class="panel">
+      <div class="jobhead"><h2>Market structure</h2>
+        <form class="row inline" id="form-structure-view"><label class="inline"><input type="search" name="q" placeholder="Stock or index"></label>
+          <label class="inline">Show <select name="only" style="max-width:100%"><option value="all">All</option><option value="turn">A change of character on one of the last 3 candles</option></select></label>
+          <button type="button" id="structure-scan">Read now</button></form></div>
+      <p class="hint">Each stock or index on 15-minute, 1-hour, daily and weekly candles. <b>Uptrend</b>: the last break was upward. <b>Break of structure</b> (Break): the close went past the end of the trend's last leg, so the trend went on. <b>Change of character</b> (Turn): the close went through the last swing against the trend, so it flipped. A swing high is a candle with a higher high than the candles each side of it (3 by default), counted only when the move to it was big enough (one ATR by default); it is known only once the candles after it have closed. Breaks count on the candle's close unless set otherwise under Advanced. Only closed candles are read. Prices from Kite, or Yahoo when Kite cannot serve them (each cell says which).</p>
+      <p class="hint" id="structure-status"></p>
+      <div class="scroll tall" id="structure-table"></div>
+    </div>
+    <div class="panel">
+      <h2>List, timeframes and Telegram</h2>
+      <form id="form-structure">
+        <label>Stocks and indices (up to 50, separated by spaces) <textarea name="symbols" rows="3" spellcheck="false"></textarea></label>
+        <div class="row"><button type="button" id="structure-from-chart">Add my chart watchlist</button>
+          <span class="hint">NSE symbols as RELIANCE, BSE as BSE:RELIANCE, indices as NIFTY, BANKNIFTY, SENSEX.</span></div>
+        <div class="row inline"><span class="hint">Read on</span> <label class="check"><input type="checkbox" name="tf_15m"> 15 minutes</label><label class="check"><input type="checkbox" name="tf_1h"> 1 hour</label><label class="check"><input type="checkbox" name="tf_1d"> Daily</label><label class="check"><input type="checkbox" name="tf_1w"> Weekly</label></div>
+        <div class="row inline"><label class="check"><input type="checkbox" name="watch"> Keep reading the list as candles close</label>
+          <label class="check"><input type="checkbox" name="alerts"> Send each new break to Telegram</label></div>
+        <div class="row inline"><span class="hint">Send for</span> <label class="check"><input type="checkbox" name="alert_15m"> 15 minutes</label><label class="check"><input type="checkbox" name="alert_1h"> 1 hour</label><label class="check"><input type="checkbox" name="alert_1d"> Daily</label><label class="check"><input type="checkbox" name="alert_1w"> Weekly</label>
+          <label class="check"><input type="checkbox" name="kind_bos"> Break of structure</label>
+          <label class="check"><input type="checkbox" name="kind_choch"> Change of character</label></div>
+        <details><summary>Advanced</summary>
+          <div class="row">
+            <label>Candles each side of a swing <input name="width" type="number" min="1" max="10" step="1" required></label>
+            <label>Smallest swing (× ATR) <input name="atr_mult" type="number" min="0" max="5" step="0.1" required></label>
+            <label>ATR candles <input name="atr_period" type="number" min="2" max="100" step="1" required></label>
+            <label>A break counts on the <select name="confirm"><option value="close">candle's close</option><option value="wick">candle's high or low</option></select></label>
+          </div>
+          <p class="hint">More candles each side or a bigger smallest swing: fewer, larger swings and fewer breaks. 0 × ATR counts every swing. Changing these reads everything again and sends nothing for what it finds then.</p>
+        </details>
+        <div class="row"><button class="primary" type="submit">Save</button><span class="hint" id="structure-saved"></span></div>
+      </form>
+      <p class="hint">Each timeframe is read once its candle has closed: 15 minutes and 1 hour a minute and a half after the bell, daily at 15:45 (the exchange's closing price comes out after 15:30), weekly on Friday at 15:45. Only a break on one of the two newest candles is sent, once, in one message per reading, with that symbol's other timeframes beside it. Uses the bot and chat in Settings → Alerts, even with "Send alerts" off. On a server the desk must be running; the broker gives three candle requests a second, so a full list of 50 takes about a minute to read.</p>
+    </div>
+    <div class="panel">
+      <div class="jobhead"><h2>What followed a daily change of character</h2></div>
+      <form id="form-structure-study" class="row">
+        <label>Stocks <select name="source"><option value="watch">Your list above</option><option value="nifty50">Nifty 50</option><option value="niftynext50">Nifty Next 50</option><option value="nifty100">Nifty 100</option><option value="niftybank">Nifty Bank</option></select></label>
+        <label>Years of history <input name="years" type="number" min="2" max="11" step="1" value="8" required></label>
+        <label>Days ahead (N) <input name="days" type="number" min="1" max="60" step="1" value="10" required></label>
+        <div class="row"><button class="primary" type="submit">Run study</button><button type="button" id="structure-study-stop" hidden>Stop</button></div>
+      </form>
+      <p class="hint">Every daily break on these stocks, with the swing settings above. A break is known at the day's close, so each case is bought (or sold) at the <b>next day's open</b> and measured to the close N days after the break; no future candle is used to find it. "Went that way" is the share that moved the break's way, against any day measured the same way. "Back through the level" is the share that closed back through the broken price within those days. Breaks on many stocks bunch on the same days (a market-wide fall turns many at once), so the verdict counts distinct days, not cases. Costs are not taken off. This is the past, not a forecast.</p>
+      <p class="hint" id="structure-study-status"></p>
+      <div id="structure-study-result"></div>
     </div>
   </div>
 </section>
@@ -331,7 +380,8 @@
         <label>Mode <select name="mode"><option value="paper">Paper</option><option value="live">Live · real money</option></select></label>
       </div>
       <div class="row" id="algo-params"></div>
-      <h3>Exit rules</h3>
+      <p class="hint" id="algo-own-levels" hidden></p>
+      <h3 id="algo-exits-title">Exit rules</h3>
       <div id="algo-exits"></div>
       <div id="algo-steps"></div>
       <details class="advanced"><summary>Advanced</summary>
@@ -953,7 +1003,8 @@
           <label>Sell everything at <input name="square_off" type="time" min="09:15" max="15:30"></label>
         </div>
         <p class="hint tt-positional">Positional: held overnight until the exit rule, the stoploss or the target closes it, with delivery (CNC) charges. When the price opens past the stoploss or the target, it sells at that open price. A trade bought and sold the same day pays intraday charges.</p>
-        <h3>Exit rules</h3>
+        <p class="hint" id="bt-own-levels" hidden></p>
+        <h3 id="bt-exits-title">Exit rules</h3>
         <div id="bt-exits"></div>
         <div id="bt-steps"></div>
         <details class="advanced"><summary>Advanced</summary>
@@ -987,6 +1038,7 @@
       </div>
       <div id="bt-export-error" class="error" hidden></div>
       <div class="tiles" id="bt-tiles"></div>
+      <div class="panel" id="bt-mother" hidden></div>
       <div class="panel" id="bt-steps-compare" hidden></div>
       <div class="panel" id="bt-adds-compare" hidden></div>
       <div class="panel" id="bt-checks"></div>

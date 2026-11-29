@@ -96,6 +96,8 @@ def test_no_indicator_or_strategy_uses_future_bars():
         full, cut = ind.compute(source, key), ind.compute(source.iloc[:300], key)
         assert np.allclose(full.iloc[:300].fillna(-1e9), cut.fillna(-1e9)), f"{key} looks ahead"
     for key, strategy in STRATEGIES.items():
+        if strategy.engine is not None:      # own price levels: tested for lookahead in test_desk_mother_candle
+            continue
         source = candles if strategy.intraday_only else bars
         full, cut = strategy.positions(source), strategy.positions(source.iloc[:300])
         assert full.iloc[:300].equals(cut), f"{key} looks ahead"
