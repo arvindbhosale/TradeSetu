@@ -41,9 +41,12 @@ Selling short. A sell breakout opens a short only on an intraday (MIS) trade. De
 overnight, so on positional trades sell breakouts are counted and skipped.
 
 Bigger trend (``trend`` 1): buys only while the bigger candle's trend is up and sells only while it is down. The
-bigger candle is the week for day candles and the day for intraday candles; its trend is read from completed bigger
-candles only (``TREND_FAST``/``TREND_SLOW`` averages of their closes): up when the last close is above the slow
-average and the fast above the slow, down when both are below, otherwise no trade.
+bigger candle is the week for day candles and the day for intraday candles. Its trend is the market structure
+tracker's (``structure.analyse`` with its default settings: a break of structure or change of character on a close)
+on those bigger candles, read only from bigger candles that had finished before the candle's own bigger candle
+began: a day candle trades with the trend after last Friday's close, a 5-minute candle with the trend after
+yesterday's close. No trend set yet means no trade. The bigger candles are built from ``bigger`` (day candles) when
+given, otherwise from the candles themselves.
 
 Everything else follows the stock backtest (``backtest.run_strategy``): fills worse by the slippage, Indian charges
 (a positional trade bought and sold the same day is charged at intraday rates), the trade window and square-off of
@@ -57,9 +60,9 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from . import indicators as ind
+from . import indicators as ind, structure
 
-TREND_FAST, TREND_SLOW = 10, 30      # bigger-candle averages for the trend filter
+TREND_DAILY_DAYS = 400              # day candles the bigger trend reads: about 57 weeks for the weekly trend
 MATCH_TOLERANCE = 0.002              # finer candles must reach the candle's high and low within 0.2%
 ENTRY_TOUCH, ENTRY_CLOSE = 0, 1
 BOTH, BUY_ONLY, SELL_ONLY = 0, 1, 2
@@ -185,34 +188,68 @@ def _bigger_periods(index: pd.DatetimeIndex, intraday: bool) -> pd.PeriodIndex:
     return naive.to_period("D" if intraday else "W")
 
 
-def trend(bars: pd.DataFrame, intraday: bool, after=None) -> np.ndarray:
-    """The bigger trend each candle may trade with: +1 up, -1 down, 0 neither or not known yet. Read from the
-    bigger candles completed before the candle's own bigger candle began. Length ``len(bars) + 1``: the last entry
-    is for a candle at ``after`` (a timestamp; by default in the same bigger candle as the last one)."""
-    periods = _bigger_periods(bars.index, intraday)
-    close = bars["Close"].groupby(periods).last()
-    fast, slow = close.rolling(TREND_FAST).mean(), close.rolling(TREND_SLOW).mean()
-    side = np.where((close > slow) & (fast > slow), 1, np.where((close < slow) & (fast < slow), -1, 0))
-    side = pd.Series(side, index=close.index).where(slow.notna(), 0).astype(int)
-    known = side.shift(1).fillna(0).astype(int)             # from completed bigger candles only
+def _day_candles(frame: pd.DataFrame) -> pd.DataFrame:
+    """Candles merged into one per day (the bars themselves when they already are day candles)."""
+    days = frame.index.normalize()
+    if days.is_unique:
+        return frame[["Open", "High", "Low", "Close"]]
+    how = {"Open": "first", "High": "max", "Low": "min", "Close": "last"}
+    return frame[list(how)].groupby(pd.DatetimeIndex(days)).agg(how)
+
+
+def bigger_candles(bars: pd.DataFrame, intraday: bool, bigger: pd.DataFrame | None = None) -> pd.DataFrame:
+    """The bigger candles the trend is read on: days for intraday candles, weeks (labelled Monday) for day candles.
+    Built from ``bigger`` (day candles) when it has any, else from ``bars``."""
+    source = bigger if bigger is not None and not bigger.empty else bars
+    if source.index.tz is not None:
+        source = source.tz_localize(None)
+    days = _day_candles(source.sort_index())
+    if intraday:
+        return days
+    return structure.weekly(days.assign(Volume=0.0))[["Open", "High", "Low", "Close"]]
+
+
+def trend(bars: pd.DataFrame, intraday: bool, after=None, bigger: pd.DataFrame | None = None) -> np.ndarray:
+    """The bigger trend each candle may trade with: +1 up, -1 down, 0 none set yet. It is the market structure
+    trend on the bigger candles (see ``bigger_candles``) after the last bigger candle that finished before the
+    candle's own bigger candle began, so a candle never sees the bigger candle it is part of. Length
+    ``len(bars) + 1``: the last entry is for a candle at ``after`` (a timestamp; by default in the same bigger
+    candle as the last one)."""
     out = np.zeros(len(bars) + 1, dtype=int)
-    out[:-1] = known.reindex(periods).to_numpy()
-    if len(bars):
-        last = periods[-1]
-        later = after is not None and _bigger_periods(pd.DatetimeIndex([pd.Timestamp(after)]), intraday)[0] > last
-        out[-1] = int(side.iloc[-1]) if later else int(known.iloc[-1])
+    if not len(bars):
+        return out
+    big = bigger_candles(bars, intraday, bigger)
+    if big.empty:
+        return out
+    word = {"up": 1, "down": -1}
+    side = np.array([word.get(t, 0) for t in structure.trend_series(big)], dtype=int)
+    big_periods = _bigger_periods(big.index, intraday)
+    ordinals = np.asarray(big_periods.asi8)
+    order = np.argsort(ordinals, kind="stable")
+    ordinals, side = ordinals[order], side[order]
+    periods = _bigger_periods(bars.index, intraday)
+    mine = np.asarray(periods.asi8)
+    if after is not None:
+        later = _bigger_periods(pd.DatetimeIndex([pd.Timestamp(after)]), intraday)
+        last = max(int(later.asi8[0]), int(mine[-1]))
+    else:
+        last = int(mine[-1])
+    wanted = np.append(mine, last)
+    pos = np.searchsorted(ordinals, wanted, side="left") - 1       # bigger candles strictly before
+    out[:] = np.where(pos >= 0, side[np.clip(pos, 0, None)], 0)
     return out
 
 
-def live_plan(bars: pd.DataFrame, resolved: dict, intraday: bool, now=None) -> dict:
+def live_plan(bars: pd.DataFrame, resolved: dict, intraday: bool, now=None, bigger: pd.DataFrame | None = None) -> dict:
     """What an algo may do now, from finished candles only: the setup whose orders are out, or the breakout the
-    last candle closed past (entry on a close). Prices rounded to the paisa. ``now`` places the forming candle."""
+    last candle closed past (entry on a close). Prices rounded to the paisa. ``now`` places the forming candle;
+    ``bigger`` (day candles) feeds the bigger trend."""
     rules = Rules.of(resolved)
     if len(bars) < 3:
         return {"state": "none", "why": "not enough candles"}
     found = scan(bars, rules, intraday)
     k = len(bars)
-    side_ok = trend(bars, intraday, now)[k] if rules.trend else None
+    side_ok = int(trend(bars, intraday, now, bigger)[k]) if rules.trend else None
     if intraday and now is not None and pd.Timestamp(now).normalize() != bars.index[-1].normalize():
         return {"state": "none", "why": "a setup does not carry into a new session", "trend": side_ok}
     m = int(found["mother"][k])
@@ -326,7 +363,7 @@ def _replay(pieces: pd.DataFrame | None, o: float, h: float, l: float,  # noqa: 
 # -- the backtest ---------------------------------------------------------------------------------------------
 
 def run(bars: pd.DataFrame, resolved: dict, params, benchmark: pd.Series | None = None, schedule=None,
-        finer: pd.DataFrame | None = None, trade_from=None, strategy=None) -> dict:
+        finer: pd.DataFrame | None = None, trade_from=None, strategy=None, bigger: pd.DataFrame | None = None) -> dict:
     """Backtest the mother candle breakout on ``bars``; ``params`` is a ``backtest.BacktestParams``.
 
     ``finer``: candles of a smaller size covering some of the same time, used only to settle ambiguous candles.
@@ -360,7 +397,7 @@ def run(bars: pd.DataFrame, resolved: dict, params, benchmark: pd.Series | None 
             raise ValueError(f"only {n - start} candles from {pd.Timestamp(trade_from):%d %b %Y}; a backtest needs at "
                              f"least 30")
     found = scan(bars, rules, intraday)
-    side_ok = trend(bars, intraday) if rules.trend else None
+    side_ok = trend(bars, intraday, bigger=bigger) if rules.trend else None
     sessions = found["session"]
     times = index.time if intraday else None
     if same_day_only:
@@ -649,5 +686,5 @@ def warmup_days(interval: str, resolved: dict) -> int:
     """Calendar days of candles to load before a backtest's start so the average range and the trend are ready."""
     rules = Rules.of(resolved)
     if interval == "1d":
-        return int(TREND_SLOW * 7 * 1.15 + 14) if rules.trend else int(rules.atr_period * 1.6 + 10)
-    return int(TREND_SLOW * 7 / 5 + 10) if rules.trend else 7
+        return TREND_DAILY_DAYS if rules.trend else int(rules.atr_period * 1.6 + 10)
+    return 7         # the bigger trend of intraday candles is read on day candles loaded separately (``bigger``)

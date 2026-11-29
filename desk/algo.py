@@ -116,6 +116,7 @@ class AlgoEngine:
         self._lock = threading.RLock()
         self._algos: dict[str, dict] = {}
         self._retry_at: dict[str, datetime] = {}
+        self._trend_days: dict[str, tuple[str, pd.DataFrame | None, str]] = {}   # symbol -> (date, day candles, source)
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self.extra_ticks: list = []          # other engines driven by the same clock (the scanner)
@@ -1029,7 +1030,7 @@ class AlgoEngine:
         if algo["params"].get("trend") and plan.get("trend") != 1:
             return self._result(algo, "Running: bigger trend not up", True,
                                 f"Mother candle {plan['mother']} (₹{plan['low']:,.2f}-₹{plan['high']:,.2f}): no buy, "
-                                f"the bigger trend is not up.")
+                                f"the bigger trend ({plan.get('trend_from') or 'market structure'}) is not up.")
         buy = plan["buy"]
         armed = plan["state"] == "armed"
         if armed and not (price and price >= plan["high"]):
@@ -1116,17 +1117,46 @@ class AlgoEngine:
                                     f"data. Your broker's historical data gives live candles.")
             bar_end = bars.index[-1] + pd.Timedelta(minutes=minutes)
             valid_until = (bar_end + pd.Timedelta(minutes=minutes)).isoformat()
+        bigger, trend_from = None, None
+        if algo["params"].get("trend"):
+            if daily:
+                trend_from = f"weekly market structure on {source} day candles"
+            else:
+                bigger, trend_from = self._mother_trend_days(algo, naive_now)
         try:
-            plan = mothercandle.live_plan(bars, algo["params"], intraday=not daily, now=naive_now)
+            plan = mothercandle.live_plan(bars, algo["params"], intraday=not daily, now=naive_now, bigger=bigger)
         except ValueError as exc:
             return self._result(algo, "Blocked: strategy error", False, f"Strategy error: {exc}")
-        plan.update(bar=bars.index[-1].strftime("%Y-%m-%d %H:%M"), source=source,
+        plan.update(bar=bars.index[-1].strftime("%Y-%m-%d %H:%M"), source=source, trend_from=trend_from,
                     bar_end=pd.Timestamp(bar_end).isoformat(), valid_until=valid_until)
         state["plan"] = plan
         algo["last_bar"] = plan["bar"]
         algo["last_signal"] = {"bar": plan["bar"], "target": 1 if plan["state"] != "none" else 0,
                                "close": round(float(bars["Close"].iloc[-1]), 2)}
         return plan
+
+    def _mother_trend_days(self, algo: dict, naive_now) -> tuple[pd.DataFrame | None, str]:
+        """Day candles for the bigger (daily) trend of an intraday mother candle algo, read once a day (the broker first,
+        Yahoo otherwise), and where they came from. None when neither serves them: the trend is then read on days
+        built from the algo's own candles, as the backtest does when it cannot load day candles."""
+        from . import mothercandle, structure
+
+        symbol, today = algo["symbol"], naive_now.strftime("%Y-%m-%d")
+        cached = self._trend_days.get(symbol)
+        if cached and cached[0] == today:
+            return cached[1], cached[2]
+        since = (naive_now - timedelta(days=mothercandle.TREND_DAILY_DAYS)).strftime("%Y-%m-%d")
+        try:
+            frame, meta = structure.load(self.desk.kite if self.fetch is None else None, symbol, "1d", naive_now,
+                                         fetch=self.fetch, start=since)
+            entry = (today, frame, f"daily market structure on {meta['name']} day candles")
+        except data.NoData as exc:
+            logger.warning("mother candle %s: no day candles for the bigger trend: %s", symbol, exc)
+            entry = (today, None, "daily market structure on days built from the algo's candles (day candles could "
+                                  "not be loaded)")
+        if entry[1] is not None:
+            self._trend_days[symbol] = entry      # a failure is tried again on the next candle
+        return entry[1], entry[2]
 
     def _mother_bars(self, algo: dict, instrument: str, naive_now) -> tuple[pd.DataFrame, str]:
         """Finished and forming candles for the mother candle algo, and who served them."""
