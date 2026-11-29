@@ -1186,9 +1186,9 @@ class Scalper:
                 hit = (ltp <= level if long else ltp >= level) if name == "stop" else (ltp >= level if long else ltp <= level)
                 if hit:
                     return f"{word} {level:,.2f} on the premium"
-            elif unit == "rupees" and pnl is not None:
-                if (name == "stop" and pnl <= level) or (name == "target" and pnl >= level):
-                    return f"{word} {_rs(level)}"
+            elif unit == "rupees" and pnl is not None and \
+                    ((name == "stop" and pnl <= level) or (name == "target" and pnl >= level)):
+                return f"{word} {_rs(level)}"
         return None
 
     # -- live orders ----------------------------------------------------------------------------------------------
