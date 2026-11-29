@@ -784,6 +784,42 @@ A live limit buy that has not filled has no stoploss yet: the desk places it whe
 
 Paper and live P&L count a short sale like any trade: it shows as *Short* in closed trades.
 
+### Risk reward: stoploss and target worked out for you
+
+The **Risk reward** box in **Trade from the chart** sets the stoploss, works out the target from a ratio and the quantity from the rupees you will risk. Your choices are kept on this device.
+
+1. **Stoploss from**: **Chart line** (where you drag the red line), **Last swing** (the lowest low of the last 10 candles for a buy, highest high for a short), **ATR** (1.5 × the 14-candle average true range from the entry) or **% from entry** (1%). The candle counts, ATR length and multiple and the % are under **Advanced**.
+2. **Reward : risk** (default 2). With **Target from ratio** ticked, the target is the entry plus 2 × the distance to the stoploss (minus for a short). Drag the stoploss and the target follows; drag the target and the ratio changes instead.
+3. **Risk per trade ₹** (optional): the quantity becomes the most shares (or whole lots) whose loss at the stoploss, with charges, stays within it. Leave it empty to type the quantity yourself.
+
+The review shows the **Reward : risk** as planned and **after charges** (brokerage, STT, exchange and stamp charges on both sides), since charges eat into a tight target.
+
+**Book part at Target 1.** Tick it to sell a part (default 50%) at **Target 1** (default 1 × the risk) and the rest at the final target. Each part gets its own stoploss and target order (two GTTs for delivery). With **Then move stoploss to entry**, once Target 1 fills the stoploss of the rest moves to your entry price. Both parts need at least one share or lot each.
+
+**Trailing stoploss.** Tick it and set a distance in **%** or **points**. As the price moves your way the stoploss follows at that distance from the best price since the fill; it never moves back. The desk moves it, so it needs the desk running; a live order is moved at most every 30 seconds.
+
+**When price reaches** (order type, NSE/BSE): the entry waits until the price reaches your trigger line, then buys (or sells) with a limit just past it. The stoploss and target are placed after the entry fills.
+
+| Entry | How it waits |
+|---|---|
+| Live delivery (CNC) or futures | A single GTT at Zerodha. It works with the desk closed and lasts a year (a future: until its expiry). When it fills, the desk places the stoploss and target GTT. |
+| Live intraday (MIS), paper, live short of a share | The desk watches the price and places the order when it gets there (needs the desk running; with Kite's live stream on it reacts within a second, otherwise within 20 seconds). An intraday wait is cancelled at the square-off time. |
+
+Drag the dashed trigger line to move a waiting entry; **Remove** cancels it.
+
+**Index charts trade the future.** An index cannot be bought, so on the NIFTY 50, BANK NIFTY, FIN NIFTY, MIDCAP SELECT, NIFTY NEXT 50, SENSEX or BANKEX chart the ticket trades the near-month future (the next month's within 3 days of expiry), NRML, in lots. The review says which contract and the gap (*basis*) between the future and the index. You draw the levels on the index chart; the desk moves them by the basis onto the future, and the lines on the chart show where they trigger in index terms. You can buy or short a future; a short needs a stoploss. Its stoploss and target are a GTT at Zerodha (for a short, a buy GTT). For options on an index use **Pro Scalper**.
+
+Rules Zerodha sets for GTTs, which the review checks:
+
+- A trigger must be at least 0.25% from the last price (9 paise for a share under ₹50).
+- GTTs are for delivery (CNC) and futures (NRML) only; at most 500 can be active.
+- A GTT triggers only in market hours. If the price opens past your stoploss, it fills at the open, which can be well past the stoploss: the loss shown is not a guarantee.
+- A stoploss GTT places a limit order. **Stoploss order gap** (Advanced, default 0.5%, up to 5%) is how far past the trigger that limit sits: too small and a fast fall can skip it, leaving you unprotected.
+
+With a broker other than Zerodha, TradeSetu has no GTTs yet, so live delivery stoploss and target orders, waiting entries held at the broker, and stoploss and target orders on futures are refused in the review; intraday (desk-watched) and paper work.
+
+Crypto and currencies keep the risk reward box (stoploss, ratio, quantity from risk) and are paper only.
+
 ### Replay: practise on past candles
 
 **Replay** (on the live chart's bar) cuts the chart at a past moment, hides every candle after it, and shows them one at a time. Indicators are worked out on the shown candles only, so they look exactly as they did at that moment: nothing from the future leaks into them. A replay is practice only: it never places an order, and its trades are kept apart from your paper book, live account, journal and algo results.

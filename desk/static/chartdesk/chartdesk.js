@@ -272,7 +272,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
   // Trading from the chart is on the live chart; the classic chart only shows.
   const trade = lite ? { show() {}, hide() {}, symbolChanged() {}, chartDrawn() {}, priceChanged() {}, modeChanged() {}, bookChanged() {}, fill() {}, claims() { return false; } }
     : mountTrade(tradeRoot, { api, venue: () => st.venue, symbol: () => st.symbol, lastPrice, mode,
-      decimals: () => st.decimals, money: (v) => money(v), onBook: (book) => paper.setBook(book),
+      decimals: () => st.decimals, money: (v) => money(v), onBook: (book) => paper.setBook(book), bars: () => st.bars,
       chart: () => (st.main && st.price ? { main: st.main, price: st.price, box: mainBox } : null) });
   const replay = lite ? { active: () => false, toggleSetup() {}, picked() {}, changeTf: async () => false, chartDrawn() {}, claims() { return false; },
     fill() {}, planLines() {}, abandon() {}, pause() {}, refresh() {} }

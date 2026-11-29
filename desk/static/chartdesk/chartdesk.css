@@ -190,6 +190,19 @@
 .cd-t-row.done { border-style: dashed; }
 .cd-t-note { flex-basis: 100%; }
 .cd-t-help { margin: 0; }
+.cd-t-future { margin: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.cd-t-future[hidden] { display: none; }
+.cd-rr { flex-basis: 100%; min-width: 0; margin: 0; padding: 8px 10px 10px; border: 1px solid var(--line); border-radius: 10px; display: grid; gap: 8px; }
+.cd-rr[hidden], .cd-rr-row[hidden] { display: none; }
+.cd-rr legend { padding: 0 4px; font-size: 12px; color: var(--text2); }
+.cd-rr-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; }
+.cd-rr-row input[type=number] { width: 90px; }
+.cd-rr select { max-width: 160px; }
+.cd-ticket label.cd-check { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; font-size: 13px; color: var(--text); min-height: 32px; }
+.cd-t-form .cd-check input, .cd-check input { width: auto; flex: none; margin: 0; }
+.cd-rr input:disabled, .cd-rr select:disabled { opacity: .5; }
+.cd-rr-adv .cd-rr-row { padding-top: 8px; }
+.cd-t-row.armed { border-style: dashed; border-color: var(--accent); }
 dialog.cd-confirm { width: min(520px, calc(100vw - 32px)); max-height: 90vh; border: 1px solid var(--line); border-radius: 14px; padding: 0; background: var(--bg); color: var(--text); box-shadow: 0 20px 60px rgba(0,0,0,.35); }
 dialog.cd-confirm::backdrop { background: rgba(8, 11, 18, .55); }
 .cd-confirm-body { padding: 16px 18px; display: grid; gap: 10px; }
@@ -328,3 +341,9 @@ dialog.cd-confirm::backdrop { background: rgba(8, 11, 18, .55); }
 /* Market structure overlay */
 .cd-st-state p { margin: 2px 0; }
 .cd-st-block { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+@media (max-width: 720px) {
+  .cd-rr-row { gap: 8px; }
+  .cd-ticket .cd-rr-row label.cd-check { display: flex; flex: 1 1 100%; justify-content: flex-start; grid-template-columns: none; min-height: 28px; }
+  .cd-rr-row input[type=number] { width: 96px; }
+  .cd-t-form .cd-check input { width: auto; }
+}

@@ -193,9 +193,26 @@ class Order:
         return args
 
 
+def gtt_too_close(trigger: float, last_price: float) -> bool:
+    """Whether Zerodha refuses a GTT trigger this close to the last price: within 0.25% for a price of ₹50 or more,
+    within 9 paise below ₹50 (Zerodha's GTT terms)."""
+    if not trigger or not last_price:
+        return False
+    gap = abs(trigger - last_price)
+    return gap < 0.09 - 1e-9 if last_price < 50 else gap / last_price < 0.0025
+
+
+def gtt_gap_text(last_price: float) -> str:
+    return "9 paise" if last_price and last_price < 50 else "0.25%"
+
+
 @dataclass
 class Gtt:
-    """A Good Till Triggered order: ``single`` (one trigger) or ``oco`` (target and stoploss, one cancels the other)."""
+    """A Good Till Triggered order: ``single`` (one trigger) or ``oco`` (target and stoploss, one cancels the other).
+
+    Shares take delivery (CNC) GTTs; futures and options (NFO, BFO, MCX) take overnight (NRML) ones, the only products
+    Zerodha allows a GTT for. An OCO sells a long position (stoploss below the target) or, for F&O only, buys back a
+    short one (stoploss above the target)."""
 
     exchange: str
     tradingsymbol: str
@@ -204,9 +221,10 @@ class Gtt:
     kind: str = "single"
     trigger: float = 0.0          # single
     limit: float = 0.0            # single: the limit price of the order the trigger sends
-    target: float = 0.0           # oco upper trigger
-    stop: float = 0.0             # oco lower trigger
+    target: float = 0.0           # oco: the target trigger (and its limit price)
+    stop: float = 0.0             # oco: the stoploss trigger
     product: str = "CNC"
+    stop_limit: float = 0.0       # oco: the limit price of the stoploss order (past the trigger so a fast fall still fills)
 
     @classmethod
     def parse(cls, raw: dict) -> Gtt:
@@ -223,33 +241,44 @@ class Gtt:
         side = str(raw.get("side", "")).strip().upper()
         kind = str(raw.get("kind", "single")).strip().lower()
         symbol = str(raw.get("tradingsymbol", "")).strip().upper()
-        if exchange not in ("NSE", "BSE"):
-            problems.append("exchange must be NSE or BSE")
+        derivative = exchange in DERIVATIVES
+        if exchange not in ("NSE", "BSE") and not derivative:
+            problems.append("exchange must be NSE, BSE, NFO, BFO or MCX")
+        product = str(raw.get("product") or ("NRML" if derivative else "CNC")).strip().upper()
+        if product != ("NRML" if derivative else "CNC"):
+            problems.append("Zerodha allows a GTT only for delivery (CNC) shares and overnight (NRML) futures and options")
         if side not in ("BUY", "SELL"):
             problems.append("side must be BUY or SELL")
         if kind not in ("single", "oco"):
             problems.append("kind must be single or oco")
         if not symbol or len(symbol) > 32 or not all(c.isalnum() or c in "&-_" for c in symbol):
-            problems.append("tradingsymbol is not a valid NSE/BSE symbol")
+            problems.append("tradingsymbol is not a valid symbol")
         quantity = raw.get("quantity")
         if isinstance(quantity, float) and quantity.is_integer():
             quantity = int(quantity)
         if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity <= 0:
             problems.append("quantity must be a whole number above zero")
             quantity = 0
-        trigger, limit, target, stop = (number(k) for k in ("trigger", "limit", "target", "stop"))
+        trigger, limit, target, stop, stop_limit = (number(k) for k in ("trigger", "limit", "target", "stop", "stop_limit"))
         if kind == "single":
             if trigger <= 0:
                 problems.append("a GTT needs a trigger price")
             limit = limit or trigger
         elif kind == "oco":
-            if side != "SELL":
-                problems.append("a target + stoploss (OCO) GTT is a SELL")
-            if target <= 0 or stop <= 0 or stop >= target:
-                problems.append("an OCO GTT needs a target above its stoploss")
+            if side == "BUY" and not derivative:
+                problems.append("a target + stoploss (OCO) GTT for shares is a SELL; Zerodha allows a buy OCO only for F&O")
+            if target <= 0 or stop <= 0:
+                problems.append("an OCO GTT needs a target and a stoploss")
+            elif side == "SELL" and stop >= target:
+                problems.append("an OCO GTT that sells needs a target above its stoploss")
+            elif side == "BUY" and stop <= target:
+                problems.append("an OCO GTT that buys back a short needs a stoploss above its target")
+            stop_limit = stop_limit or stop
+            if side == "SELL" and stop_limit > stop or side == "BUY" and stop_limit < stop:
+                problems.append("the stoploss limit price must be at or past the stoploss trigger")
         if problems:
             raise OrderRejected(problems)
-        return cls(exchange, symbol, side, quantity, kind, trigger, limit, target, stop)
+        return cls(exchange, symbol, side, quantity, kind, trigger, limit, target, stop, product, stop_limit)
 
     @property
     def instrument(self) -> str:
@@ -265,9 +294,19 @@ class Gtt:
         if self.kind == "single":
             return {**args, "trigger_type": "single", "trigger_value": self.trigger,
                     "quantity": self.quantity, "limit_price": self.limit}
+        stop_limit = self.stop_limit or self.stop
+        if self.side == "BUY":          # buying back a short: the stoploss is the upper trigger
+            upper, lower = (self.stop, stop_limit), (self.target, self.target)
+        else:
+            upper, lower = (self.target, self.target), (self.stop, stop_limit)
         return {**args, "trigger_type": "two-leg",
-                "upper_trigger_value": self.target, "upper_quantity": self.quantity, "upper_limit_price": self.target,
-                "lower_trigger_value": self.stop, "lower_quantity": self.quantity, "lower_limit_price": self.stop}
+                "upper_trigger_value": upper[0], "upper_quantity": self.quantity, "upper_limit_price": upper[1],
+                "lower_trigger_value": lower[0], "lower_quantity": self.quantity, "lower_limit_price": lower[1]}
+
+    @property
+    def opens(self) -> bool:
+        """A single-trigger GTT that opens a position (an entry), as against one that closes a held one."""
+        return self.kind == "single" and self.side == "BUY" and self.exchange not in DERIVATIVES
 
 
 class PaperBook:
@@ -349,6 +388,9 @@ class PaperBook:
                     below = record["trigger"] < record["last_price"]
                     hit = price <= record["trigger"] if below else price >= record["trigger"]
                     leg = "trigger"
+                elif record["side"] == "BUY":       # buys back a short: stoploss above, target below
+                    hit, leg = (True, "target") if price <= record["target"] else \
+                               (True, "stop") if price >= record["stop"] else (False, "")
                 else:
                     hit, leg = (True, "target") if price >= record["target"] else \
                                (True, "stop") if price <= record["stop"] else (False, "")
@@ -628,7 +670,8 @@ class Desk:
     # -- the order path ----------------------------------------------------
 
     def preview(self, raw: dict, mode: str, allow_short: bool = False, source: str = "", stop=None,
-                manual: bool = False, fill_price: float | None = None, protective: bool = False) -> dict:
+                manual: bool = False, fill_price: float | None = None, protective: bool = False,
+                deferred: bool = False) -> dict:
         """Check an order and, if it passes, issue the token that places it.
 
         ``allow_short`` lets an F&O order with intent "open" sell: write an option or short a future. Only the F&O
@@ -637,6 +680,8 @@ class Desk:
         algo's share of the account's position, not the account's net, which other algos' legs also make up.
         ``stop`` is the stoploss price the user plans for a manual order (``manual``): the loss at that stoploss is
         checked against the risk limit per trade in Settings.
+        ``deferred``: the order is sent later, when a price is reached (a chart order that waits), so the trade
+        window and market hours are checked when it is sent, not now.
         """
         if mode not in ("paper", "live"):
             raise OrderRejected(["mode must be paper or live"])
@@ -656,7 +701,7 @@ class Desk:
         window = self.mcx_window_status() if commodity else self.window_status()
         if commodity and mode == "paper" and not session["open"]:
             errors.append(f"MCX is closed ({session['note']}). Paper MCX orders fill only in the MCX session.")
-        elif cfg["enforce_trade_window"]:
+        elif cfg["enforce_trade_window"] and not deferred:
             if order.opens and not window["entries"]:
                 errors.append(f"New {'short sales' if order.short_sale else 'buys' if not order.intent else 'positions'} are taken only between "
                               f"{window['trade_start']} and {window['trade_end']} IST "
@@ -751,7 +796,8 @@ class Desk:
         elif not derivative and order.side == "BUY" and mode == "paper" and self.paper.quantity(order.instrument) < 0:
             errors.append(f"The paper book is short {-self.paper.quantity(order.instrument)} {order.tradingsymbol}. "
                           f"Buy to cover it intraday (MIS) first.")
-        if order.order_type == "LIMIT" and ltp and not protective:
+        if order.order_type == "LIMIT" and ltp and not protective and not deferred:
+            # (a deferred order's limit is set from the price it waits for, not typed, so it may sit far away)
             away = (order.price - ltp) / ltp * 100
             if order.side == "BUY" and away > band:
                 errors.append(f"Buy limit ₹{order.price:,.2f} is {away:.1f}% above the last price ₹{ltp:,.2f}.")
@@ -929,32 +975,44 @@ class Desk:
 
     # -- GTT ----------------------------------------------------------------
 
-    def gtt_preview(self, raw: dict, mode: str) -> dict:
-        """Check a GTT and issue the token that places it."""
+    def gtt_preview(self, raw: dict, mode: str, protective: bool = False) -> dict:
+        """Check a GTT and issue the token that places it. ``protective``: it only closes a position held (a chart
+        order's stoploss and target), so the kill switch and the size limit do not stop it."""
         if mode not in ("paper", "live"):
             raise OrderRejected(["mode must be paper or live"])
         gtt = Gtt.parse(raw)
         cfg = self.settings.all()
         errors, warnings = [], []
-        if cfg["kill_switch"] and gtt.side == "BUY":
-            errors.append("The kill switch is on: no new buys. Turn it off in Settings.")
+        derivative = gtt.exchange in DERIVATIVES
+        if cfg["kill_switch"] and not protective and (gtt.side == "BUY" or derivative):
+            errors.append("The kill switch is on: no new positions. Turn it off in Settings.")
         ltp, source = self.last_price(gtt.instrument)
         if not ltp:
             errors.append("No price is available for this symbol; a GTT needs the last price.")
-        worst = max(gtt.trigger, gtt.limit, gtt.target)
-        value = worst * gtt.quantity
-        if gtt.side == "BUY" and value > cfg["max_order_value"]:
-            errors.append(f"Order value ₹{value:,.0f} is above your ₹{cfg['max_order_value']:,.0f} limit per order.")
-        if ltp and gtt.kind == "single" and abs(gtt.trigger - ltp) / ltp < 0.0025:
-            errors.append(f"The trigger ₹{gtt.trigger:,.2f} is within 0.25% of the last price ₹{ltp:,.2f}. "
-                          f"Zerodha rejects such GTTs; place a normal order instead.")
-        if ltp and gtt.kind == "oco" and not gtt.stop < ltp < gtt.target:
+        worst = max(gtt.trigger, gtt.limit, gtt.target, gtt.stop)
+        value = worst * gtt.quantity * (multiplier(gtt.exchange, gtt.tradingsymbol) if derivative else 1)
+        future = is_future(gtt.exchange, gtt.tradingsymbol)
+        margin_pct = (cfg["mcx_margin_pct"] if gtt.exchange == mcx.EXCHANGE else FUT_MARGIN_PCT) if future else 100
+        weighed = value * margin_pct / 100       # a future is weighed by about its margin, as in preview()
+        if not protective and (gtt.side == "BUY" or derivative) and weighed > cfg["max_order_value"]:
+            what = f"Margin of about ₹{weighed:,.0f} ({margin_pct:g}% of ₹{value:,.0f})" if future else \
+                f"Order value ₹{value:,.0f}"
+            errors.append(f"{what} is above your ₹{cfg['max_order_value']:,.0f} limit per order.")
+        if ltp and gtt.kind == "single" and gtt_too_close(gtt.trigger, ltp):
+            errors.append(f"The trigger ₹{gtt.trigger:,.2f} is within {gtt_gap_text(ltp)} of the last price "
+                          f"₹{ltp:,.2f}. Zerodha rejects such GTTs; place a normal order instead.")
+        low, high = sorted((gtt.stop, gtt.target))
+        if ltp and gtt.kind == "oco" and not low < ltp < high:
             errors.append(f"The last price ₹{ltp:,.2f} must lie between the stoploss ₹{gtt.stop:,.2f} "
                           f"and the target ₹{gtt.target:,.2f}.")
         if mode == "paper":
-            if gtt.side == "SELL" and gtt.quantity > self.paper.quantity(gtt.instrument):
-                errors.append(f"The paper book holds {self.paper.quantity(gtt.instrument)} {gtt.tradingsymbol}; "
-                              f"a GTT cannot sell {gtt.quantity}.")
+            held = self.paper.quantity(gtt.instrument)
+            closing = protective or gtt.kind == "oco" or (gtt.side == "SELL" and not derivative)
+            if closing and gtt.side == "SELL" and gtt.quantity > held:
+                errors.append(f"The paper book holds {max(held, 0)} {gtt.tradingsymbol}; a GTT cannot sell {gtt.quantity}.")
+            if closing and gtt.side == "BUY" and gtt.quantity > -held:
+                errors.append(f"The paper book is short {max(-held, 0)} {gtt.tradingsymbol}; a GTT cannot buy back "
+                              f"{gtt.quantity}.")
             warnings.append("A paper GTT is checked about once a minute against the last price and fills in "
                             "full at that price. A real GTT sends a limit order that may not fill.")
         else:
@@ -964,9 +1022,11 @@ class Desk:
                 errors.append("Not connected to Kite.")
             elif "place_gtt_order" not in self.kite.tools:
                 errors.append("The connected Kite server has no GTT tool (the hosted server is read-only).")
-            warnings.append("A GTT is valid for one year and triggers only once. When it triggers, Zerodha "
-                            "sends a limit order, which fills only if the market trades at that price. "
-                            "GTTs are for delivery (CNC); a sell needs the shares in your demat when it triggers.")
+            warnings.append(("A GTT on a futures or options contract lasts until the contract expires"
+                             if derivative else "A GTT is valid for one year") + " and triggers only once. When it "
+                            "triggers, Zerodha sends a limit order, which fills only if the market trades at that "
+                            "price. " + ("F&O GTTs are overnight (NRML)." if derivative else
+                                         "GTTs are for delivery (CNC); a sell needs the shares in your demat when it triggers."))
         result = {"ok": not errors, "mode": mode, "gtt": asdict(gtt), "errors": errors, "warnings": warnings,
                   "last_price": ltp, "last_price_source": source, "value": round(value, 2),
                   "phrase": gtt.phrase, "token": None}
@@ -975,13 +1035,14 @@ class Desk:
             with self._lock:
                 now = time.monotonic()
                 self._tokens = {t: v for t, v in self._tokens.items() if v["expires"] > now}
-                self._tokens[token] = {"gtt": gtt, "mode": mode, "expires": now + TOKEN_SECONDS, "ltp": ltp}
+                self._tokens[token] = {"gtt": gtt, "mode": mode, "expires": now + TOKEN_SECONDS, "ltp": ltp,
+                                       "protective": protective}
             result["token"], result["expires_in"] = token, TOKEN_SECONDS
         return result
 
-    def auto_gtt(self, raw: dict, mode: str, source: str) -> dict:
+    def auto_gtt(self, raw: dict, mode: str, source: str, protective: bool = False) -> dict:
         """Place a GTT for an algo or the scanner: every check, no typed phrase."""
-        review = self.gtt_preview(raw, mode)
+        review = self.gtt_preview(raw, mode, protective=protective)
         if not review["ok"]:
             raise OrderRejected(review["errors"])
         return self._execute_gtt(self._take(review["token"]), source)
@@ -989,7 +1050,7 @@ class Desk:
     def _execute_gtt(self, pending: dict, source: str) -> dict:
         gtt, mode = pending["gtt"], pending["mode"]
         cfg = self.settings.all()
-        if cfg["kill_switch"] and gtt.side == "BUY":
+        if cfg["kill_switch"] and not pending.get("protective") and (gtt.side == "BUY" or gtt.exchange in DERIVATIVES):
             raise OrderRejected(["The kill switch is on."])
         if mode == "live" and not cfg["live_enabled"]:
             raise OrderRejected(["Live trading is switched off."])
