@@ -102,7 +102,7 @@ class Ticker:
         quotes, at = self._quotes, self._at
         items, from_kite = [], 0
         for index_id, label, name in rows:
-            item = {"id": index_id, "label": label, "value": None, "change": None, "change_pct": None,
+            item = {"id": index_id, "label": label, "value": None, "change": None, "change_pct": None, "key": name,
                     "chart": f"IDX:{index_id}" if self.indices.kite_name(index_id) else (name or "")}
             quote = quotes.get(name) if name else None
             last = _number(quote.get("last_price")) if quote else None

@@ -2,7 +2,11 @@
 // Live prices for the chart. Crypto streams straight from the exchange's public WebSocket (Binance's kline
 // stream, or Coinbase's ticker when the server fell back to Coinbase); when the socket cannot connect the
 // chart asks the server for fresh candles every few seconds instead. NSE/BSE poll the broker's last price
-// through the server, because the broker's key must never reach the browser.
+// through the server, because the broker's key must never reach the browser. With Kite Connect the desk streams
+// Kite's ticks to the page (kind "kite", see ../livefeed.js): every trade moves the chart at once, and the chart
+// falls back to polling whenever that stream is down.
+
+import { onStatus as onStreamStatus, subscribe as streamSubscribe } from "../livefeed.js";
 
 /** @typedef {import("./indicators.js").Bar} Bar */
 /** @typedef {{ state: "live"|"poll"|"closed"|"error"|"connecting", text: string }} Status */
@@ -50,8 +54,11 @@ export function startFeed(info, hooks) {
   let stopped = false, socket = /** @type {any} */ (null), timer = /** @type {any} */ (null), failures = 0, everOpened = false;
   const WS = hooks.WebSocketImpl || (typeof WebSocket !== "undefined" ? WebSocket : null);
 
+  /** @type {(() => void)[]} */
+  const cleanup = [];
   const stop = () => {
     stopped = true;
+    cleanup.forEach((fn) => { try { fn(); } catch (err) { /* already stopped */ } });
     if (timer) clearInterval(timer);
     if (socket) { try { socket.close(); } catch (err) { /* already closed */ } }
   };
@@ -98,6 +105,37 @@ export function startFeed(info, hooks) {
       }
     };
     timer = setInterval(tick, every * 1000);
+    return stop;
+  }
+
+  if (live.kind === "kite" && live.key) {   // NSE/BSE with Kite Connect: Kite's own ticks, pushed by the desk
+    let fallback = /** @type {null|(() => void)} */ (null), lastVolume = /** @type {number|null} */ (null);
+    const startPolling = () => {
+      if (stopped || fallback) return;
+      fallback = startFeed({ ...info, live: { kind: "poll", every: live.every || 3 } }, hooks);
+    };
+    const stopPolling = () => { if (fallback) { fallback(); fallback = null; } };
+    if (!info.session || !info.session.open) hooks.onStatus({ state: "closed", text: `Market closed · ${info.source} prices` });
+    else hooks.onStatus({ state: "connecting", text: "Connecting to Kite's live stream…" });
+    cleanup.push(streamSubscribe([live.key], (tick) => {
+      if (stopped || !(tick.ltp > 0)) return;
+      stopPolling();
+      const time = Math.floor((tick.at || Date.now()) / 1000) + IST;
+      const size = lastVolume != null && tick.volume != null ? Math.max(0, tick.volume - lastVolume) : 0;
+      if (tick.volume != null) lastVolume = tick.volume;
+      const bar = mergeTrade(hooks.bars, time, tick.ltp, size, info.seconds, info.anchor);
+      if (bar) hooks.onChange(bar);
+      hooks.onStatus({ state: "live", text: "Live · Kite stream" });
+    }));
+    cleanup.push(onStreamStatus((s) => {
+      if (stopped) return;
+      if (s.state === "off" || s.state === "error") startPolling();
+    }));
+    cleanup.push(stopPolling);
+    // The desk's candles each minute keep the bars exact (a tick can be missed while the page sleeps).
+    timer = setInterval(async () => {
+      try { const fresh = await hooks.refetch(); if (!stopped) hooks.onBars(fresh.candles); } catch (err) { /* the stream carries on */ }
+    }, 60000);
     return stop;
   }
 

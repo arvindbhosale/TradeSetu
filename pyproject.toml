@@ -55,6 +55,8 @@ desk = [
     # Order wins: BSE turns away clients without a browser's TLS fingerprint; filings' PDFs are read for the value.
     "curl_cffi>=0.7",
     "pypdf>=4.0",
+    # Kite's live price stream (Kite Ticker WebSocket).
+    "websockets>=13",
 ]
 # A native window for the desk. Without it the desk opens in the web browser.
 window = [

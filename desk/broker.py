@@ -8,6 +8,7 @@ the user was shown, and a double click cannot send it twice.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import secrets
@@ -553,12 +554,18 @@ class Desk:
         self._lock = threading.Lock()
         self._sent: deque = deque()                 # monotonic times of recent live orders, for the rate cap
         self._rate_lock = threading.Lock()
+        self.live_price = None                      # instrument -> price from Kite's live stream, or None
 
     # -- prices and account ------------------------------------------------
 
     def last_price(self, order_or_instrument) -> tuple[float | None, str]:
         """The last price for an instrument and where it came from."""
         instrument = getattr(order_or_instrument, "instrument", order_or_instrument)
+        if self.live_price is not None:
+            with contextlib.suppress(Exception):
+                price = self.live_price(instrument)
+                if price:
+                    return price, "Kite live stream"
         if self.kite.connected and "get_ltp" in self.kite.tools:
             try:
                 price = self.kite.ltp([instrument]).get(instrument)
@@ -621,7 +628,7 @@ class Desk:
     # -- the order path ----------------------------------------------------
 
     def preview(self, raw: dict, mode: str, allow_short: bool = False, source: str = "", stop=None,
-                manual: bool = False) -> dict:
+                manual: bool = False, fill_price: float | None = None, protective: bool = False) -> dict:
         """Check an order and, if it passes, issue the token that places it.
 
         ``allow_short`` lets an F&O order with intent "open" sell: write an option or short a future. Only the F&O
@@ -661,6 +668,9 @@ class Desk:
         reference = order.price or ltp
         if mode == "paper" and ltp and order.order_type == "LIMIT":
             reference = ltp      # a paper limit fills at the last price
+        given_fill = fill_price if mode == "paper" and fill_price and fill_price > 0 else None
+        if given_fill:
+            reference = given_fill
         if reference is None:
             errors.append("No price is available to value this order. Connect Kite or use a LIMIT price.")
         value = (reference or 0) * order.quantity * order.multiplier
@@ -713,7 +723,7 @@ class Desk:
                     errors.append("This contract has expired.")
                 elif contract["expiry"] == self._now().strftime("%Y-%m-%d") and order.side == "BUY" and not order.future:
                     warnings.append("This option expires today: its premium can fall to zero within hours.")
-            if order.order_type != "LIMIT":
+            if order.order_type != "LIMIT" and not (protective and order.order_type == "SL" and not order.opens):
                 errors.append("F&O is traded with LIMIT orders only here: market orders on options can fill "
                               "far from the last price.")
             if order.intent == "open" and order.side == "SELL":
@@ -741,7 +751,7 @@ class Desk:
         elif not derivative and order.side == "BUY" and mode == "paper" and self.paper.quantity(order.instrument) < 0:
             errors.append(f"The paper book is short {-self.paper.quantity(order.instrument)} {order.tradingsymbol}. "
                           f"Buy to cover it intraday (MIS) first.")
-        if order.order_type == "LIMIT" and ltp:
+        if order.order_type == "LIMIT" and ltp and not protective:
             away = (order.price - ltp) / ltp * 100
             if order.side == "BUY" and away > band:
                 errors.append(f"Buy limit ₹{order.price:,.2f} is {away:.1f}% above the last price ₹{ltp:,.2f}.")
@@ -757,6 +767,8 @@ class Desk:
             # the last price, or it is refused.
             if order.order_type in ("SL", "SL-M"):
                 errors.append("The paper book does not hold stop orders. Use LIMIT or MARKET.")
+            elif given_fill:
+                fill_price = market.round_to_tick(float(given_fill))
             elif ltp is None:
                 if order.order_type == "LIMIT":
                     fill_price = order.price
@@ -1128,13 +1140,16 @@ class Desk:
                            "error": record.get("reason")})
         return fired
 
-    def auto_place(self, raw: dict, mode: str, source: str, allow_short: bool = False) -> dict:
+    def auto_place(self, raw: dict, mode: str, source: str, allow_short: bool = False,
+                   fill_price: float | None = None, protective: bool = False, manual: bool = False,
+                   stop=None) -> dict:
         """Place an order for an algo: every check a manual order passes, no typed phrase.
 
         The typed confirmation is given once, when the algo is armed; this is
         the only path that skips it, and the journal records who used it.
         """
-        review = self.preview(raw, mode, allow_short=allow_short, source=source)
+        review = self.preview(raw, mode, allow_short=allow_short, source=source, fill_price=fill_price,
+                              protective=protective, manual=manual, stop=stop)
         if not review["ok"]:
             raise OrderRejected(review["errors"])
         return self._execute(self._take(review["token"]), source)

@@ -178,6 +178,16 @@
     if (name === "strategies") refreshStrategyList();
     if (name === "scanner") refreshScanner();
     showChartDesk(name === "charts");
+    showScalper(name === "scalper");
+  }
+
+  // Pro Scalper lives in its own file (static/scalper.js), loaded the first time its tab opens. Leaving the tab
+  // stops its screen updates; the desk keeps watching stoplosses, targets and index levels.
+  const scalperTab = { mod: null };
+  function showScalper(on) {
+    if (!on) { if (scalperTab.mod) scalperTab.mod.hide(); return; }
+    import("/static/scalper.js").then((mod) => { scalperTab.mod = mod; return mod.mount($("#scalper-root"), state.mode); })
+      .catch((err) => { $("#scalper-root").replaceChildren(h("div", { class: "error", text: "Pro Scalper did not load: " + err.message })); });
   }
 
   // The charts live in their own files, loaded the first time the Charts tab opens. The live and the
@@ -239,6 +249,7 @@
     clearReview();
     renderBanner();
     Object.values(chartDesk.mods).forEach((mod) => { if (mod.modeChanged) mod.modeChanged(); });
+    if (scalperTab.mod) scalperTab.mod.modeChanged(mode);
   }
   $$("#mode button").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
 
@@ -5543,7 +5554,7 @@
 
   // -- index strip along the top of every page ----------------------------------------------------------------
 
-  const tk = { ids: "", timer: null, busy: false };
+  const tk = { ids: "", timer: null, busy: false, items: {}, live: {}, keys: "", unsubscribe: null };
   const tkNum = new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const TK_LABEL = { live: "Live", stale: "Delayed", closed: "Market closed", offline: "Offline · connect your broker" };
   const tkTitle = (st, broker) => ({
@@ -5587,8 +5598,10 @@
       tk.ids = ids;
       run.replaceChildren(...d.items.map(tkItem), ...d.items.map((i) => { const el = tkItem(i); el.tabIndex = -1; el.setAttribute("aria-hidden", "true"); el.classList.add("copy"); return el; }));
     }
-    const byId = Object.fromEntries(d.items.map((i) => [i.id, i]));
+    const byId = Object.fromEntries(d.items.map((i) => [i.id, tkLive(i)]));
+    tk.items = byId;
     $$(".tk-item", run).forEach((el) => tkFill(el, byId[el.dataset.id]));
+    tkFollow(d.items);
     // When everything fits there is nothing to scroll. Otherwise it moves about 45 pixels a second.
     $$(".tk-item.copy", run).forEach((el) => { el.hidden = false; });
     const half = run.scrollWidth / 2, still = half <= $(".tk-track", bar).clientWidth;
@@ -5596,6 +5609,34 @@
     $$(".tk-item.copy", run).forEach((el) => { el.hidden = still; });
     run.style.setProperty("--tk-dur", Math.max(20, Math.round(half / 45)) + "s");
     tkSetHeight();
+  }
+  // Kite's live stream, when the desk has one: each index moves the moment Kite sends a tick. The strip's own
+  // request every 15 s stays as the fallback and never overwrites a fresher streamed value.
+  function tkLive(item) {
+    const got = item.key && tk.live[item.key];
+    if (!got || Date.now() - got.seen > 20000) return item;
+    const change = got.change != null ? got.change : item.change, changePct = got.change_pct != null ? got.change_pct : item.change_pct;
+    return { ...item, value: got.ltp, change, change_pct: changePct, kite: true };
+  }
+  function tkFollow(items) {
+    const keys = [...new Set(items.map((i) => i.key).filter(Boolean))].sort().join("|");
+    if (keys === tk.keys) return;
+    tk.keys = keys;
+    if (tk.unsubscribe) { tk.unsubscribe(); tk.unsubscribe = null; }
+    if (!keys) return;
+    import("/static/livefeed.js").then((feed) => {
+      if (tk.keys !== keys) return;
+      tk.unsubscribe = feed.subscribe(keys.split("|"), (tick, key) => {
+        tk.live[key] = { ...tick, seen: Date.now() };
+        Object.values(tk.items).filter((i) => i.key === key).forEach((i) => {
+          const fresh = tkLive(i);
+          tk.items[i.id] = fresh;
+          $$(`.tk-item[data-id="${CSS.escape(i.id)}"]`, $("#tk-run")).forEach((el) => tkFill(el, fresh));
+        });
+        const bar = $("#ticker");
+        if (bar.dataset.state !== "live") { bar.dataset.state = "live"; $("#tk-label").textContent = TK_LABEL.live; }
+      });
+    }).catch(() => { /* the strip keeps polling */ });
   }
   async function tkLoad() {
     clearTimeout(tk.timer);

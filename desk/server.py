@@ -22,7 +22,14 @@ from pathlib import Path
 
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 
 import tradingagents
@@ -81,6 +88,7 @@ from .indices import Indices
 from .kite import KiteError, KiteMCP
 from .kiteconnect import kite_entry, request_token_from
 from .kitereminder import KiteReminder
+from .livefeed import KiteStream
 from .marketdata import (
     TIMEFRAMES as CHART_TIMEFRAMES,
     MarketDataError,
@@ -98,6 +106,7 @@ from .openpeaks import OpenPeaks
 from .optimiser import OBJECTIVES, optimise
 from .orderwins import OrderWins
 from .passkeys import PasskeyError, Passkeys, relying_party
+from .scalper import Scalper
 from .scanner import Scanner
 from .sectors import Sectors
 from .settings import Settings, home
@@ -199,6 +208,14 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     algos.extra_ticks.append(chart_orders.tick)
     algos.extra_live.append(lambda: [f"chart order {i['tradingsymbol']}" for i in chart_orders.view()["items"]
                                      if i["mode"] == "live" and i["state"] in ("waiting", "protected")])
+    # Kite's live price stream: one WebSocket for every screen and for the desk's own price checks.
+    stream = KiteStream(kite)
+    desk.live_price = stream.price
+    scalper = Scalper(desk, derivatives, stream, path=desk.ledger.path.parent / "scalper.json")
+    index_contract = desk.contract_lookup
+    desk.contract_lookup = lambda exchange, symbol: index_contract(exchange, symbol) or scalper.contract(exchange, symbol)
+    algos.extra_live.append(lambda: [f"Pro Scalper {p['tradingsymbol']}" for p in scalper.state["positions"]
+                                     if p["mode"] == "live"])
 
     def supervisor_ask(prompt: str) -> str:
         from tradingagents.llm_clients import create_tier_client
@@ -272,6 +289,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     app.state.supervisor = supervisor
     app.state.reminder, app.state.remembered = reminder, remembered
     app.state.order_wins = order_wins
+    app.state.stream, app.state.scalper = stream, scalper
     app.state.structure_watch = structure_watch
 
     def _secure(request: Request) -> bool:
@@ -1395,8 +1413,155 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             raise ValueError("venue must be crypto, forex, india or imported")
         instrument, raw, name = chart_instrument(symbol)
         out = md_broker.candles(kite, instrument, tf, market.now_ist(), raw, chart_broker())
+        live = {"kind": "poll", "every": 3}
+        if stream.available()[0]:
+            pair = (instrument.split(":", 1) if raw else kite_instrument(instrument)) or None
+            if pair:
+                live = {"kind": "kite", "key": f"{pair[0]}:{pair[1]}".upper(), "every": 3}
         return {**out, "symbol": symbol.strip().upper(), "name": name, "market": "india", "tf": tf,
-                "live": {"kind": "poll", "every": 3}, "session": market.session_status()}
+                "live": live, "session": market.session_status()}
+
+    # -- Kite's live stream, read by the screens -----------------------------------------------------------------
+    LIVE_KEY = re.compile(r"(NSE|BSE|NFO|BFO|MCX|CDS|BCD):[A-Z0-9 &\-]{1,40}")
+    LIVE_FIELDS = ("ltp", "bid", "ask", "change", "change_pct", "open", "high", "low", "close", "volume", "oi",
+                   "buy_qty", "sell_qty", "avg")
+
+    def live_tick(tick: dict) -> dict:
+        out = {k: tick[k] for k in LIVE_FIELDS if tick.get(k) is not None}
+        out["at"] = int((tick.get("at") or 0) * 1000)
+        for side in ("bids", "asks"):
+            if tick.get(side):
+                out[side] = [[level["price"], level["qty"]] for level in tick[side][:5]]
+        return out
+
+    @app.get("/api/live/status")
+    def live_status():
+        return stream.status()
+
+    @app.get("/api/live/stream")
+    async def live_stream(request: Request):
+        """Ticks for the instruments in ``?i=NSE:NIFTY 50&i=NFO:...``, one JSON object a line, as Kite pushes them.
+        A line comes at least every 5 s (the stream's status), so the screen can tell a quiet market from a drop."""
+        import asyncio
+        import json as json_module
+
+        keys = []
+        for raw in request.query_params.getlist("i")[:300]:
+            key = raw.strip().upper()
+            if LIVE_KEY.fullmatch(key):
+                keys.append(key)
+        if not keys:
+            raise ValueError("Name the instruments: ?i=NSE:NIFTY 50")
+        deep = {k.strip().upper() for k in request.query_params.getlist("depth")}
+
+        feed = app.state.stream
+
+        async def lines():
+            listener = await asyncio.to_thread(feed.listen, keys)
+            try:
+                status = {**feed.status(), "unknown": feed.unknown(keys)}
+                yield json_module.dumps({"type": "status", **status}) + "\n"
+                quiet = 0.0
+                while True:
+                    await asyncio.sleep(0.1)          # at most ten lines a second, however fast Kite pushes
+                    if await request.is_disconnected():
+                        return
+                    if listener.event.is_set():
+                        ticks = listener.take()
+                        if ticks:
+                            body = {k: live_tick(t) if k in deep else
+                                    {f: v for f, v in live_tick(t).items() if f not in ("bids", "asks")}
+                                    for k, t in ticks.items()}
+                            yield json_module.dumps({"type": "ticks", "ticks": body}) + "\n"
+                            quiet = 0.0
+                            continue
+                    quiet += 0.1
+                    if quiet >= 5:
+                        quiet = 0.0
+                        yield json_module.dumps({"type": "status", **feed.status()}) + "\n"
+            finally:
+                listener.close()
+
+        return StreamingResponse(lines(), media_type="application/x-ndjson",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+    # -- Pro Scalper ------------------------------------------------------------------------------------------
+    def scalp_mode(mode: str) -> str:
+        if mode not in ("paper", "live"):
+            raise ValueError("mode must be paper or live")
+        return mode
+
+    @app.get("/api/scalper")
+    def scalper_view(mode: str = "paper"):
+        return scalper.view(scalp_mode(mode))
+
+    @app.get("/api/scalper/underlyings")
+    def scalper_underlyings():
+        return scalper.underlyings()
+
+    @app.get("/api/scalper/chain")
+    def scalper_chain(name: str, expiry: str = "", around: int = 10):
+        return scalper.chain(name, expiry, around)
+
+    @app.get("/api/scalper/strike")
+    def scalper_strike(name: str, kind: str, expiry: str, offset: int = 0):
+        if kind not in ("ce", "pe"):
+            raise ValueError("kind must be ce or pe")
+        contract = scalper.strike_for(name, kind, expiry, offset)
+        return scalper._contract_view(contract)
+
+    @app.post("/api/scalper/ticket")
+    def scalper_ticket(payload: dict):
+        return scalper.ticket(body_of(payload))
+
+    @app.post("/api/scalper/order")
+    def scalper_order(payload: dict):
+        return scalper.order(body_of(payload))
+
+    @app.post("/api/scalper/arm")
+    def scalper_arm(payload: dict):
+        payload = body_of(payload)
+        return scalper.arm(scalp_mode(str(payload.get("mode"))), str(payload.get("phrase") or ""))
+
+    @app.post("/api/scalper/disarm")
+    def scalper_disarm(payload: dict):
+        return scalper.disarm(scalp_mode(str(body_of(payload).get("mode"))))
+
+    @app.put("/api/scalper/prefs")
+    def scalper_prefs(payload: dict):
+        return {"prefs": scalper.set_prefs(body_of(payload))}
+
+    @app.post("/api/scalper/triggers")
+    def scalper_trigger_add(payload: dict):
+        return scalper.add_trigger(body_of(payload))
+
+    @app.put("/api/scalper/triggers/{trigger_id}")
+    def scalper_trigger_move(trigger_id: str, payload: dict):
+        return scalper.move_trigger(trigger_id, body_of(payload).get("level"))
+
+    @app.delete("/api/scalper/triggers/{trigger_id}")
+    def scalper_trigger_cancel(trigger_id: str):
+        return scalper.cancel_trigger(trigger_id)
+
+    @app.post("/api/scalper/positions/{position_id}/exit")
+    def scalper_exit(position_id: str):
+        return scalper.exit(position_id)
+
+    @app.post("/api/scalper/positions/{position_id}/reverse")
+    def scalper_reverse(position_id: str, payload: dict | None = None):
+        return scalper.reverse(position_id, payload or {})
+
+    @app.put("/api/scalper/positions/{position_id}/levels")
+    def scalper_levels(position_id: str, payload: dict):
+        return scalper.set_levels(position_id, body_of(payload))
+
+    @app.post("/api/scalper/exit-all")
+    def scalper_exit_all(payload: dict):
+        return scalper.exit_all(scalp_mode(str(body_of(payload).get("mode"))))
+
+    @app.post("/api/scalper/cancel-orders")
+    def scalper_cancel_orders(payload: dict):
+        return scalper.cancel_orders(scalp_mode(str(body_of(payload).get("mode"))))
 
     @app.get("/api/md/quote")
     def md_quote(symbol: str = ""):
