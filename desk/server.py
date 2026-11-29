@@ -75,6 +75,7 @@ from .custom import OPS as RULE_OPS, TIME_OPS as RULE_TIME_OPS, CustomStrategies
 from .financials import Financials, peer_rows
 from .fno import BSE_INDICES, Derivatives, exchange_of
 from .fnoalgo import FnoAlgoEngine, arm_phrase as fno_arm_phrase
+from .forexpaper import ForexPaper
 from .fundamentals import LABELS as FUNDAMENTAL_LABELS, Fundamentals
 from .indices import Indices
 from .kite import KiteError, KiteMCP
@@ -87,8 +88,9 @@ from .marketdata import (
     rows_from_frame as md_rows,
     weekly as md_weekly,
 )
-from .marketdata.crypto import PAIRS as CRYPTO_PAIRS, CryptoFeed, tickers as crypto_tickers
+from .marketdata.crypto import CryptoFeed, catalog as crypto_catalog, tickers as crypto_tickers
 from .marketdata.csvfeed import Imports as ChartImports
+from .marketdata.forex import PAIRS as FX_PAIRS, ForexFeed
 from .markettools import MarketTools, finite
 from .notify import TelegramLink
 from .nse import NseClient, exchange_proxy as nse_proxy
@@ -1153,11 +1155,16 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     app.state.chartstore = ChartStore(home() / "charts.json")
     app.state.imports = ChartImports(home() / "chart_imports")
     app.state.cpaper = CryptoPaper(home() / "crypto_paper.json", lambda symbols: crypto_tickers(app.state.crypto, symbols))
+    # Currencies: practice (paper) trading only, priced by Yahoo Finance. No real currency orders exist.
+    app.state.forex = ForexFeed()
+    app.state.fxpaper = ForexPaper(home() / "forex_paper.json", lambda symbols: app.state.forex.tickers(symbols),
+                                   lambda currencies: app.state.forex.rates(currencies))
 
     @app.get("/api/md/catalog")
     def md_catalog():
         return {"timeframes": {k: v["label"] for k, v in CHART_TIMEFRAMES.items()},
-                "crypto": [{"symbol": p[0], "coin": p[1], "name": p[2]} for p in CRYPTO_PAIRS],
+                "crypto": crypto_catalog(app.state.crypto),
+                "forex": [{"symbol": p[0], "base": p[1], "quote": p[2], "name": p[3]} for p in FX_PAIRS],
                 "indices": [{"symbol": "IDX:" + e[0], "name": e[1]} for e in indices.entries()],
                 "imports": app.state.imports.list()}
 
@@ -1168,12 +1175,15 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         if venue == "crypto":
             out = app.state.crypto.candles(symbol, tf)
             return {**out, "market": "crypto", "tf": tf, "session": {"open": True, "note": "Crypto trades all day, every day."}}
+        if venue == "forex":
+            out = app.state.forex.candles(symbol, tf)
+            return {**out, "market": "forex", "tf": tf}
         if venue == "imported":
             out = app.state.imports.candles(symbol, tf)
             return {**out, "symbol": symbol.strip().upper(), "market": "imported", "tf": tf,
                     "session": {"open": False, "note": "Imported prices are not live."}}
         if venue != "india":
-            raise ValueError("venue must be crypto or india")
+            raise ValueError("venue must be crypto, forex, india or imported")
         instrument, raw, name = chart_instrument(symbol)
         out = md_broker.candles(kite, instrument, tf, market.now_ist(), raw, chart_broker())
         return {**out, "symbol": symbol.strip().upper(), "name": name, "market": "india", "tf": tf,
@@ -1280,6 +1290,12 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             except ValueError as exc:
                 for symbol in crypto:
                     out[f"crypto:{symbol}"] = {"error": str(exc)}
+        forex = [i["symbol"] for i in items if i["venue"] == "forex"]
+        for symbol in forex:
+            try:
+                out[f"forex:{symbol}"] = app.state.forex.tickers([symbol])[symbol.replace("/", "")]
+            except (ValueError, KeyError) as exc:
+                out[f"forex:{symbol}"] = {"error": str(exc)}
         india = [i["symbol"] for i in items if i["venue"] == "india"]
         if india:
             broker = chart_broker()
@@ -1523,38 +1539,44 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             raise HTTPException(404, "no such practice session")
         return app.state.replays.list()
 
-    @app.get("/api/cpaper")
-    def cpaper_view():
-        return app.state.cpaper.view()
+    def paper_routes(prefix: str, book_of) -> None:
+        """The paper book API: /api/cpaper (crypto, USDT) and /api/fxpaper (currencies, rupees). Practice only."""
 
-    @app.post("/api/cpaper/order")
-    def cpaper_order(payload: dict):
-        result = app.state.cpaper.place(body_of(payload))
-        return {**result, "book": app.state.cpaper.view()}
+        @app.get(f"/api/{prefix}")
+        def paper_view():
+            return book_of().view()
 
-    @app.delete("/api/cpaper/order/{order_id}")
-    def cpaper_cancel(order_id: str):
-        app.state.cpaper.cancel(order_id)
-        return app.state.cpaper.view()
+        @app.post(f"/api/{prefix}/order")
+        def paper_order(payload: dict):
+            result = book_of().place(body_of(payload))
+            return {**result, "book": book_of().view()}
 
-    @app.post("/api/cpaper/reset")
-    def cpaper_reset(payload: dict):
-        return app.state.cpaper.reset(body_of(payload).get("balance", 10_000))
+        @app.delete(f"/api/{prefix}/order/{{order_id}}")
+        def paper_cancel(order_id: str):
+            book_of().cancel(order_id)
+            return book_of().view()
 
-    @app.post("/api/cpaper/protect")
-    def cpaper_protect(payload: dict):
-        bracket = app.state.cpaper.protect(body_of(payload))
-        return {"bracket": bracket, "book": app.state.cpaper.view()}
+        @app.post(f"/api/{prefix}/reset")
+        def paper_reset(payload: dict):
+            return book_of().reset(body_of(payload).get("balance"))
 
-    @app.put("/api/cpaper/bracket/{bracket_id}")
-    def cpaper_bracket_change(bracket_id: str, payload: dict):
-        bracket = app.state.cpaper.change_bracket(bracket_id, body_of(payload))
-        return {"bracket": bracket, "book": app.state.cpaper.view()}
+        @app.post(f"/api/{prefix}/protect")
+        def paper_protect(payload: dict):
+            bracket = book_of().protect(body_of(payload))
+            return {"bracket": bracket, "book": book_of().view()}
 
-    @app.delete("/api/cpaper/bracket/{bracket_id}")
-    def cpaper_bracket_cancel(bracket_id: str):
-        app.state.cpaper.cancel_bracket(bracket_id)
-        return app.state.cpaper.view()
+        @app.put(f"/api/{prefix}/bracket/{{bracket_id}}")
+        def paper_bracket_change(bracket_id: str, payload: dict):
+            bracket = book_of().change_bracket(bracket_id, body_of(payload))
+            return {"bracket": bracket, "book": book_of().view()}
+
+        @app.delete(f"/api/{prefix}/bracket/{{bracket_id}}")
+        def paper_bracket_cancel(bracket_id: str):
+            book_of().cancel_bracket(bracket_id)
+            return book_of().view()
+
+    paper_routes("cpaper", lambda: app.state.cpaper)
+    paper_routes("fxpaper", lambda: app.state.fxpaper)
 
     # -- orders from the chart (NSE/BSE): a buy with its stoploss and target, moved by dragging its lines ------
     app.state.chart_orders = chart_orders

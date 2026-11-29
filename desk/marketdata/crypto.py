@@ -6,6 +6,7 @@ the chart says so (USDT and USD usually differ by well under 1%).
 """
 from __future__ import annotations
 
+import re
 import threading
 import time
 from datetime import UTC, datetime
@@ -39,6 +40,12 @@ PAIRS = [
 ]
 BY_SYMBOL = {p[0]: p for p in PAIRS}
 
+# Not offered as coins to trade: US-dollar stablecoins (they stay near 1 USDT) and leveraged tokens.
+STABLECOINS = {"USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDP", "PYUSD", "USDE", "USD1", "AEUR", "EURI", "XUSD",
+               "BFUSD", "USDS", "RLUSD", "USDD", "UST", "USTC", "SUSD", "PAXG"}
+CATALOG_SECONDS = 12 * 3600
+SYMBOL_RE = re.compile(r"[A-Z0-9]{2,15}USDT")
+
 BINANCE_HOSTS = ("https://data-api.binance.vision", "https://api.binance.com")
 BINANCE_WS = "wss://data-stream.binance.vision/ws"
 COINBASE_HOST = "https://api.exchange.coinbase.com"
@@ -54,11 +61,65 @@ SKIP_AFTER_FAILURE = 60                       # seconds to go straight to the fa
 
 
 def pair(symbol: str) -> tuple:
+    """(Binance symbol, coin, name, Coinbase product or None). The list above has names and a Coinbase fallback;
+    any other Binance coin quoted in USDT (``XYZUSDT``) is accepted too, named by its coin, without a fallback.
+    Binance says so if it does not list it."""
     symbol = (symbol or "").strip().upper().replace("/", "").replace("-", "")
     found = BY_SYMBOL.get(symbol)
-    if found is None:
-        raise ValueError(f"{symbol or 'That symbol'} is not in the crypto list. Pick one from the search.")
-    return found
+    if found is not None:
+        return found
+    if SYMBOL_RE.fullmatch(symbol) and symbol[:-4] not in STABLECOINS:
+        return (symbol, symbol[:-4], symbol[:-4], None)
+    raise ValueError(f"{symbol or 'That symbol'} is not in the crypto list. Pick one from the search "
+                     f"(coins quoted in USDT, like BTCUSDT).")
+
+
+def _leveraged(coin: str) -> bool:
+    return len(coin) > 2 and (coin.endswith(("UP", "DOWN", "BULL", "BEAR")) and coin not in ("JUP", "SUP"))
+
+
+def catalog(feed: CryptoFeed) -> list[dict]:
+    """Every coin Binance trades against USDT, busiest first (24-hour value traded), refreshed twice a day.
+    The fixed list above when Binance does not answer, so the search always offers something."""
+    now = feed.now()
+    with feed._lock:
+        cached = feed._cache.get("catalog")
+        if cached and now - cached[0] < CATALOG_SECONDS:
+            return cached[1]
+    fixed = [{"symbol": p[0], "coin": p[1], "name": p[2]} for p in PAIRS]
+    rows = None
+    for host in BINANCE_HOSTS:
+        try:
+            status, payload = feed.binance.get(f"{host}/api/v3/ticker/24hr", {"type": "MINI"})
+        except Exception:  # noqa: BLE001 - the next host, then the fixed list
+            continue
+        if status == 200 and isinstance(payload, list):
+            rows = payload
+            break
+    if rows is None:            # try again in 10 minutes, not on every search
+        with feed._lock:
+            feed._cache["catalog"] = (now - CATALOG_SECONDS + 600, fixed)
+        return fixed
+    busy = []
+    for item in rows:
+        symbol = str(item.get("symbol", "")) if isinstance(item, dict) else ""
+        if not SYMBOL_RE.fullmatch(symbol):
+            continue
+        coin = symbol[:-4]
+        try:
+            value = float(item.get("quoteVolume") or 0)
+        except (TypeError, ValueError):
+            continue
+        if coin in STABLECOINS or _leveraged(coin) or value <= 0:
+            continue
+        busy.append((value, symbol, coin))
+    busy.sort(reverse=True)
+    names = {p[0]: p[2] for p in PAIRS}
+    out = [{"symbol": s, "coin": c, "name": names.get(s, c)} for _, s, c in busy]
+    out = out or fixed
+    with feed._lock:
+        feed._cache["catalog"] = (now, out)
+    return out
 
 
 def _get_json(url: str, params: dict):
@@ -258,6 +319,25 @@ class CryptoFeed:
 
 
 def _tickers_binance(get, symbols: list[str]) -> dict:
+    """One request for all of them. Binance refuses the whole request (HTTP 400) when one symbol is not listed:
+    then each is asked for on its own, so one bad symbol does not blank the others."""
+    try:
+        return _tickers_binance_batch(get, symbols)
+    except _BadSymbol:
+        out = {}
+        for symbol in symbols:
+            try:
+                out.update(_tickers_binance_batch(get, [symbol]))
+            except _BadSymbol as exc:
+                out[symbol] = {"error": f"Binance does not list {symbol}: {exc}"}
+        return out
+
+
+class _BadSymbol(Exception):
+    pass
+
+
+def _tickers_binance_batch(get, symbols: list[str]) -> dict:
     errors = []
     for host in BINANCE_HOSTS:
         try:
@@ -266,6 +346,8 @@ def _tickers_binance(get, symbols: list[str]) -> dict:
         except Exception as exc:  # noqa: BLE001
             errors.append(f"{host.split('//')[1]}: {type(exc).__name__}: {str(exc)[:100]}")
             continue
+        if status == 400 and isinstance(payload, dict) and "symbol" in str(payload.get("msg", "")).lower():
+            raise _BadSymbol(str(payload.get("msg"))[:120])
         if status != 200 or not isinstance(payload, list):
             errors.append(f"{host.split('//')[1]}: {_reason(status, payload)}")
             continue
@@ -325,9 +407,9 @@ def tickers(feed: CryptoFeed, symbols: list[str]) -> dict:
         for symbol in missing:
             if symbol in got:
                 continue
-            product = BY_SYMBOL[symbol][3]
+            product = pair(symbol)[3]
             if product is None:
-                got[symbol] = {"error": (reason or "Binance sent no price.") + f" Coinbase does not list {BY_SYMBOL[symbol][1]}."}
+                got[symbol] = {"error": (reason or "Binance sent no price.") + f" Coinbase does not list {pair(symbol)[1]}."}
                 continue
             try:
                 got[symbol] = _ticker_coinbase(feed.coinbase.get, product)

@@ -24,7 +24,7 @@ import { cleanSettings as cleanPatternSettings, mountPatterns } from "./patternp
 const LW = /** @type {any} */ (window).LightweightCharts;
 const STORE = "desk-chartdesk";
 const TYPES = { candles: "Candles", ha: "Heikin Ashi", line: "Line", area: "Area" };
-const VENUES = { crypto: "Crypto", india: "NSE / BSE", imported: "Imported" };
+const VENUES = { crypto: "Crypto", forex: "Currencies", india: "NSE / BSE", imported: "Imported" };
 const MAX_INDICATORS = 30;
 const DEFAULTS = { venue: "crypto", symbol: "BTCUSDT", tf: "1h", type: "candles", volume: true,
   indicators: [{ kind: "ema", params: { period: 20 } }, { kind: "bollinger", params: { period: 20, width: 2 } }, { kind: "rsi", params: { period: 14 } }] };
@@ -50,8 +50,10 @@ function h(tag, attrs = {}, ...children) {
 
 const css = (/** @type {string} */ name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
-/** Decimal places for a price: 2 for rupees, more for small crypto prices. @param {string} venue @param {number} price */
+/** Decimal places for a price: 2 for rupees, more for small crypto prices, 3 to 5 for currencies (USDJPY 154.321,
+ * USDINR 84.1234, EURUSD 1.08765). @param {string} venue @param {number} price */
 export function decimalsFor(venue, price) {
+  if (venue === "forex" && price > 0) return price >= 100 ? 3 : price >= 10 ? 4 : 5;
   if (venue !== "crypto" || !(price > 0)) return 2;
   if (price >= 1000) return 2;
   if (price >= 1) return 4;
@@ -256,8 +258,12 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
   const watch = lite ? { show() {}, hide() {}, render() {} } : mountWatchlist(watchRoot, { api, open: (venue, symbol) => { st.venue = venue; st.symbol = symbol; renderControls(); open(); },
     current: () => ({ venue: st.venue, symbol: st.blind ? "" : st.symbol }) });
   const lastPrice = () => (st.bars.length ? st.bars[st.bars.length - 1].close : null);
+  /** Crypto and currencies trade on paper here only, in their own paper books. */
+  const paperVenue = () => st.venue === "crypto" || st.venue === "forex";
+  /** Prices without a rupee sign, in international grouping (crypto in USDT, currencies in their price currency). */
+  const plain = () => st.venue === "crypto" || st.venue === "forex";
   const paper = lite ? { show() {}, hide() {}, symbolChanged() {}, setBook() {} }
-    : mountPaper(paperRoot, { api, onBook: (book) => { st.book = book; orderLines(); trade.bookChanged(book); } });
+    : mountPaper(paperRoot, { api, market: () => st.venue, onBook: (book) => { st.book = book; orderLines(); trade.bookChanged(book); } });
   // Trading from the chart is on the live chart; the classic chart only shows.
   const trade = lite ? { show() {}, hide() {}, symbolChanged() {}, chartDrawn() {}, priceChanged() {}, modeChanged() {}, bookChanged() {}, fill() {}, claims() { return false; } }
     : mountTrade(tradeRoot, { api, venue: () => st.venue, symbol: () => st.symbol, lastPrice, mode,
@@ -277,7 +283,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
     live: () => !st.replaying && !!st.info && st.venue !== "imported" && (st.venue === "crypto" || !!(st.info.session && st.info.session.open)),
     chart: () => (st.main && st.price ? { main: st.main, price: st.price } : null), settings: () => st.patterns,
     save: (next) => { st.patterns = next; save(); patterns.changed(); },
-    format: (v) => (st.venue === "crypto" ? "" : "₹") + num(v), when: (t) => (st.blind && st.blindLabel ? st.blindLabel(t, intraday()) : whenText(t, !intraday())),
+    format: (v) => (plain() ? "" : "₹") + num(v), when: (t) => (st.blind && st.blindLabel ? st.blindLabel(t, intraday()) : whenText(t, !intraday())),
     heikinAshi: () => st.type === "ha", busyTool: () => !!(st.tool || st.picking || st.drag) });
 
   /** A replay shows its candles: no live feed, its own drawings, the trade and paper panels put away.
@@ -333,7 +339,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
       if (key === st.venue) return;
       st.venue = key;
       const imports = st.catalog ? st.catalog.imports : [];
-      st.symbol = key === "crypto" ? "BTCUSDT" : key === "india" ? "RELIANCE" : (imports[0] ? imports[0].symbol : "");
+      st.symbol = key === "crypto" ? "BTCUSDT" : key === "forex" ? "USDINR" : key === "india" ? "RELIANCE" : (imports[0] ? imports[0].symbol : "");
       renderControls(); open();
     });
     const tfs = timeframes();
@@ -351,17 +357,18 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
     }
     segment(typeSeg, TYPES, st.type, (key) => { st.type = key; renderControls(); save(); draw(); });
     symbolInput.value = st.blind ? "" : st.symbol;
-    symbolInput.placeholder = st.venue === "crypto" ? "BTCUSDT" : "RELIANCE, NIFTY";
+    symbolInput.placeholder = st.venue === "crypto" ? "BTCUSDT" : st.venue === "forex" ? "USDINR, EURUSD" : "RELIANCE, NIFTY";
     const list = !st.catalog ? [] : st.venue === "crypto" ? st.catalog.crypto.map((/** @type {any} */ c) => [c.symbol, `${c.name} (${c.coin})`])
+      : st.venue === "forex" ? (st.catalog.forex || []).map((/** @type {any} */ c) => [c.symbol, c.name])
       : st.venue === "imported" ? st.catalog.imports.map((/** @type {any} */ i) => [i.symbol, `${i.rows} ${i.candle} candles`])
       : st.catalog.indices.map((/** @type {any} */ i) => [i.symbol, i.name]);
     symbolList.replaceChildren(...list.map(([value, label]) => h("option", { value, label })));
     indicatorBtn.textContent = `Indicators${st.active.length ? ` (${st.active.length})` : ""}`;
     patternBtn.setAttribute("aria-pressed", String(st.patterns.on));
     renderDrawBar(); renderEditBar(); renderImport(); watch.render();
-    if (!lite) { if (st.visible && st.venue === "crypto" && !st.replaying) paper.show(); else paper.hide(); }
+    if (!lite) { if (st.visible && paperVenue() && !st.replaying) paper.show(); else paper.hide(); }
     if (st.visible && st.info && !st.replaying) trade.show(); else trade.hide();
-    if (replayBtn) { replayBtn.hidden = st.replaying; replayBtn.setAttribute("aria-pressed", String(!replayRoot.hidden)); }
+    if (replayBtn) { replayBtn.hidden = st.replaying || st.venue === "forex"; replayBtn.setAttribute("aria-pressed", String(!replayRoot.hidden)); }
     replay.refresh();
   }
 
@@ -503,6 +510,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
   }
 
   const money = (/** @type {number} */ v) => {
+    if (st.venue === "forex") return v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: Math.max(2, st.decimals) });
     const text = v.toLocaleString(st.venue === "crypto" ? "en-US" : "en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     return st.venue === "crypto" ? text : "₹" + text;
   };
@@ -539,11 +547,9 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
       if (st.replaying) {
         parts.push(h("button", { type: "button", class: "primary", text: d.kind === "long" ? "Practise buy with this plan" : "Practise short sale with this plan",
           title: "Fill the practice ticket with this entry, stoploss, target and quantity", onclick: () => replay.fill(plan) }));
-      } else if (!lite && (st.venue === "india" || st.venue === "crypto")) {
-        const shortOk = d.kind === "long" || st.venue === "india";
+      } else if (!lite && (st.venue === "india" || paperVenue())) {
         parts.push(h("button", { type: "button", class: "primary", text: d.kind === "long" ? "Buy with this plan" : "Short sell with this plan",
-          title: shortOk ? "Fill the trade ticket below with this entry, stoploss, target and quantity" : "Crypto paper trading has no short selling",
-          disabled: !shortOk, onclick: () => trade.fill(plan) }));
+          title: "Fill the trade ticket below with this entry, stoploss, target and quantity", onclick: () => trade.fill(plan) }));
       }
     }
     parts.push(h("button", { type: "button", class: "cd-del", text: "Delete", onclick: () => { st.drawings = st.drawings.filter((x) => x !== d); select(null); saveDrawings(); } }),
@@ -704,12 +710,12 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
   function orderLines() {
     st.orderLines.forEach((line) => { try { st.price && st.price.removePriceLine(line); } catch (err) { /* chart redrawn */ } });
     st.orderLines = [];
-    if (!st.price || !st.book || st.venue !== "crypto") return;
+    if (!st.price || !st.book || !paperVenue() || st.book.account !== (st.venue === "forex" ? "INR" : "USDT")) return;
     const pos = st.book.positions.find((/** @type {any} */ p) => p.symbol === st.symbol);
-    if (pos) st.orderLines.push(st.price.createPriceLine({ price: pos.avg, color: css("--accent"), lineWidth: 1, lineStyle: LW.LineStyle.Dashed, axisLabelVisible: true, title: "Paper average" }));
+    if (pos) st.orderLines.push(st.price.createPriceLine({ price: pos.avg, color: css("--accent"), lineWidth: 1, lineStyle: LW.LineStyle.Dashed, axisLabelVisible: true, title: pos.side === "short" ? "Paper short average" : "Paper average" }));
     st.book.orders.filter((/** @type {any} */ o) => o.symbol === st.symbol).forEach((/** @type {any} */ o) => st.orderLines.push(st.price.createPriceLine({
       price: o.price, color: o.side === "BUY" ? css("--good") : css("--bad"), lineWidth: 1, lineStyle: LW.LineStyle.Dotted, axisLabelVisible: true,
-      title: `Paper ${o.side === "BUY" ? "buy" : "sell"} limit` })));
+      title: `Paper ${o.side === "BUY" ? "buy" : o.short ? "short sell" : "sell"} limit` })));
   }
 
   // -- imported files ----------------------------------------------------------------------------------
@@ -842,7 +848,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
   // -- drawing the chart -------------------------------------------------------------------------------
   /** Numbers in Indian grouping for rupees (1,22,000), international for crypto (122,000). @param {number} v @param {number} [dp] */
   function num(v, dp = st.decimals) {
-    return v.toLocaleString(st.venue === "crypto" ? "en-US" : "en-IN", { minimumFractionDigits: Math.min(dp, 2), maximumFractionDigits: dp });
+    return v.toLocaleString(plain() ? "en-US" : "en-IN", { minimumFractionDigits: Math.min(dp, 2), maximumFractionDigits: dp });
   }
 
   /** @param {number} height @param {boolean} [logo] the library's logo, shown once on the price chart @param {boolean} [price] */
@@ -857,7 +863,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
       rightPriceScale: { borderColor: css("--line"), minimumWidth: window.innerWidth < 720 ? 84 : 104 },   // the same width on every pane keeps the time axes aligned
       timeScale: { borderColor: css("--line"), timeVisible: !["1d", "1w"].includes(st.tf), secondsVisible: false, rightOffset: 4, ...ticks },
       crosshair: { mode: LW.CrosshairMode.Normal },
-      localization: { ...hidden, priceFormatter: price ? (/** @type {number} */ p) => p.toLocaleString(st.venue === "crypto" ? "en-US" : "en-IN", { minimumFractionDigits: d, maximumFractionDigits: d }) : valueText } };
+      localization: { ...hidden, priceFormatter: price ? (/** @type {number} */ p) => p.toLocaleString(plain() ? "en-US" : "en-IN", { minimumFractionDigits: d, maximumFractionDigits: d }) : valueText } };
   }
 
   function destroy() {
@@ -1052,7 +1058,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
     const status = head.querySelector(".cd-status");
     head.replaceChildren(
       h("div", { class: "cd-title" }, h("strong", { text: st.info.name || st.info.symbol }),
-        h("span", { class: "cd-last", text: (st.venue === "crypto" ? "" : "₹") + num(last.close) }),
+        h("span", { class: "cd-last", text: (plain() ? "" : "₹") + num(last.close) }),
         change == null ? null : h("span", { class: "cd-change " + (change >= 0 ? "up" : "down"), text: `${change >= 0 ? "+" : ""}${change.toFixed(2)}%` }),
         h("span", { class: "hint", text: `${timeframes()[st.tf] || st.tf} candles · ${st.info.source}` })),
       status || h("span", { class: "pill cd-status", text: "" }));
@@ -1116,7 +1122,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
   return {
     show() {
       st.visible = true; watch.show();
-      if (!lite && st.venue === "crypto") paper.show();
+      if (!lite && paperVenue()) paper.show();
       if (st.replaying) return;          // a replay stays where it was
       if (!st.info) { if (error.hidden && !st.busy) open(); return; }
       if (!st.stopFeed) open();          // back on the tab: fresh candles, then live again
