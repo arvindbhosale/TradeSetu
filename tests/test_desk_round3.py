@@ -125,7 +125,8 @@ def test_every_strategy_is_tagged_and_runs():
         legends += bool(info["legend"])
         bars = intraday if strategy.intraday_only else daily
         result = run_strategy(bars, key, None, BacktestParams(intraday=strategy.intraday_only))
-        assert set(strategy.positions(bars).unique()) <= {0, 1}
+        if strategy.engine is None:
+            assert set(strategy.positions(bars).unique()) <= {0, 1}
         assert result["metrics"]["total_charges"] >= 0
     assert legends >= 15
     names = " ".join(s.name for s in STRATEGIES.values())

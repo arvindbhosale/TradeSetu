@@ -949,7 +949,16 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             trade_end=str(payload.get("trade_end") or cfg["trade_end"]),
             square_off=str(payload.get("square_off") or cfg["square_off"]),
         )
-        bars, source = stock_bars(canonical, interval, start, end)
+        own_levels = getattr(strategy, "engine", None) is not None
+        warm_from = None
+        if own_levels:
+            import pandas as pd
+
+            from . import mothercandle
+
+            days = mothercandle.warmup_days(interval, strategy.resolve(payload.get("strategy_params")))
+            warm_from = (pd.Timestamp(start) - pd.Timedelta(days=days)).strftime("%Y-%m-%d")
+        bars, source = stock_bars(canonical, interval, start, end, warmup_from=warm_from)
         index_symbol = "^BSESN" if canonical.endswith(".BO") else "^NSEI"
         benchmark, benchmark_note = None, None
         if canonical != index_symbol:
@@ -959,27 +968,92 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                 benchmark_note = f"Benchmark unavailable: {exc}"
         steps = scaleout.from_payload(payload.get("steps"), "stock")
         adds = scalein.from_payload(payload.get("adds"), "stock")
-        result = scalein.run_all(lambda s, a: run_strategy(
-            bars, strategy, payload.get("strategy_params"),
-            replace(params, steps=s if s.active else None, adds=a if a.active else None), benchmark), steps, adds)
+        if own_levels:
+            result = own_level_run(canonical, interval, bars, strategy, payload.get("strategy_params"),
+                                   replace(params, steps=steps if steps.active else None,
+                                           adds=adds if adds.active else None), benchmark, start)
+        else:
+            result = scalein.run_all(lambda s, a: run_strategy(
+                bars, strategy, payload.get("strategy_params"),
+                replace(params, steps=s if s.active else None, adds=a if a.active else None), benchmark), steps, adds)
         result["symbol"], result["interval"] = canonical, interval
         result["benchmark_name"] = {"^NSEI": "Nifty 50", "^BSESN": "Sensex"}[index_symbol] if result["benchmark"] else None
         result["benchmark_note"] = benchmark_note
         result["data_note"], result["data_source"] = source["note"], source
         return result
 
-    def stock_bars(canonical: str, interval: str, start: str, end: str):
+    def own_level_run(canonical: str, interval: str, bars, strategy, strategy_params, params, benchmark, start: str):
+        """A strategy that trades at its own levels (mother candle): run it, then settle its ambiguous candles on
+        smaller candles (your broker first, Yahoo for the days it still keeps) and run it again, at most three times, since
+        a settled candle can change which candles come later."""
+        import pandas as pd
+
+        from . import mothercandle
+
+        finer_size = mothercandle.finer_interval(interval)
+        loaded: dict[str, pd.DataFrame] = {}
+        tried: set[str] = set()
+        sources: set[str] = set()
+        problems: list[str] = []
+        factors = bars.attrs.get("adjusted") or []
+        status = kite.status() if kite.connected else {}
+        broker = "Kite" if status.get("broker", "kite") == "kite" else (status.get("broker_label") or "Your broker")
+        result = run_strategy(bars, strategy, strategy_params, params, benchmark, trade_from=start)
+        for _ in range(3):
+            wanted = [d for d in dict.fromkeys(t[:10] for t in result["mother"]["unresolved"]) if d not in tried]
+            if not wanted or not finer_size:
+                break
+            for day in wanted[:FINER_DAYS_MAX - len(tried)]:
+                tried.add(day)
+                frame, served = None, ""
+                if kite.connected:
+                    try:
+                        frame, served = data.kite_range(kite, canonical, finer_size, day, day), broker
+                    except (KiteError, data.NoData) as exc:
+                        problems.append(f"{broker}: {str(exc)[:120]}")
+                if frame is None:
+                    with contextlib.suppress(data.NoData):
+                        frame, served = data.bars_for(canonical, finer_size, day, day, fetch=fetch), "Yahoo"
+                if frame is not None and not frame.empty:
+                    # Earlier prices of the candles were divided at each split or bonus the broker had not adjusted.
+                    ratio = 1.0
+                    for when, r in factors:
+                        if pd.Timestamp(day) < pd.Timestamp(when):
+                            ratio *= r
+                    if ratio != 1.0:
+                        frame = frame.assign(**{c: frame[c] / ratio for c in ("Open", "High", "Low", "Close")})
+                    loaded[day] = frame
+                    sources.add(served)
+            if not loaded:
+                break
+            finer = pd.concat(loaded.values()).sort_index()
+            result = run_strategy(bars, strategy, strategy_params, params, benchmark, finer=finer, trade_from=start)
+            if len(tried) >= FINER_DAYS_MAX:
+                break
+        label = data.INTERVALS[finer_size]["label"] if finer_size else ""
+        result["mother"]["finer"] = {
+            "interval": finer_size, "label": label, "days_asked": len(tried), "days_loaded": len(loaded),
+            "source": ", ".join(sorted(sources)) or None, "problem": problems[0] if problems else None}
+        if tried and len(loaded) < len(tried):
+            result["mother"]["notes"].append(
+                f"{label.capitalize()} candles were found for {len(loaded)} of the {len(tried)} days with such candles"
+                + (" (your broker is not logged in; Yahoo keeps only recent ones)" if not kite.connected else "") + ".")
+        return result
+
+    def stock_bars(canonical: str, interval: str, start: str, end: str, warmup_from: str | None = None):
         """A stock's candles for a backtest: Kite first when it is logged in, the free feed (Yahoo) otherwise, and
-        a ``source`` saying which one served them and whether they cover the dates asked for."""
+        a ``source`` saying which one served them and whether they cover the dates asked for. ``warmup_from``:
+        load from this earlier date as well (for indicators that need history before the test starts)."""
         import pandas as pd
 
         label = data.INTERVALS[interval]["label"]
         bars, kite_reason, notes = None, None, []
         status = kite.status() if kite.connected else {}
         broker = "Kite" if status.get("broker", "kite") == "kite" else (status.get("broker_label") or "Your broker")
+        load_from = warmup_from or start
         if kite.connected:
             try:
-                bars = data.kite_range(kite, canonical, interval, start, end,
+                bars = data.kite_range(kite, canonical, interval, load_from, end,
                                        reference=lambda: data.history(canonical, fetch=fetch))
                 name = broker
                 if bars.attrs.get("from_clipped") is not None:
@@ -993,21 +1067,26 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         else:
             kite_reason = "your broker is not logged in"
         if bars is None:
-            bars = data.bars_for(canonical, interval, start, end, fetch=fetch)
+            bars = data.bars_for(canonical, interval, load_from, end, fetch=fetch)
             name = "Yahoo"
             if bars.attrs.get("note"):
                 notes.append(bars.attrs["note"])
-        first, last = bars.index[0], bars.index[-1]
+        shown = bars[bars.index >= pd.Timestamp(start)] if warmup_from else bars
+        if shown.empty:
+            raise data.NoData(f"no {label} candles for {canonical} from {start}")
+        first, last = shown.index[0], shown.index[-1]
         # Short: the candles start more than a week after the start date, or stop more than a week before the end.
         short = first.normalize() > pd.Timestamp(start) + pd.Timedelta(days=7) \
             or last.normalize() < min(pd.Timestamp(end), pd.Timestamp.now().normalize()) - pd.Timedelta(days=7)
-        head = f"Prices from {name}: {len(bars):,} {label} candles, {first:%d %b %Y} to {last:%d %b %Y}."
+        head = f"Prices from {name}: {len(shown):,} {label} candles, {first:%d %b %Y} to {last:%d %b %Y}."
         if name == "Yahoo":
-            head = (f"Prices from Yahoo ({kite_reason}): {len(bars):,} {label} candles, {first:%d %b %Y} to {last:%d %b %Y}."
+            head = (f"Prices from Yahoo ({kite_reason}): {len(shown):,} {label} candles, {first:%d %b %Y} to {last:%d %b %Y}."
                     + (f" Yahoo keeps only {_PERIOD_WORDS.get(data.INTERVALS[interval]['period'], data.INTERVALS[interval]['period'])}"
                        f" of {label} candles." if interval != "1d" else ""))
         if short:
             head += f" You asked for {pd.Timestamp(start):%d %b %Y} to {pd.Timestamp(end):%d %b %Y}: the results cover only the dates above."
+        if warmup_from and len(bars) > len(shown):
+            head += f" {len(bars) - len(shown):,} earlier candles only warm up the average candle size and the trend."
         return bars, {"name": name, "first": first.strftime("%Y-%m-%d"), "last": last.strftime("%Y-%m-%d"),
                       "start": start, "end": end, "short": bool(short), "kite_error": kite_reason if kite.connected else None,
                       "note": " ".join([head, *notes])}
@@ -3552,6 +3631,9 @@ def _scan_workers() -> int:
     if raw.isdigit() and int(raw) > 0:
         return min(int(raw), 16)
     return max(1, min(4, (os.cpu_count() or 2) - 1))
+
+
+FINER_DAYS_MAX = 60          # days of smaller candles a backtest loads to settle ambiguous candles
 
 
 def _number(payload: dict, key: str, default: float) -> float:

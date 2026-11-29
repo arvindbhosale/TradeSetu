@@ -78,6 +78,7 @@ RETRY = timedelta(minutes=10)
 FRESH_SECONDS = 300
 UNFILLED_AFTER = timedelta(minutes=3)      # an intraday limit order still open after this is cancelled
 TICK_SECONDS = 20
+MOTHER_DAILY_DAYS = 400                    # day candles a mother candle algo reads: a weekly trend needs 30 weeks
 JOB_NAMES = {                               # the engines the server drives from this clock, in plain words
     "Scanner.tick": "Scanner",
     "OpenPeaks.tick": "Open P&L high/low recorder",
@@ -214,6 +215,13 @@ class AlgoEngine:
             adds = scalein.from_payload(raw.get("adds"), "stock")
         except ValueError as exc:
             raise AlgoError(f"{str(exc).rstrip('.')}.") from None
+        if strategy.engine is not None:
+            if exits.active or levels["trail_pct"] or steps.active or adds.active:
+                raise AlgoError(f"{strategy.name} sets its own stoploss and target from the mother candle. Clear the "
+                                f"stoploss, target, trailing stoploss, profit steps and adds.")
+            if params.get("direction", 1) != 1:
+                raise AlgoError("A stock algo buys only: set Trade to Buy breakouts only. Sell breakouts need short "
+                                "selling, which stock algos do not do.")
         return {"name": name, "symbol": symbol, "strategy": strategy.key, "strategy_name": strategy.name,
                 "params": params, "interval": interval, "trade_type": kind, "max_hold_days": int(hold),
                 "product": "CNC" if kind == "positional" else "MIS",
@@ -285,7 +293,7 @@ class AlgoEngine:
             if core:
                 # A different stock, strategy or candle is a new algo in all but name: wait for a fresh signal.
                 algo.update(last_bar=None, last_signal=None, seen_flat=False, blocked=False, rearm=None,
-                            peak=None, trail_stop=None, stop_kind=None, stop_level=None)
+                            peak=None, trail_stop=None, stop_kind=None, stop_level=None, mc=None)
                 self._retry_at.pop(algo_id, None)
             if "mode" in changed and was_enabled:
                 algo.update(enabled=False, status="Stopped")
@@ -349,6 +357,8 @@ class AlgoEngine:
             self._log(algo, f"Position of {algo['position']} cleared by hand; no order was sent.")
             algo.update(position=0, average_price=0.0, pending=None, queued=None, protect=None, seen_flat=False,
                         entry_day=None, entry_at=None)
+            if algo.get("mc"):
+                algo["mc"]["trade"] = None
             self._save()
             return json.loads(json.dumps(algo))
 
@@ -457,6 +467,8 @@ class AlgoEngine:
                 return self._result(algo, "Waiting for a pending order", False)
         if algo.get("exit_requested"):
             return self._exit(algo)
+        if own_levels(algo):
+            return self._mother(algo, force)
         return self._daily(algo, force) if algo["interval"] == "1d" else self._intraday(algo, force)
 
     def _days_held(self, algo: dict) -> int:
@@ -491,6 +503,9 @@ class AlgoEngine:
 
     def _levels(self, algo: dict) -> tuple[float | None, str, float | None]:
         """Stoploss (with its kind) and target for the open position, from the best price seen since the buy."""
+        trade = (algo.get("mc") or {}).get("trade")
+        if trade:                              # a mother candle trade: fixed prices from its mother candle
+            return trade["stop"], "stoploss", trade["target"]
         entry = self._first(algo)
         peak = max(algo.get("peak") or entry, entry)
         stop, kind, goal = self.rules(algo).levels(entry, peak, 1)
@@ -876,6 +891,192 @@ class AlgoEngine:
             return self._send(algo, "BUY", f"{last_bar} signal", fallback_price=price or close)
         return self._result(algo, f"Running: {self._holding(algo)}", True)
 
+    # -- mother candle breakout (own price levels) --------------------------------------------------------------
+
+    def _mother(self, algo: dict, force: bool) -> dict:
+        """Mother candle breakout, live. The setup comes from finished candles only (``mothercandle.live_plan``, the
+        backtest's own reading); during the candle after it, the live price is watched: a buy once it reaches the
+        mother's high (or, entering on a close, once a candle has closed above it), then the stoploss and target as
+        fixed prices, watched on the live price (and placed as a GTT on a positional trade). Each mother candle is
+        traded once, and not in the candle a trade closed in, as in the backtest."""
+        cfg, window, now = self.desk.settings.all(), self.desk.window_status(), self._now()
+        carry = positional(algo)
+        state = algo["mc"] = algo.get("mc") or {}
+        if not window["market"] and carry:
+            return self._result(algo, f"Running: market closed, {self._holding(algo)}", True)
+        if not window["market"]:
+            if algo["position"] and algo["mode"] == "paper":
+                return self._result(algo, "Blocked: position left open", False,
+                                    f"Holding {algo['position']} after the close. Paper positions are not "
+                                    f"carried overnight; stop the algo and clear the position.")
+            return self._result(algo, "Running: market closed", True)
+        instrument = "{}:{}".format(*kite_instrument(algo["symbol"]))
+        price, _ = self.desk.last_price(instrument)
+        entries_open = (window["entries"] if cfg["enforce_trade_window"] else window["market"]) if carry else window["entries"]
+        if carry and algo["protect"]:
+            self._check_protection(algo)
+        if state.get("trade") and not algo["position"] and not algo["pending"]:
+            state["trade"], state["closed_at"] = None, now.replace(tzinfo=None).isoformat(timespec="seconds")
+        trade = state.get("trade")
+
+        limit = algo.get("max_hold_days") or 0
+        if carry and algo["position"] and limit and self._days_held(algo) >= limit:
+            return self._send(algo, "SELL", f"held {limit} day{'s' if limit > 1 else ''}", fallback_price=price)
+        if not carry and window["square_off"]:
+            if algo["position"]:
+                return self._send(algo, "SELL", f"square-off at {cfg['square_off']}", fallback_price=price)
+            return self._result(algo, "Running: done for the day", True)
+        if not carry and algo["position"] and self.desk.flattening(algo["mode"], now.strftime("%Y-%m-%d")):
+            return self._send(algo, "SELL", "daily loss limit", fallback_price=price)
+        if algo["position"] and price and trade:
+            hit = ("stoploss", trade["stop"]) if price <= trade["stop"] else \
+                ("target", trade["target"]) if trade["target"] and price >= trade["target"] else None
+            if hit:
+                outcome = self._send(algo, "SELL", f"{hit[0]} ₹{hit[1]:,.2f} (mother candle {trade['mother']}), "
+                                                   f"price ₹{price:,.2f}")
+                if not algo["position"] and not algo["pending"]:
+                    state["trade"], state["closed_at"] = None, now.replace(tzinfo=None).isoformat(timespec="seconds")
+                return outcome
+        if algo["position"] or algo["pending"]:
+            return self._result(algo, f"Running: {self._holding(algo)}", True)
+
+        plan = self._mother_plan(algo, instrument, now, force)
+        if "status" in plan:
+            return plan
+        if plan["state"] == "none":
+            return self._result(algo, "Running: waiting for a mother candle", True)
+        if plan["mother"] == state.get("used"):
+            return self._result(algo, "Running: waiting for the next mother candle", True)
+        closed = state.get("closed_at")
+        if closed and plan.get("bar_end") and closed >= plan["bar_end"]:
+            # A trade closed during this candle: the backtest takes no new entry in it either.
+            return self._result(algo, "Running: waiting for the candle to finish", True)
+        if algo["params"].get("trend") and plan.get("trend") != 1:
+            return self._result(algo, "Running: bigger trend not up", True,
+                                f"Mother candle {plan['mother']} (₹{plan['low']:,.2f}-₹{plan['high']:,.2f}): no buy, "
+                                f"the bigger trend is not up.")
+        buy = plan["buy"]
+        armed = plan["state"] == "armed"
+        if armed and not (price and price >= plan["high"]):
+            return self._result(algo, f"Running: buy above ₹{plan['high']:,.2f}", True,
+                                f"Mother candle {plan['mother']}: buys above ₹{plan['high']:,.2f}; stoploss "
+                                f"₹{buy['stop']:,.2f}" + (f", target ₹{buy['target']:,.2f}" if buy["target"] else "")
+                                + f" ({plan['candles_left']} candle{'s' if plan['candles_left'] != 1 else ''} left).")
+        if not armed and plan.get("go") != 1:
+            return self._result(algo, "Running: waiting for the next mother candle", True)
+        if not entries_open:
+            where = f"{cfg['trade_start']}-{cfg['trade_end']}" if not carry or cfg["enforce_trade_window"] else "market hours"
+            return self._result(algo, "Running: outside the entry window", True,
+                                f"Mother candle {plan['mother']} broke out outside {where}; not taken.")
+        if cfg["kill_switch"]:
+            return self._result(algo, "Blocked: kill switch is on", False, "Breakout buy not taken: the kill switch is on.")
+        if self._held(algo):
+            return self._result(algo, "Running: new buys held", True,
+                                f"Breakout buy not taken: new buys are held until the end of {algo['hold_until']}.")
+        state["used"] = plan["mother"]
+        if not price:
+            return self._result(algo, "Blocked: no price", False, "Breakout buy not taken: no live price.")
+        if buy["target"] and price >= buy["target"]:
+            return self._result(algo, "Running: waiting for the next mother candle", True,
+                                f"Mother candle {plan['mother']}: price ₹{price:,.2f} is already past the target "
+                                f"₹{buy['target']:,.2f}; not bought.")
+        if price <= buy["stop"]:
+            return self._result(algo, "Running: waiting for the next mother candle", True,
+                                f"Mother candle {plan['mother']}: price ₹{price:,.2f} is at or under the stoploss "
+                                f"₹{buy['stop']:,.2f}; not bought.")
+        state["trade"] = {"stop": buy["stop"], "target": buy["target"], "mother": plan["mother"],
+                          "level": plan["high"]}
+        self._mark_entry(algo, reentry=False)
+        how = (f"price ₹{price:,.2f} crossed the mother candle's high ₹{plan['high']:,.2f}" if armed else
+               f"a candle closed above the mother candle's high ₹{plan['high']:,.2f}")
+        outcome = self._send(algo, "BUY", f"mother candle {plan['mother']} breakout: {how}", fallback_price=price)
+        if not algo["position"] and not algo["pending"]:
+            state["trade"] = None                  # not sent (refused, or the budget is too small)
+        return outcome
+
+    def _mother_plan(self, algo: dict, instrument: str, now, force: bool) -> dict:
+        """The setup from the latest finished candles, read once per candle (the broker first, Yahoo when it cannot
+        serve them). Returns the plan, or an outcome (with ``status``) when the candles cannot be read."""
+        from . import mothercandle
+
+        state = algo["mc"]
+        naive_now = now.replace(tzinfo=None)
+        daily = algo["interval"] == "1d"
+        cached = state.get("plan")
+        if cached and not force and cached.get("valid_until", "") > naive_now.isoformat(timespec="seconds"):
+            return cached
+        retry = self._retry_at.get(algo["id"])
+        if not force and retry and retry > now and cached:
+            return cached
+        try:
+            bars, source = self._mother_bars(algo, instrument, naive_now)
+        except (data.NoData, KiteError) as exc:
+            self._retry_at[algo["id"]] = now + timedelta(minutes=1)
+            return self._result(algo, "Blocked: no candle data", False, f"No candles: {exc}")
+        minutes = data.INTERVALS[algo["interval"]]["minutes"]
+        if daily:
+            today = pd.Timestamp(naive_now.date())
+            bars = bars[bars.index.normalize() < today]          # today's candle is still forming
+            previous = today - pd.Timedelta(days=1)
+            while not market.is_trading_day(datetime.combine(previous.date(), clock_time(12), tzinfo=market.IST)):
+                previous -= pd.Timedelta(days=1)
+            if bars.empty or bars.index[-1].normalize() < previous:
+                self._retry_at[algo["id"]] = now + timedelta(minutes=5)
+                last = bars.index[-1].strftime("%d %b") if len(bars) else "none"
+                return self._result(algo, "Blocked: candles are not up to date", False,
+                                    f"The latest day candle from {source} is {last}, not {previous:%d %b}. Not "
+                                    f"trading on an old setup.")
+            bar_end = today
+            valid_until = (today + pd.Timedelta(days=1)).isoformat()
+        else:
+            bars = bars[bars.index + pd.Timedelta(minutes=minutes) <= naive_now]
+            if bars.empty or bars.index[-1].normalize() != pd.Timestamp(naive_now.date()):
+                self._retry_at[algo["id"]] = now + timedelta(minutes=1)
+                return {"state": "none", "why": "waiting for today's first candle"}
+            age = (naive_now - (bars.index[-1] + pd.Timedelta(minutes=minutes))).total_seconds() / 60
+            if age > max(2 * minutes, 10):
+                self._retry_at[algo["id"]] = now + timedelta(minutes=1)
+                return self._result(algo, "Blocked: candles are delayed", False,
+                                    f"The newest finished candle is {age:.0f} minutes old. Not trading on stale "
+                                    f"data. Your broker's historical data gives live candles.")
+            bar_end = bars.index[-1] + pd.Timedelta(minutes=minutes)
+            valid_until = (bar_end + pd.Timedelta(minutes=minutes)).isoformat()
+        try:
+            plan = mothercandle.live_plan(bars, algo["params"], intraday=not daily, now=naive_now)
+        except ValueError as exc:
+            return self._result(algo, "Blocked: strategy error", False, f"Strategy error: {exc}")
+        plan.update(bar=bars.index[-1].strftime("%Y-%m-%d %H:%M"), source=source,
+                    bar_end=pd.Timestamp(bar_end).isoformat(), valid_until=valid_until)
+        state["plan"] = plan
+        algo["last_bar"] = plan["bar"]
+        algo["last_signal"] = {"bar": plan["bar"], "target": 1 if plan["state"] != "none" else 0,
+                               "close": round(float(bars["Close"].iloc[-1]), 2)}
+        return plan
+
+    def _mother_bars(self, algo: dict, instrument: str, naive_now) -> tuple[pd.DataFrame, str]:
+        """Finished and forming candles for the mother candle algo, and who served them."""
+        if algo["interval"] != "1d":
+            frame = self._candles(algo, instrument, naive_now)
+            return frame, frame.attrs.get("source", "your broker or Yahoo")
+        kite, problem = self.desk.kite, ""
+        broker = getattr(kite, "label", "") or "Kite"
+        if self.fetch is None and kite.connected and "get_historical_data" in kite.tools:
+            try:
+                start = (naive_now - timedelta(days=MOTHER_DAILY_DAYS)).strftime("%Y-%m-%d")
+                frame = data.kite_range(kite, algo["symbol"], "1d", start, naive_now.strftime("%Y-%m-%d"),
+                                        reference=lambda: data.history(algo["symbol"], fetch=self.fetch))
+                if len(frame) >= 30:
+                    return frame, broker
+                problem = f"{broker} gave only {len(frame)} day candles"
+            except (KiteError, data.NoData, KeyError, ValueError, TypeError) as exc:
+                problem = f"{broker}: {exc}"
+        elif self.fetch is None:
+            problem = f"{broker} is not logged in" if not kite.connected else f"{broker}'s historical data is not available"
+        try:
+            return data.history(algo["symbol"], fetch=self.fetch, max_age=FRESH_SECONDS), "Yahoo"
+        except data.NoData as exc:
+            raise data.NoData(f"{exc} ({problem})" if problem else str(exc)) from exc
+
     def _candles(self, algo: dict, instrument: str, naive_now) -> pd.DataFrame:
         kite = self.desk.kite
         broker = getattr(kite, "label", "") or "Kite"
@@ -891,6 +1092,7 @@ class AlgoEngine:
                 frame = data.kite_frame(kite.candles(instrument, algo["interval"], naive_now - timedelta(days=days),
                                                      naive_now))
                 if len(frame) >= 30:
+                    frame.attrs["source"] = broker
                     return frame
                 kite_problem = f"{broker} gave only {len(frame)} candles for {days} days"
             except (KiteError, KeyError, ValueError, TypeError) as exc:
@@ -899,7 +1101,9 @@ class AlgoEngine:
             kite_problem = (f"{broker} is not logged in" if not kite.connected
                             else f"{broker}'s historical data is not available")
         try:
-            return data.candles(algo["symbol"], algo["interval"], fetch=self.fetch, max_age=20)
+            frame = data.candles(algo["symbol"], algo["interval"], fetch=self.fetch, max_age=20).copy()
+            frame.attrs["source"] = "Yahoo"
+            return frame
         except data.NoData as exc:
             raise data.NoData(f"{exc} ({kite_problem})" if kite_problem else str(exc)) from exc
 
@@ -1177,9 +1381,10 @@ class AlgoEngine:
                     if market.OPEN <= clock < market.CLOSE or not algo["position"]:
                         out.append(algo["id"])
                     continue
-                if algo["interval"] != "1d":
+                if algo["interval"] != "1d" or own_levels(algo):
                     # An intraday position left open after the close is reported; a positional one simply waits,
                     # once an order sent before the close is settled (the broker lists only the day's orders).
+                    # A day-candle mother candle algo watches the price for its breakout during market hours, too.
                     if (market.OPEN <= clock < market.CLOSE or (algo["position"] and not positional(algo))
                             or algo["pending"]):
                         out.append(algo["id"])
@@ -1277,7 +1482,16 @@ _BLANK = {
     "exit_requested": False, "hold_until": None, "trade_type": None, "max_hold_days": 0, "entry_day": None,
     "entry_at": None, "steps": None, "steps_done": 0, "entry_qty": 0,
     "adds": None, "adds_done": 0, "add_stop": None, "first_price": None, "first_qty": 0, "risk0": 0.0, "adds_made": [],
+    "mc": None,
 }
+
+
+def own_levels(algo: dict) -> bool:
+    """Whether the algo's strategy trades at its own price levels (the mother candle breakout)."""
+    from .strategies import STRATEGIES
+
+    strategy = STRATEGIES.get(algo.get("strategy") or "")
+    return strategy is not None and strategy.engine is not None
 
 
 def positional(algo: dict) -> bool:

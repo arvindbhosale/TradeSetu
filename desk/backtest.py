@@ -149,10 +149,13 @@ def _max_quantity(budget: float, price: float, exchange: str, schedule: ChargeSc
 
 def run_strategy(bars: pd.DataFrame, strategy, strategy_params: dict | None = None,
                  params: BacktestParams | None = None, benchmark: pd.Series | None = None,
-                 schedule: ChargeSchedule = DEFAULT_SCHEDULE) -> dict:
+                 schedule: ChargeSchedule = DEFAULT_SCHEDULE, finer: pd.DataFrame | None = None,
+                 trade_from=None) -> dict:
     """Backtest one strategy on ``bars`` (Open/High/Low/Close, time index).
 
-    ``strategy`` is a Strategy or the key of a built-in one.
+    ``strategy`` is a Strategy or the key of a built-in one. A strategy with its own engine (one that trades at its
+    own price levels, such as the mother candle breakout) runs there; ``finer`` (smaller candles that settle
+    ambiguous candles) and ``trade_from`` (candles before it only warm up) are for such engines.
     """
     params = params or BacktestParams()
     params.validate()
@@ -165,6 +168,9 @@ def run_strategy(bars: pd.DataFrame, strategy, strategy_params: dict | None = No
         raise ValueError(f"only {len(bars)} candles in the range; a backtest needs at least 30")
     if strategy.intraday_only and not params.intraday:
         raise ValueError(f"{strategy.name} needs intraday candles. Choose a minute-based or 1-hour interval.")
+    if getattr(strategy, "engine", None) is not None:
+        return strategy.engine(bars, resolved, params, benchmark, schedule, finer=finer, trade_from=trade_from,
+                               strategy=strategy)
     same_day_only = not params.holds_overnight           # intraday trade type: MIS, window, square-off
     product = "MIS" if same_day_only else "CNC"
     stamp = "%Y-%m-%d %H:%M" if params.intraday else "%Y-%m-%d"
