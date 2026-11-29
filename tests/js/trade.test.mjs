@@ -34,3 +34,19 @@ test("a short sale gains when the price falls, and its lines start over and unde
   const { stop, target } = defaultLevels(1000, true);
   assert.ok(Math.abs(stop - 1010) < 1e-9 && Math.abs(target - 980) < 1e-9);
 });
+
+test("crypto and currencies go to their own paper books; names drop only what a market adds", async () => {
+  const { paperPath, shortName } = await import("../../desk/static/chartdesk/trade.js");
+  assert.equal(paperPath("crypto"), "/cpaper");
+  assert.equal(paperPath("forex"), "/fxpaper");
+  assert.equal(paperPath("india"), null);
+  assert.equal(shortName("crypto", "PEPEUSDT"), "PEPE");
+  assert.equal(shortName("forex", "USDINR"), "USDINR");
+  assert.equal(shortName("india", "NSE:INFY"), "INFY");
+});
+
+test("a paper short sale's stoploss is above the price and its target below", () => {
+  const { stop, target } = defaultLevels(84, true);
+  assert.ok(stop > 84 && target < 84);
+  assert.ok(outcome(10000, 84, 83.5, true) > 0);
+});

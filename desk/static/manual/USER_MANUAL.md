@@ -711,7 +711,7 @@ Where prices come from:
 
 If prices cannot be loaded you see **Chart not shown** with the reason and **Try again**, never an empty chart or a zero. Your symbol, candle size, indicators and their settings are saved by the desk, so the desktop app, your phone and a browser open the same chart.
 
-### Watchlist, drawings, imported files and crypto paper trading
+### Watchlist, drawings, imported files and crypto and currency paper trading
 
 ![Chart with a trend line, Fibonacci levels, a horizontal line, the watchlist and paper trading](img/08-chart-tools.png)
 
@@ -727,20 +727,26 @@ Tap a drawing to pick it: drag a round handle to move that point, or drag the dr
 
 **Import a CSV.** Pick **Imported**, choose a file, give it a name and press **Import CSV**. Columns: Date (or Date and Time), Open, High, Low, Close, and Volume if you have it; dates may be `2026-07-24`, `24-07-2026` or `24/07/2026 09:15`, read as India time. Bad rows are skipped and listed; a file with more than 1 in 10 bad rows is refused. The candle size is read from the file, so a daily file cannot be shown as 1h (those buttons are greyed out); weekly is built from it. Imported prices are never live. Use this for NSE/BSE until a broker is connected: when the broker is not logged in, the chart offers **Import a CSV instead**.
 
-**Crypto paper trading.** Under the chart, with practice money only. No real order is ever sent from here.
+**Crypto and currency paper trading.** Under the chart, with practice money only. No real order is ever sent from here, and there is no live trading of crypto or currencies in the desk. Crypto has its own paper account in USDT (default 10,000 USDT); **Currencies** has its own in rupees (default ₹10,00,000).
 
-1. Open the coin's chart. In **Trade from the chart** pick **Buy** or **Sell**, **Market** or **Limit**, enter the quantity (and the limit price), press **Review buy** / **Review sell** and then **Place paper order**. A buy can carry a stoploss and a target (see below).
-2. A market order fills at the last price. A limit order waits under **Waiting orders** and fills when the price reaches it; the desk checks every 5 seconds. A waiting buy holds its cash, a waiting sell holds its coins. You can only sell what you hold (no short selling).
-3. **Positions** shows quantity, average price, last price and profit/loss; **History** every fill with its fee. Your average price and waiting limit orders are drawn on the chart.
-4. The tiles show account value, profit/loss since the start, free cash and fees paid. If a coin's price cannot be loaded, account value shows **–** instead of a wrong number.
+1. Open the coin's or currency pair's chart. In **Trade from the chart** pick **Buy**, **Sell** or **Short sell**, **Market** or **Limit**, enter the quantity (and the limit price), press **Review** and then **Place paper order**. A buy or a short sale can carry a stoploss and a target (see below).
+2. **Buy** buys, or buys back a short first. **Sell** sells what you hold. **Short sell** sells first, to buy back later with **Buy**: it gains when the price falls. A paper short can stay open for days. To short what you hold, sell it first.
+3. A market order fills at the last price. A limit order waits under **Waiting orders** and fills when the price reaches it; the desk checks every 5 seconds, even with the page closed. A waiting order holds the cash it needs.
+4. **Positions** shows each position as **Bought** or **Short**, with quantity, average price, last price and profit/loss; **History** every fill (bought, sold, sold short, bought back) with its fee. Your average price and waiting limit orders are drawn on the chart. Take as many trades, on as many coins and pairs, as you like.
+5. The tiles show account value, profit/loss since the start, free cash, margin held (currencies) and fees paid. If a price cannot be loaded, account value shows **–** instead of a wrong number.
 
-Each fill pays a 0.1% fee and the smallest order is 1 USDT. **Advanced: fees, reset** has **Reset paper account**: set a starting balance (default 10,000 USDT) and press twice. It deletes all paper orders, positions and history.
+How the money works:
+
+- **Crypto:** a buy costs its full value. A short sale sets aside as much as it is worth (no borrowing beyond that). If the price doubles, the short is bought back automatically (a margin call), so the account cannot lose more than it has. Each fill pays a 0.1% fee; the smallest order is 1 USDT. Every coin Binance quotes in USDT is in the search, busiest first.
+- **Currencies:** USDINR, EURINR, GBPINR, JPYINR and other rupee pairs, the main pairs (EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF, NZDUSD) and crosses (EURGBP, EURJPY, GBPJPY and more). The quantity is in the pair's first currency (10,000 of USDINR is 10,000 US dollars). A position holds 5% of its value as margin, so it can be up to 20 times the margin; if a position's loss reaches its margin it is closed (a margin call). Profit in another currency (US dollars on EURUSD) is turned into rupees at the live rate. Each fill pays 0.02%; the smallest order is ₹1,000. Prices come from Yahoo Finance and are usually a little behind the market. Currencies trade from Monday 03:30 to Saturday 03:30 India time; at the weekend market orders are refused and limit orders wait.
+
+**Advanced: fees, reset** has **Reset paper account**: set a starting balance and press twice. It deletes all orders, positions and history of that market's paper account only.
 
 ### Trade from the chart: Buy, Sell, Short sell, Stoploss and Target
 
-Under the live chart, **Trade from the chart** places orders for the share or coin on screen. NSE/BSE shares follow the **Paper / Live** switch at the top of the desk; crypto is always paper.
+Under the live chart, **Trade from the chart** places orders for the share or coin on screen. NSE/BSE shares follow the **Paper / Live** switch at the top of the desk; crypto and currencies are always paper.
 
-1. Pick **Buy**, **Sell** or (shares only) **Short sell**, **Market** or **Limit**, and for shares **Intraday** (MIS) or **Positional** (delivery, CNC). Enter the quantity.
+1. Pick **Buy**, **Sell** or **Short sell** (intraday only for shares), **Market** or **Limit**, and for shares **Intraday** (MIS) or **Positional** (delivery, CNC). Enter the quantity.
 2. For a buy or a short sale, press **Add stoploss and target on chart**. A red **Stoploss** line (1% under the price) and a green **Target** line (2% over) appear, each labelled with what you would lose or make. Drag them up or down to where you want them, or type the prices. With a limit order, the blue **Limit price** line drags too.
 3. Press **Review buy**. The review shows the order, the price, order value, margin needed (Zerodha's figure when your Kite server has the margin calculator, otherwise an estimate), charges, the loss at the stoploss as a share of your capital, the gain at the target, and how the stoploss and target will be placed. Anything that blocks the order is listed: the kill switch, your trade window, the limit per order, the orders-a-day limit, the risk limit per trade, a stoploss above the price.
 4. Press **Place paper order**. A live order asks you to type the order (for example `BUY 10 RELIANCE`) and press **Place LIVE order**.

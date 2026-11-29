@@ -1,10 +1,10 @@
 // @ts-check
-// Trading from the chart: Buy, Sell and (NSE/BSE, intraday) Short sell, with a stoploss and a target drawn as lines
-// on the price chart.
+// Trading from the chart: Buy, Sell and Short sell, with a stoploss and a target drawn as lines on the price chart.
 // Drag the Stoploss, Target or Limit price line to set it before the order; drag a placed order's line to move
 // its stoploss or target, which asks for a confirmation first. Every order is reviewed before it is sent:
 // NSE/BSE orders take the desk's own order path (paper or live, the same risk limits, kill switch and trade window
-// as the Trade tab), crypto orders go to the paper book only.
+// as the Trade tab), crypto and currency orders go to their paper books only (practice money, never real orders).
+// A short sale of NSE/BSE shares is intraday only; a crypto or currency paper short can be held for days.
 
 const POLL_MS = 10000;
 const HIT_PX = 7;
@@ -23,7 +23,7 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 
-/** Round a dragged or typed price to what the market accepts: 0.05 rupee ticks, or the coin's decimals.
+/** Round a dragged or typed price to what the market accepts: 0.05 rupee ticks, or the coin's or currency's decimals.
  * @param {string} venue @param {number} price @param {number} decimals */
 export function roundPrice(venue, price, decimals) {
   if (!(price > 0)) return 0;
@@ -45,6 +45,16 @@ export function defaultLevels(price, short = false) {
 }
 
 const KIND_TITLE = { long: "Buy", short: "Short sell", sell: "Sell", cover: "Buy back" };
+const PAST = { buy: "Bought", sell: "Sold", short: "Sold short", cover: "Bought back" };
+
+/** The paper book that takes a market's orders, or null for NSE/BSE and imported files. @param {string} venue */
+export function paperPath(venue) { return venue === "crypto" ? "/cpaper" : venue === "forex" ? "/fxpaper" : null; }
+
+/** What the order line, the trade ticket and the paper book call an instrument: a share's name, a coin without
+ * its USDT, a currency pair as it is. @param {string} venue @param {string} symbol */
+export function shortName(venue, symbol) {
+  return venue === "india" ? symbol.replace(/^(NSE|BSE):/, "") : venue === "crypto" ? symbol.replace(/USDT$/, "") : symbol;
+}
 
 /** The price line nearest a y coordinate, if within reach. @param {{y: number|null}[]} lines @param {number} y */
 export function nearest(lines, y) {
@@ -90,17 +100,22 @@ export function mountTrade(root, deps) {
   root.replaceChildren(
     h("div", { class: "cd-paper-headline" }, h("strong", { text: "Trade from the chart" }), modePill),
     off, form, summary, msg, list, dialog,
-    h("p", { class: "hint cd-t-help", text: "Drag the Stoploss, Target or Limit price line on the chart to set it. Drag a placed order's line to move its stoploss or target; you are asked to confirm first. Short sell is intraday only: it sells first and is bought back the same day." }));
+    h("p", { class: "hint cd-t-help" }));
+  const help = /** @type {HTMLElement} */ (root.querySelector(".cd-t-help"));
 
   const venue = () => deps.venue();
   const india = () => venue() === "india";
+  const forex = () => venue() === "forex";
+  const path = () => paperPath(venue()) || "/cpaper";
   const fmt = (/** @type {number} */ v) => deps.money(v);
   const num = (/** @type {HTMLInputElement} */ el) => { const v = Number(el.value); return el.value !== "" && Number.isFinite(v) && v > 0 ? v : null; };
   const round = (/** @type {number} */ p) => roundPrice(venue(), p, deps.decimals());
   const entry = () => (st.type === "LIMIT" && num(priceIn)) || deps.lastPrice();
-  const unit = () => (india() ? "" : " USDT");
+  /** The currency a price (and a profit at that price) is in: rupees for shares, USDT for coins, a pair's second
+   * currency for currencies (US dollars for EURUSD). */
+  const unit = () => (india() ? "" : forex() ? ` ${deps.symbol().slice(3)}` : " USDT");
   const signedMoney = (/** @type {number} */ v) => `${v >= 0 ? "+" : "−"}${fmt(Math.abs(v))}${unit()}`;
-  const shorting = () => india() && st.side === "SHORT";
+  const shorting = () => st.side === "SHORT";
   const withLevels = () => st.side === "BUY" || shorting();
 
   function seg(host, options, current, pick) {
@@ -111,14 +126,17 @@ export function mountTrade(root, deps) {
 
   // -- the ticket ----------------------------------------------------------------------------------------------
   function render() {
-    const v = venue(), canTrade = v === "india" || v === "crypto";
+    const v = venue(), canTrade = v === "india" || !!paperPath(v);
     off.hidden = canTrade; form.hidden = !canTrade; summary.hidden = !canTrade;
-    off.textContent = canTrade ? "" : "Imported prices are not live, so there is nothing to trade. Open NSE / BSE or Crypto to trade from the chart.";
+    off.textContent = canTrade ? "" : "Imported prices are not live, so there is nothing to trade. Open NSE / BSE, Crypto or Currencies to trade from the chart.";
     const live = india() && deps.mode() === "live";
-    modePill.textContent = !canTrade ? "" : india() ? (live ? "LIVE · real money" : "Paper · practice money") : "Paper · practice money (crypto is paper only)";
+    modePill.textContent = !canTrade ? "" : india() ? (live ? "LIVE · real money" : "Paper · practice money")
+      : `Paper · practice money (${forex() ? "currencies are" : "crypto is"} paper only)`;
     modePill.className = "pill " + (live ? "bad" : "");
-    if (!india() && st.side === "SHORT") st.side = "SELL";
-    seg(sideSeg, india() ? { BUY: "Buy", SELL: "Sell", SHORT: "Short sell" } : { BUY: "Buy", SELL: "Sell" }, st.side, (k) => {
+    help.textContent = "Drag the Stoploss, Target or Limit price line on the chart to set it. Drag a placed order's line to move its stoploss or target; you are asked to confirm first. "
+      + (india() ? "Short sell of shares is intraday only: it sells first and is bought back the same day."
+        : "Short sell sells first, to buy back later with Buy: it gains when the price falls. A paper short can stay open for days.");
+    seg(sideSeg, { BUY: "Buy", SELL: "Sell", SHORT: "Short sell" }, st.side, (k) => {
       const flipped = (k === "SHORT") !== (st.side === "SHORT");
       st.side = k;
       if (k === "SELL" || flipped) { st.stop = st.target = null; stopIn.value = targetIn.value = ""; }
@@ -142,10 +160,10 @@ export function mountTrade(root, deps) {
     const buy = st.side === "BUY", short = shorting();
     stopLabel.hidden = targetLabel.hidden = levelsBtn.hidden = !withLevels();
     levelsBtn.textContent = st.stop || st.target ? "Remove lines" : "Add stoploss and target on chart";
-    const name = india() ? deps.symbol().replace(/^(NSE|BSE):/, "") : deps.symbol().replace(/USDT$/, "");
+    const name = shortName(venue(), deps.symbol());
     submit.textContent = `Review ${buy ? "buy" : short ? "short sale" : "sell"}`;
     submit.className = "primary " + (buy ? "cd-buy" : "cd-sell");
-    qtyIn.placeholder = india() ? "Shares" : `${name} amount`;
+    qtyIn.placeholder = india() ? "Shares" : forex() ? `${deps.symbol().slice(0, 3)} amount` : `${name} amount`;
     qtyIn.step = india() ? "1" : "any";
     const q = num(qtyIn), p = entry();
     const parts = [];
@@ -154,8 +172,10 @@ export function mountTrade(root, deps) {
     if (q && p && st.target) parts.push(`Target ${fmt(st.target)}: ${signedMoney(outcome(q, p, st.target, short))}`);
     if (q && p && st.stop && st.target && (short ? st.stop > p : p > st.stop)) parts.push(`Reward to risk ${(Math.abs(st.target - p) / Math.abs(p - st.stop)).toFixed(2)}`);
     if (india() && st.side === "SELL") parts.push("Sell sells shares you hold. To sell first and buy back later today, use Short sell.");
-    if (short) parts.push("Intraday only: buy it back before the close (a Buy, intraday, buys it back).");
+    if (!india() && st.side === "SELL") parts.push("Sell sells what you hold. To sell first and buy back later, use Short sell.");
+    if (short) parts.push(india() ? "Intraday only: buy it back before the close (a Buy, intraday, buys it back)." : "Gains when the price falls. Buy buys it back.");
     if (india() && buy && st.product === "MIS") parts.push("If you are short this share intraday, Buy buys it back.");
+    if (!india() && buy) parts.push("If you are short, Buy buys it back first.");
     summary.textContent = parts.join(" · ") + (parts.length && withLevels() && (st.stop || st.target) ? " (before charges)" : "");
   }
 
@@ -220,7 +240,7 @@ export function mountTrade(root, deps) {
     if (!q) { show("Enter a quantity.", true); return; }
     if (st.type === "LIMIT" && !num(priceIn)) { show("Enter a limit price, or choose Market.", true); return; }
     show("", false);
-    if (india()) await reviewIndia(q); else reviewCrypto(q);
+    if (india()) await reviewIndia(q); else reviewPaper(q);
   }
 
   async function reviewIndia(q) {
@@ -260,22 +280,28 @@ export function mountTrade(root, deps) {
         } } : null);
   }
 
-  function reviewCrypto(q) {
-    const p = /** @type {number} */ (entry()), fee = (p * q) * ((st.book && st.book.fee_pct) || 0.1) / 100;
-    const coin = deps.symbol().replace(/USDT$/, "");
+  /** A crypto or currency paper order: reviewed here, booked by the paper book on the server. */
+  function reviewPaper(q) {
+    const p = /** @type {number} */ (entry()), book = st.book && st.book.account === (forex() ? "INR" : "USDT") ? st.book : null;
+    const fee = (p * q) * ((book && book.fee_pct) || (forex() ? 0.02 : 0.1)) / 100, short = shorting();
+    const name = shortName(venue(), deps.symbol()), what = short ? "Short sell" : st.side === "BUY" ? "Buy" : "Sell";
+    const margin = forex() ? (book ? book.margin_pct : 5) : 100, levels = st.side === "BUY" || short;
     const lines = [h("dl", { class: "kv" },
-      row("Order", `${st.side === "BUY" ? "Buy" : "Sell"} ${q} ${coin}`),
-      row("Price", st.type === "MARKET" ? `Market, about ${fmt(p)} USDT` : `Limit ${fmt(p)} USDT`),
-      row("Order value", `${fmt(q * p)} USDT`), row("Fee (about)", `${fmt(fee)} USDT`),
-      st.stop ? row("Stoploss", `${fmt(st.stop)}: ${signedMoney(outcome(q, p, st.stop))}`, "down") : null,
-      st.target ? row("Target", `${fmt(st.target)}: ${signedMoney(outcome(q, p, st.target))}`, "up") : null),
-    st.stop || st.target ? h("p", { class: "hint", text: "Once the buy fills, the stoploss sells at the last price when the price falls to it and the target sells when the price reaches it. Whichever goes first cancels the other. Checked every few seconds on the server." }) : null];
-    ask(`Paper order: ${st.side === "BUY" ? "Buy" : "Sell"} ${q} ${coin}`, lines, { label: "Place paper order", run: async () => {
-      const body = { symbol: deps.symbol(), side: st.side, type: st.type, quantity: q, price: st.type === "LIMIT" ? p : undefined,
-        stop: st.side === "BUY" ? st.stop : undefined, target: st.side === "BUY" ? st.target : undefined };
-      const r = await api("/cpaper/order", { method: "POST", body });
-      show(r.filled ? `${r.trade.side === "BUY" ? "Bought" : "Sold"} ${r.trade.quantity} ${coin} at ${fmt(r.trade.price)} USDT.${r.bracket ? " Stoploss and target are set." : ""}`
-        : `Limit order placed at ${fmt(r.order.price)} USDT. It fills when the price gets there${r.order.stop || r.order.target ? ", then its stoploss and target start" : ""}.`, false);
+      row("Order", `${what} ${q} ${name}`),
+      row("Price", st.type === "MARKET" ? `Market, about ${fmt(p)}${unit()}` : `Limit ${fmt(p)}${unit()}`),
+      row("Order value", `${fmt(q * p)}${unit()}`), row("Fee (about)", `${fmt(fee)}${unit()}`),
+      forex() && st.side !== "SELL" ? row("Margin held", `${margin}% of the value, in rupees at the live rate`) : null,
+      levels && st.stop ? row("Stoploss", `${fmt(st.stop)}: ${signedMoney(outcome(q, p, st.stop, short))}`, "down") : null,
+      levels && st.target ? row("Target", `${fmt(st.target)}: ${signedMoney(outcome(q, p, st.target, short))}`, "up") : null),
+    short ? h("p", { class: "hint", text: `A short sale gains when the price falls and loses when it rises. Buy buys it back. ${forex() ? "If the loss reaches the margin held, the position is closed (a margin call)." : "The sale's value is set aside from your cash; if the price doubles the short is bought back (a margin call)."}` }) : null,
+    levels && (st.stop || st.target) ? h("p", { class: "hint", text: `Once the order fills, the stoploss ${short ? "buys back at the last price when the price rises to it and the target buys back when the price falls to it" : "sells at the last price when the price falls to it and the target sells when the price reaches it"}. Whichever goes first cancels the other. Checked every few seconds on the server.` }) : null];
+    ask(`Paper order: ${what} ${q} ${name}`, lines, { label: "Place paper order", run: async () => {
+      const body = { symbol: deps.symbol(), side: short ? "SELL" : st.side, short, type: st.type, quantity: q, price: st.type === "LIMIT" ? p : undefined,
+        stop: levels ? st.stop : undefined, target: levels ? st.target : undefined };
+      const r = await api(`${path()}/order`, { method: "POST", body });
+      const done = r.filled ? (r.trades || [r.trade]).map((t) => `${PAST[t.action] || (t.side === "BUY" ? "Bought" : "Sold")} ${t.quantity} ${name}`).join(", then ") : "";
+      show(r.filled ? `${done} at ${fmt(r.trade.price)}${unit()}.${r.bracket ? " Stoploss and target are set." : ""}`
+        : `Limit order placed at ${fmt(r.order.price)}${unit()}. It fills when the price gets there${r.order.stop || r.order.target ? ", then its stoploss and target start" : ""}.`, false);
       clearDraft(); bookChanged(r.book); deps.onBook(r.book);
     } });
   }
@@ -299,8 +325,8 @@ export function mountTrade(root, deps) {
     }
     const sym = deps.symbol();
     return ((st.book && st.book.brackets) || []).filter((b) => b.symbol === sym).map((b) => ({
-      id: b.id, quantity: b.quantity, entry: b.entry, stop: b.stop, target: b.target, mode: "paper", short: false,
-      label: `Paper ${b.quantity} ${sym.replace(/USDT$/, "")}`, state: "Stoploss and target set", bad: false, note: "" }));
+      id: b.id, quantity: b.quantity, entry: b.entry, stop: b.stop, target: b.target, mode: "paper", short: b.side === "short",
+      label: `Paper ${b.side === "short" ? "short sale" : "buy"} of ${b.quantity} ${shortName(venue(), sym)}`, state: "Stoploss and target set", bad: false, note: "" }));
   }
 
   function renderList() {
@@ -323,7 +349,7 @@ export function mountTrade(root, deps) {
         : `The ${r.quantity} you hold stay; nothing will sell them at the stoploss or target any more.` })],
     { label: r.mode === "live" ? "Remove from Kite" : "Remove", cls: "danger", run: async () => {
       if (india()) await api(`/chart-orders/${r.id}`, { method: "DELETE" });
-      else { const book = await api(`/cpaper/bracket/${r.id}`, { method: "DELETE" }); bookChanged(book); deps.onBook(book); }
+      else { const book = await api(`${path()}/bracket/${r.id}`, { method: "DELETE" }); bookChanged(book); deps.onBook(book); }
       show("Stoploss and target removed.", false); refresh();
     } });
   }
@@ -332,7 +358,7 @@ export function mountTrade(root, deps) {
   function moved(r, key, price) {
     const after = { stop: r.stop, target: r.target, [key]: price };
     const run = async () => {
-      const out = await api(`/cpaper/bracket/${r.id}`, { method: "PUT", body: after });
+      const out = await api(`${path()}/bracket/${r.id}`, { method: "PUT", body: after });
       bookChanged(out.book); deps.onBook(out.book);
       show(`${key === "stop" ? "Stoploss" : "Target"} moved to ${fmt(price)}.`, false); refresh();
     };
@@ -497,10 +523,9 @@ export function mountTrade(root, deps) {
     /** Whether a press at this height on the price chart is on one of the order lines (they take the press). @param {number} y */
     claims(y) { return st.visible && st.lines.length > 0 && hit(y) >= 0; },
     /** Fill the ticket from a Long or Short position drawing: entry as the limit price, its stoploss, target and
-     * quantity. A Short drawing becomes an intraday short sale (NSE/BSE only).
+     * quantity. A Short drawing becomes a short sale (intraday for NSE/BSE shares).
      * @param {{ side: string, entry: number, stoploss: number, target: number, quantity: number }} plan */
     fill(plan) {
-      if (plan.side !== "BUY" && !india()) { show("Crypto paper trading has no short selling.", true); root.scrollIntoView({ block: "nearest" }); return; }
       st.side = plan.side === "BUY" ? "BUY" : "SHORT"; st.type = "LIMIT";
       if (st.side === "SHORT") st.product = "MIS";
       priceIn.value = String(round(plan.entry));

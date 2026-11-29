@@ -60,7 +60,7 @@ def test_layouts_are_kept_per_view_and_checked(tmp_path):
     assert again.layout("classic") == saved and len(again.drawings("crypto", "BTCUSDT")) == 1
     bad = [{"indicators": [{"kind": "ema"}] * 31}, {"indicators": [{"kind": "Bad Kind"}]}, {"indicators": [{"kind": "ema", "colors": {"line": "blue"}}]},
            {"indicators": [{"kind": "ema", "width": 9}]}, {"indicators": [{"kind": "ema", "params": {"period": float("nan")}}]},
-           {"indicators": [{"kind": "ema", "params": {"period": True}}]}, {"venue": "forex"}, {"symbol": "X" * 41}, []]
+           {"indicators": [{"kind": "ema", "params": {"period": True}}]}, {"venue": "stocks"}, {"symbol": "X" * 41}, []]
     for layout in bad:
         with pytest.raises(ValueError):
             clean_layout(layout)

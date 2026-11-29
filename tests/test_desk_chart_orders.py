@@ -424,7 +424,7 @@ def test_crypto_paper_limit_buy_carries_its_levels_and_protect_adds_them_to_held
     paper.place({"symbol": "BTCUSDT", "side": "BUY", "type": "MARKET", "quantity": 3})
     bracket = paper.protect({"symbol": "BTCUSDT", "target": 130})
     assert bracket["quantity"] == 3 and bracket["stop"] is None
-    with pytest.raises(PaperError, match="No free"):
+    with pytest.raises(PaperError, match="already has a stoploss"):
         paper.protect({"symbol": "BTCUSDT", "stop": 100})
     paper.cancel_bracket(bracket["id"])
     assert paper.view()["brackets"] == []

@@ -38,7 +38,8 @@ def test_market_buy_and_sell_with_fees_and_realised_profit(book):
     r = paper.place({"symbol": "BTCUSDT", "side": "BUY", "type": "MARKET", "quantity": 2})
     assert r["filled"] and r["trade"]["price"] == 100.0
     view = paper.view()
-    assert view["cash"] == pytest.approx(10_000 - 200 - 200 * FEE)
+    assert view["free_cash"] == pytest.approx(10_000 - 200 - 200 * FEE)
+    assert view["equity"] == pytest.approx(10_000 - 200 * FEE)
     assert view["positions"][0]["quantity"] == 2 and view["positions"][0]["avg"] == 100.0
     prices.prices["BTCUSDT"] = 150.0
     view = paper.view()
@@ -80,9 +81,9 @@ def test_marketable_limit_fills_now_at_the_last_price(book):
 
 def test_refusals_and_no_price_never_trade(book):
     paper, prices, _ = book
-    for bad, match in [({"side": "BUY", "quantity": 0}, "above zero"), ({"side": "HOLD", "quantity": 1}, "Buy or Sell"),
+    for bad, match in [({"side": "BUY", "quantity": 0}, "above zero"), ({"side": "HOLD", "quantity": 1}, "Buy, Sell or Short sell"),
                        ({"side": "BUY", "quantity": 0.001}, "smallest is 1 USDT"),
-                       ({"side": "SELL", "quantity": 1}, "does not short"),
+                       ({"side": "SELL", "quantity": 1}, "choose Short sell"),
                        ({"side": "BUY", "quantity": 1, "type": "LIMIT", "price": -1}, "above zero")]:
         with pytest.raises(PaperError, match=match):
             paper.place({"symbol": "BTCUSDT", "type": "MARKET", **bad})
@@ -101,7 +102,7 @@ def test_reset_deletes_everything_and_history_is_capped(book):
     paper.place({"symbol": "ETHUSDT", "side": "BUY", "quantity": 5})
     paper.place({"symbol": "ETHUSDT", "side": "BUY", "type": "LIMIT", "quantity": 1, "price": 5})
     view = paper.reset(50_000)
-    assert view["cash"] == 50_000 and view["positions"] == [] and view["orders"] == [] and view["trade_count"] == 0
+    assert view["free_cash"] == 50_000 and view["positions"] == [] and view["orders"] == [] and view["trade_count"] == 0
     with pytest.raises(PaperError, match="between"):
         paper.reset(5)
     again = CryptoPaper(tmp / "p.json", Prices(BTCUSDT=1.0), start_worker=False)
@@ -137,7 +138,7 @@ def test_watchlist_and_drawings_are_validated(tmp_path):
     items = store.set_watchlist([{"venue": "india", "symbol": "reliance"}, {"venue": "india", "symbol": "RELIANCE"}])
     assert items == [{"venue": "india", "symbol": "RELIANCE"}]
     with pytest.raises(ValueError, match="venue"):
-        store.set_watchlist([{"venue": "forex", "symbol": "EURUSD"}])
+        store.set_watchlist([{"venue": "stocks", "symbol": "EURUSD"}])
     fib = {"kind": "fib", "points": [{"time": 1, "price": 10}, {"time": 2, "price": 20}]}
     assert store.set_drawings("crypto", "BTCUSDT", [fib, {"kind": "hline", "points": [{"time": 1, "price": 5}]}])
     assert len(store.drawings("crypto", "btcusdt")) == 2
@@ -229,8 +230,8 @@ def test_api_paper_watchlist_drawings_and_imports(client):
     r = client.post("/api/cpaper/order", json={"symbol": "BTCUSDT", "side": "BUY", "type": "MARKET", "quantity": 1})
     assert r.status_code == 200 and r.json()["book"]["positions"][0]["quantity"] == 1
     bad = client.post("/api/cpaper/order", json={"symbol": "BTCUSDT", "side": "SELL", "quantity": 5})
-    assert bad.status_code == 400 and "does not short" in bad.json()["error"]
-    assert client.post("/api/cpaper/reset", json={"balance": 2000}).json()["cash"] == 2000
+    assert bad.status_code == 400 and "choose Short sell" in bad.json()["error"]
+    assert client.post("/api/cpaper/reset", json={"balance": 2000}).json()["free_cash"] == 2000
 
     client.put("/api/md/watchlist", json={"items": [{"venue": "crypto", "symbol": "BTCUSDT"},
                                                     {"venue": "india", "symbol": "RELIANCE"},
