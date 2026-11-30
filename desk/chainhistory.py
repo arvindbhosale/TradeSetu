@@ -439,6 +439,16 @@ class ChainHistory:
         gap = (hhmm // 100 * 60 + hhmm % 100) - (best[0] // 100 * 60 + best[0] % 100)
         return best[1] if gap <= within_minutes else None
 
+    def oi_snapshots(self, underlying: str, day: date, expiry: str) -> list[tuple]:
+        """(time YYYYMMDDHHMM, strike in paise, CE/PE, open interest) of one day's recorded snapshots, oldest first."""
+        if not self.exists():
+            return []
+        d = ymd(day)
+        with self._lock:
+            return self._conn().execute(
+                "SELECT ts, k, t, oi FROM snap WHERE u=? AND e=? AND ts BETWEEN ? AND ? ORDER BY ts",
+                (underlying, int(expiry.replace("-", "")), d * 10000, d * 10000 + 2359)).fetchall()
+
     # -- live snapshots -------------------------------------------------------------------------------------------
 
     def record(self, underlying: str, moment: datetime, expiry: str, chain: dict) -> int:

@@ -409,3 +409,45 @@ tr.st-sub td:first-child { padding-left: 1.5rem; color: var(--text2); }
 .st-verdict.v-less { color: var(--bad); border-color: var(--bad); }
 .st-verdict.v-maybe_more, .st-verdict.v-maybe_less { border-style: dashed; }
 .st-verdict.v-few { color: var(--muted); }
+
+/* Option OI map and the crypto liquidation map (static/oimap.js). */
+.oim-controls { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 8px 0; }
+.oim-controls .inline-label { margin: 0; }
+.oim-controls input[type="search"] { min-width: 190px; }
+.oim-adv { margin-top: 6px; }
+.oim-adv .row { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: flex-end; }
+.oim-adv input[type="number"] { width: 80px; }
+.oim-status { margin: 0; }
+.oim-res { border-color: rgba(240, 82, 82, .45); } .oim-res .v { color: var(--bad); }
+.oim-sup { border-color: rgba(34, 180, 94, .45); } .oim-sup .v { color: var(--good); }
+.oim-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; font-size: 12px; color: var(--text2); margin: 4px 0; }
+.oim-sw { display: inline-block; width: 40px; height: 9px; border-radius: 2px; vertical-align: middle; margin: 0 5px; }
+.lqm-scale { width: 110px; background: linear-gradient(90deg, rgb(55, 60, 150), rgb(60, 110, 180), rgb(70, 170, 170), rgb(160, 210, 110), rgb(255, 235, 30)); }
+.oim-ln { display: inline-block; width: 24px; height: 0; vertical-align: middle; margin-right: 5px; border-top: 2px solid var(--text); }
+.oim-ln.res { border-top: 2px dashed rgb(240, 82, 82); } .oim-ln.sup { border-top: 2px dashed rgb(34, 180, 94); }
+.oim-body { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-start; }
+.oim-heat { flex: 1 1 560px; min-width: 0; position: relative; }
+.oim-side { flex: 0 1 380px; min-width: 0; }
+.oim-sub { display: flex; flex-direction: column; min-height: 44px; margin-bottom: 4px; }
+.oim-sub .hint { margin: 0; }
+.oim-wrap { overflow-x: auto; }
+#oim-profile { overflow-x: auto; }
+.oim-svg { display: block; font-family: inherit; }
+.oim-k { font-size: 11px; fill: var(--text2); font-variant-numeric: tabular-nums; }
+.oim-k.atm { fill: var(--text); font-weight: 700; }
+.oim-t { font-size: 10.5px; fill: var(--muted); }
+.oim-t.res, .oim-v.res { fill: rgb(240, 82, 82); } .oim-t.sup, .oim-v.sup { fill: rgb(34, 180, 94); }
+.oim-v { font-size: 10.5px; font-weight: 700; }
+.oim-follow { fill: none; stroke-width: 2; stroke-dasharray: 5 3; }
+.oim-follow.res { stroke: rgb(255, 170, 170); } .oim-follow.sup { stroke: rgb(150, 235, 180); }
+:root[data-theme="light"] .oim-follow.res { stroke: rgb(200, 40, 40); } :root[data-theme="light"] .oim-follow.sup { stroke: rgb(10, 130, 60); }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .oim-follow.res { stroke: rgb(200, 40, 40); } :root:not([data-theme="dark"]) .oim-follow.sup { stroke: rgb(10, 130, 60); } }
+.oim-price { fill: none; stroke: var(--text); stroke-width: 2.2; }
+.oim-price-halo { fill: none; stroke: var(--surface); stroke-width: 5; }
+.oim-price-tag { fill: var(--text); }
+.oim-price-text { fill: var(--surface); font-size: 11px; font-weight: 700; }
+.oim-mark { fill: none; stroke: var(--text); stroke-width: 1.5; pointer-events: none; }
+.oim-tip { position: absolute; z-index: 5; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.55; box-shadow: var(--shadow); pointer-events: none; max-width: 300px; }
+.oim-tip .hint { margin: 0; font-size: 11.5px; }
+.oim-warn { background: var(--warn-bg); color: var(--warn-ink); border-color: transparent; box-shadow: none; font-size: 13px; }
+@media (max-width: 860px) { .oim-side { flex-basis: 100%; } .oim-heat { flex-basis: 100%; } }

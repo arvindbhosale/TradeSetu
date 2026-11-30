@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+- **Option OI map** (Market tools): open interest of every strike of one expiry through the day (5, 15 or 30-minute columns, or day by day), for NIFTY, BANKNIFTY, FINNIFTY, SENSEX and F&O stocks, with the price line, dashed lines that follow the strike with the most calls (resistance) and the most puts (support), colour by open interest or by change since the first column, and the open interest now by strike. Past columns come from Kite's candles with open interest (historical add-on), cached and topped up as candles close; the newest column from one quote call; the option chain recorder's snapshots when Kite has no candles (`desk/oimap.py`, `GET /api/tools/oimap`, `GET /api/tools/oimap/underlyings`, `ChainHistory.oi_snapshots`).
+- **Crypto liquidation map (estimate)** (Market tools): estimated forced-close levels of leveraged crypto futures from Binance's (else Bybit's) open interest and candles, with an assumed leverage mix, clearly labelled as an estimate (`desk/liqmap.py`, `GET /api/tools/liqmap`).
+
 ### Changed
 - **Mother candle breakout: the bigger trend is now the market structure tracker's** (break of structure / change of character on a close, default settings) on weekly candles for day candles and daily candles for intraday ones, in place of the 10/30 averages of closes. A candle reads only bigger candles that finished before its own began. Intraday backtests and algos read the trend on day candles loaded for it (about 400 days; the broker first, Yahoo otherwise; algos once a day), falling back to days built from their own candles; day-candle backtests warm up 400 days so the weekly trend is set (`mothercandle.trend(bigger=)`, `bigger_candles`, `run_strategy(bigger=)`).
 

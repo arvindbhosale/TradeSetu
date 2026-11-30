@@ -3136,7 +3136,16 @@
     $("#structure-study-stop").addEventListener("click", async () => { if (toolState.structureJob) { try { await api(`/jobs/${toolState.structureJob}/stop`, { method: "POST" }); } catch (err) { /* finishes anyway */ } } });
   }
 
+  // The option OI map and the crypto liquidation map live in static/oimap.js, loaded the first time one opens.
+  const oiTool = { mod: null };
+  function showOiTool(name) {
+    if (name !== "oimap" && name !== "liqmap") { if (oiTool.mod) oiTool.mod.hide(); return; }
+    import("/static/oimap.js").then((mod) => { oiTool.mod = mod; if (name !== "oimap") mod.hide(); return name === "oimap" ? mod.mountOI($("#tool-oimap")) : mod.mountLiq($("#tool-liqmap")); })
+      .catch((err) => { $("#tool-" + name).replaceChildren(h("div", { class: "error", text: "This tool did not load: " + err.message })); });
+  }
+
   async function loadTool(name) {
+    if (name === "oimap" || name === "liqmap") { showError("#tool-error", null); return; }
     const paths = { deals: () => { const f = $("#form-deals"); return `/tools/deals?days=${f.days.value}&min_value=${Number(f.min_value.value) || 0}`; },
       drift: () => `/tools/drift?min_move=${Number($("#form-drift").min_move.value) || 4}`, compass: () => `/tools/rotation?period=${toolState.compassPeriod}`, radar: () => "/tools/radar",
       orders: () => { const f = $("#form-orders"); return `/order-wins?days=${f.days.value}&all=${f.only.value === "everything"}`; }, structure: () => "/structure" };
@@ -3149,6 +3158,7 @@
     toolState.tool = name;
     $$("#tool-pick button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.tool === name)));
     $$("#tab-tools .tool").forEach((s) => { s.hidden = s.id !== "tool-" + name; });
+    showOiTool(name);
     loadTool(name);
   }
 
