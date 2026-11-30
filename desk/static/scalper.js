@@ -24,7 +24,11 @@ const DEFAULT_KEYS = {
 };
 const KEY_LABEL = { buy_ce: "Buy CE", buy_pe: "Buy PE", sell_ce: "Sell CE", sell_pe: "Sell PE", ce_down: "CE strike down",
   ce_up: "CE strike up", pe_down: "PE strike down", pe_up: "PE strike up", lots_up: "More lots", lots_down: "Fewer lots",
-  reverse: "Reverse the last trade", exit_all: "Exit all", cancel: "Cancel waiting orders" };
+  reverse: "Exit & flip the last trade", exit_all: "Exit all", cancel: "Cancel waiting orders" };
+const FLIP_TEXT = "Closes the trade and at once opens the same size the other way. A CE becomes a PE and a PE " +
+  "becomes a CE (bought stays bought, sold stays sold); a future or share you bought is sold, and one you sold is bought. " +
+  "Your limits are checked first: if the new trade would be refused, nothing is done and the trade stays open.";
+const FLIP_HINT = "Exit & flip: " + FLIP_TEXT.charAt(0).toLowerCase() + FLIP_TEXT.slice(1);
 const UNIT_LABEL = { points: "Index points", premium: "Premium", rupees: "₹" };
 
 // -- small helpers ---------------------------------------------------------------------------------------------
@@ -128,7 +132,7 @@ function build(host) {
         h("span", { class: "lbl", id: "ps-pos-title" }),
         h("div", { class: "row" },
           h("button", { type: "button", id: "ps-cancel" }, "Cancel waiting orders", h("span", { class: "ps-key", text: "Esc" })),
-          h("button", { type: "button", id: "ps-reverse" }, "Reverse", h("span", { class: "ps-key", text: "R" })),
+          h("button", { type: "button", id: "ps-reverse", title: FLIP_HINT }, "Exit & flip", h("span", { class: "ps-key", text: "R" })),
           h("button", { type: "button", id: "ps-exitall", class: "ps-bigx" }, "Exit all", h("span", { class: "ps-key", text: "X X" })))),
       h("table", { class: "ps-table positions num" },
         h("thead", {}, h("tr", {}, ...["Contract", "Side", "Lots", "Avg", "Price", "Stoploss", "Target", "P&L after charges", ""].map((t) => h("th", { text: t })))),
@@ -192,7 +196,7 @@ function wire() {
     else if (d.order) { const [k, a] = d.order.split(":"); place(k, a); }
     else if (d.pick) pickFromChain(d.pick, +(d.strike || 0));
     else if (d.exit) act(`/scalper/positions/${d.exit}/exit`, {}, "Exit sent.");
-    else if (d.reverse) act(`/scalper/positions/${d.reverse}/reverse`, {}, "Reversed.");
+    else if (d.reverse) flip(d.reverse);
     else if (d.untrigger) act(`/scalper/triggers/${d.untrigger}`, null, "Trigger cancelled.", "DELETE");
   });
   $("#ps-arm", host).addEventListener("click", armClicked);
@@ -549,14 +553,45 @@ async function exitAll() {
 
 function reverseLast() {
   const open = S.view && S.view.positions.filter((p) => p.state === "open");
-  if (!open || !open.length) { toast("No open trade to reverse.", "bad"); return; }
-  const last = open[open.length - 1];
+  if (!open || !open.length) { toast("No open trade to exit and flip.", "bad"); return; }
+  flip(open[open.length - 1].id);
+}
+
+/** Exit & flip one trade. Asks first when "Ask before each order" is on, and the first time on this device. */
+async function flip(id) {
+  const p = S.view && S.view.positions.find((x) => x.id === id);
+  if (!p || p.state !== "open") { toast("That trade is already being closed.", "bad"); return; }
+  if (!S.view.armed) { toast(`Arm Pro Scalper for ${S.mode} trading first (the button at the top).`, "bad"); return; }
   const body = {};
-  if (last.kind === "ce" || last.kind === "pe") {
-    const other = legContract(last.kind === "ce" ? "pe" : "ce");
+  if (p.kind === "ce" || p.kind === "pe") {
+    // The strike you picked for the other side; the desk uses ATM if it belongs to another index.
+    const other = legContract(p.kind === "ce" ? "pe" : "ce");
     if (other) body.key = other.key;
   }
-  act(`/scalper/positions/${last.id}/reverse`, body, "Reversed.");
+  const path = `/scalper/positions/${id}/reverse`;
+  if (S.view.prefs.confirm_orders || !recall("flip-explained", false)) {
+    let plan;
+    try { plan = (await api(path, { method: "POST", body: { ...body, preview: true } })).plan; } catch (err) { toast(err.message, "bad"); return; }
+    const c = plan.close, o = plan.open, unit = (x) => (x.kind === "stock" ? `${x.quantity}` : `${x.lots} lot${x.lots === 1 ? "" : "s"} (${x.quantity})`);
+    const blocked = plan.blocks && plan.blocks.length;
+    const ok = await dialog("Exit & flip", [
+      h("p", { class: "hint", text: FLIP_TEXT }),
+      h("p", { class: "num" }, h("b", { text: "1. Close: " }), `${c.side === "long" ? "Sell" : "Buy back"} ${unit(c)} ${c.tradingsymbol}`),
+      h("p", { class: "num" }, h("b", { text: "2. Then: " }), `${o.action === "buy" ? "Buy" : "Sell"} ${unit(o)} ${o.tradingsymbol}` +
+        (o.price ? ` at about ${f2(o.price)}` : "") + (plan.mode === "live" ? " · LIVE, once the close has filled" : " · paper")),
+      blocked ? h("div", { class: "error", text: "Can't flip now, so nothing will be done: " + plan.blocks.join(" ") }) : null,
+      S.view.prefs.confirm_orders ? h("p", { class: "hint", text: "Turn this question off in Pro Scalper → Settings (Ask before each order)." })
+        : h("p", { class: "hint", text: "Shown once on this device. To be asked every time, turn on Ask before each order in Settings." }),
+    ], "Exit & flip", !blocked);
+    store("flip-explained", true);
+    if (!ok) return;
+  }
+  try {
+    const out = await api(path, { method: "POST", body });
+    if (out.position) toast(`Flipped: now ${out.position.side === "long" ? "bought" : "sold"} ${out.position.quantity} ${out.position.tradingsymbol} at ${f2(out.position.avg)}.`, "good");
+    else if (out.reverse) toast(`Closing ${p.tradingsymbol}; the new trade goes in once the close has filled.`, "good");
+  } catch (err) { toast(err.message, "bad"); }
+  loadView();
 }
 
 async function addTrigger() {
@@ -913,7 +948,7 @@ function paintPositions() {
     const side = () => h("span", { class: "ps-tag " + (p.side === "long" ? "b" : "s"), text: p.side === "long" ? "BUY" : "SELL" });
     const state = () => (p.state === "exiting" ? h("span", { class: "ps-tag w", text: "EXITING" }) : null);
     const lots = p.kind === "stock" ? `${p.quantity}` : `${p.lots} (${p.quantity})`;
-    const actions = () => (p.state === "open" ? [h("button", { type: "button", "data-reverse": p.id, text: "Reverse" }), h("button", { type: "button", class: "x", "data-exit": p.id, text: "Exit" })] : []);
+    const actions = () => (p.state === "open" ? [h("button", { type: "button", "data-reverse": p.id, title: FLIP_HINT, text: "Exit & flip" }), h("button", { type: "button", class: "x", "data-exit": p.id, text: "Exit" })] : []);
     return { p, side, state, lots, q, pnl, actions };
   });
   $("#ps-positions").replaceChildren(...(rows.length ? rows.map(({ p, side, state, lots, q, pnl, actions }) => h("tr", {},
