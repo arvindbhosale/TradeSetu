@@ -29,6 +29,14 @@
   .row { display: flex; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
   .error { color: var(--bad); }
   pre { max-height: 220px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-size: 12px; white-space: pre-wrap; color: var(--muted); }
+  .bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin: 12px 0 4px; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .updates { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 14px; }
+  .updates h2 { font-size: 15px; margin: 0 0 4px; }
+  .updates label.check { border: 0; padding: 4px 0; margin: 4px 0; align-items: center; }
+  .notice { border: 1px solid var(--accent); border-radius: 10px; padding: 12px 14px; margin-top: 14px; }
+  .notice b { display: block; }
+  a.inline { color: var(--accent); cursor: pointer; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -39,7 +47,27 @@
   <section id="starting">
     <p><span class="spinner"></span><span id="starting-text">Starting the desk…</span></p>
     <p style="font-size:13px" id="starting-hint">The first start after installing can take up to a minute.</p>
+    <div class="notice" id="phone-update" hidden>
+      <b id="phone-update-title"></b>
+      <p id="phone-update-text"></p>
+      <div class="row">
+        <button class="primary" id="phone-update-download">Download</button>
+        <button id="phone-update-later">Not now</button>
+      </div>
+    </div>
     <div class="row" id="starting-actions" hidden><button id="change-server">Change server</button></div>
+  </section>
+
+  <section id="updating" hidden>
+    <p id="updating-title">Checking for the new version…</p>
+    <div class="bar"><div id="updating-bar"></div></div>
+    <p style="font-size:13px" id="updating-size"></p>
+    <p style="font-size:13px" id="updating-hint">The desk keeps running until the download is done and checked. Then it stops, the new version is installed, and the app opens again by itself.</p>
+    <p class="error" id="updating-error"></p>
+    <div class="row">
+      <button id="updating-cancel">Cancel</button>
+      <button class="primary" id="updating-back" hidden>Back to the desk</button>
+    </div>
   </section>
 
   <section id="failed" hidden>
@@ -61,16 +89,45 @@
       <div><b>My server</b><span>Open a desk you already host (Dokploy, VPS). Sign in as you do in the browser.</span>
         <input type="url" id="server-url" placeholder="https://desk.example.com" autocomplete="url"></div>
     </label>
+    <div class="updates" id="updates" hidden>
+      <h2>Updates</h2>
+      <p id="updates-version"></p>
+      <label class="check"><input type="checkbox" id="update-check"> Check for updates when the app starts</label>
+      <p style="margin-bottom:0">When a new version is found</p>
+      <label><input type="radio" name="update-install" value="ask">
+        <div><b>Ask me</b><span>Shows the update box. Nothing installs without your click.</span></div>
+      </label>
+      <label><input type="radio" name="update-install" value="on_close">
+        <div><b>Install when I close the app</b><span>Downloads in the background and installs when you close TradeSetu. Never restarts the app while you use it.</span></div>
+      </label>
+      <p id="updates-result"></p>
+      <div class="row" style="margin-top:6px">
+        <button type="button" id="updates-check">Check now</button>
+        <button type="button" class="primary" id="updates-install" hidden>Update now</button>
+        <button type="button" id="updates-skip" hidden>Skip this version</button>
+      </div>
+    </div>
     <p class="error" id="settings-error"></p>
     <div class="row"><button class="primary" type="submit">Save and open</button></div>
   </form>
 </main>
 <script>
   const { invoke } = window.__TAURI__.core;
+  const { listen } = window.__TAURI__.event;
   const $ = (id) => document.getElementById(id);
   let mobile = false;
   let pendingOpen = null;
-  const show = (id) => ["starting", "failed", "settings"].forEach((s) => ($(s).hidden = s !== id));
+  let source = { repo: null, current: "" }; // where releases come from; repo is null when this build has no updates
+  let found = null; // the version "Check now" found
+  const show = (id) => ["starting", "failed", "settings", "updating"].forEach((s) => ($(s).hidden = s !== id));
+  const mb = (n) => (n / 1048576).toFixed(n < 10485760 ? 1 : 0);
+
+  // 0.10.0 > 0.9.2: compares the numbers, not the text.
+  function newer(a, b) {
+    const pa = a.split(".").map(Number), pb = b.split(".").map(Number);
+    for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+    return false;
+  }
 
   async function openSettings() {
     clearTimeout(pendingOpen);
@@ -78,7 +135,94 @@
     document.querySelector(`input[name=mode][value=${config.mode === "server" ? "server" : "local"}]`).checked = true;
     $("server-url").value = config.server_url || "";
     $("settings-error").textContent = "";
+    if (!mobile && source.repo) {
+      $("updates").hidden = false;
+      $("updates-version").textContent = `Version ${source.current}.`;
+      $("update-check").checked = config.update_check !== false;
+      document.querySelector(`input[name=update-install][value=${config.update_install === "on_close" ? "on_close" : "ask"}]`).checked = true;
+      $("updates-result").textContent = "";
+      $("updates-install").hidden = $("updates-skip").hidden = true;
+    }
     show("settings");
+  }
+
+  async function checkNow() {
+    $("updates-check").disabled = true;
+    $("updates-result").classList.remove("error");
+    $("updates-result").textContent = "Checking…";
+    try {
+      found = await invoke("check_update");
+      if (found) {
+        const date = found.date ? `, released ${found.date}` : "";
+        $("updates-result").textContent = `Version ${found.version} is available${date}.` + (found.notes ? ` What is new: ${found.notes}` : "");
+      } else {
+        $("updates-result").textContent = "You have the latest version.";
+      }
+    } catch (err) {
+      found = null;
+      $("updates-result").classList.add("error");
+      $("updates-result").textContent = String(err);
+    }
+    $("updates-install").hidden = $("updates-skip").hidden = !found;
+    $("updates-check").disabled = false;
+  }
+
+  async function runUpdate() {
+    history.replaceState(null, "", location.pathname);
+    $("updating-title").textContent = "Downloading the new version…";
+    $("updating-bar").style.width = "0";
+    $("updating-size").textContent = "";
+    $("updating-error").textContent = "";
+    $("updating-hint").hidden = false;
+    $("updating-cancel").hidden = false;
+    $("updating-back").hidden = true;
+    show("updating");
+    const stops = [
+      await listen("update-progress", ({ payload }) => {
+        const { done, total } = payload;
+        if (total) $("updating-bar").style.width = `${Math.min(100, (100 * done) / total)}%`;
+        $("updating-size").textContent = total ? `${mb(done)} of ${mb(total)} MB` : `${mb(done)} MB`;
+      }),
+      await listen("update-installing", () => {
+        $("updating-title").textContent = "Installing… TradeSetu opens again by itself.";
+        $("updating-bar").style.width = "100%";
+        $("updating-cancel").hidden = true;
+      }),
+    ];
+    try {
+      await invoke("install_update"); // on success the app restarts and this never returns
+    } catch (err) {
+      stops.forEach((stop) => stop());
+      const text = String(err);
+      if (text.includes("cancelled")) return launch();
+      $("updating-title").textContent = "The update did not finish. Nothing was changed.";
+      $("updating-error").textContent = text;
+      $("updating-hint").hidden = true;
+      $("updating-cancel").hidden = true;
+      $("updating-back").hidden = false;
+    }
+  }
+
+  // Phones cannot update themselves: offer the new APK, which the browser downloads.
+  async function phoneUpdate() {
+    if (!source.repo) return null;
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 5000);
+    try {
+      const res = await fetch(`https://api.github.com/repos/${source.repo}/releases?per_page=20`, {
+        signal: ctl.signal, headers: { Accept: "application/vnd.github+json" },
+      });
+      if (!res.ok) return null;
+      const release = (await res.json()).find((r) => !r.draft && !r.prerelease && /^desktop-v\d+\.\d+\.\d+$/.test(r.tag_name));
+      if (!release) return null;
+      const version = release.tag_name.slice("desktop-v".length);
+      const apk = release.assets.find((a) => a.name.endsWith("-Android.apk"));
+      return apk && newer(version, source.current) ? { version, url: apk.browser_download_url, page: release.html_url } : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async function launch() {
@@ -87,9 +231,12 @@
     $("starting-text").textContent = config.mode === "server" ? `Opening ${config.server_url}…` : "Starting the desk…";
     $("starting-hint").hidden = config.mode === "server";
     $("starting-actions").hidden = !mobile;
+    $("phone-update").hidden = true;
+    document.querySelector("#starting .spinner").hidden = false;
     show("starting");
     try {
-      const url = await invoke("start");
+      const [url, update] = await Promise.all([invoke("start"), mobile ? phoneUpdate() : null]);
+      if (update) return offerPhoneUpdate(update, url);
       // Phones have no menu bar: give a moment to change the server before the desk opens.
       if (mobile) pendingOpen = setTimeout(() => location.replace(url), 1500);
       else location.replace(url);
@@ -103,6 +250,33 @@
     }
   }
 
+  function offerPhoneUpdate(update, url) {
+    $("starting-text").textContent = "Your desk is ready.";
+    document.querySelector("#starting .spinner").hidden = true;
+    $("phone-update-title").textContent = `Version ${update.version} is available`;
+    $("phone-update-text").textContent = `You have ${source.current}. Your desk is already current, because it comes from your server; this only updates the phone app. The download opens in your browser: tap the file when it finishes, then Install.`;
+    $("phone-update-download").hidden = false;
+    $("phone-update-later").textContent = "Not now";
+    $("phone-update-download").onclick = () => {
+      location.href = update.url; // handed to the browser, which downloads the APK
+      $("phone-update-text").textContent = "Downloading in your browser. When it finishes, tap the file and press Install.";
+      $("phone-update-download").hidden = true;
+      $("phone-update-later").textContent = "Open the desk";
+    };
+    $("phone-update-later").onclick = () => location.replace(url);
+    $("phone-update").hidden = false;
+  }
+
+  $("updates-check").onclick = checkNow;
+  $("updates-install").onclick = runUpdate;
+  $("updates-skip").onclick = async () => {
+    if (!found) return;
+    await invoke("skip_update", { version: found.version }).catch(() => {});
+    $("updates-result").textContent = `Version ${found.version} will not be offered again at start. Check now still shows it.`;
+    $("updates-install").hidden = $("updates-skip").hidden = true;
+  };
+  $("updating-cancel").onclick = () => invoke("cancel_update");
+  $("updating-back").onclick = launch;
   $("retry").onclick = launch;
   $("to-settings").onclick = openSettings;
   $("change-server").onclick = openSettings;
@@ -113,6 +287,10 @@
     const mode = document.querySelector("input[name=mode]:checked")?.value || "local";
     try {
       await invoke("save_config", { mode, serverUrl: $("server-url").value });
+      if (!$("updates").hidden) {
+        const install = document.querySelector("input[name=update-install]:checked")?.value || "ask";
+        await invoke("save_update_settings", { check: $("update-check").checked, install });
+      }
       history.replaceState(null, "", location.pathname);
       launch();
     } catch (err) {
@@ -120,15 +298,23 @@
     }
   };
 
-  invoke("platform").then((p) => {
+  Promise.all([invoke("platform"), invoke("update_source").catch(() => source)]).then(([p, src]) => {
     mobile = p === "mobile";
+    source = src;
     if (mobile) {
       $("local-option").hidden = true;
       $("show-log").hidden = true;
       $("settings-question").textContent = "Enter the address of your TradeSetu server (Dokploy, VPS). The desk runs there; this app shows it.";
       $("server-url").placeholder = "https://desk.example.com";
     }
-    if (location.hash === "#settings") openSettings(); else launch();
+    if (location.hash === "#settings") openSettings();
+    else if (location.hash === "#update" && !mobile && source.repo) runUpdate();
+    else launch();
+  });
+  // The menu and the update box open these screens while this page may already be showing.
+  window.addEventListener("hashchange", () => {
+    if (location.hash === "#settings") openSettings();
+    else if (location.hash === "#update" && !mobile && source.repo) runUpdate();
   });
 </script>
 </body>

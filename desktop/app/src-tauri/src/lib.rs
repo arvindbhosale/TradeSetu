@@ -20,6 +20,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 #[cfg(desktop)]
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
@@ -28,6 +29,9 @@ use tauri::{
 };
 use tauri::{webview::DownloadEvent, AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
+
+#[cfg(desktop)]
+mod updates;
 
 #[cfg(desktop)]
 const BACKEND_START_TIMEOUT: Duration = Duration::from_secs(120);
@@ -53,11 +57,23 @@ struct Config {
     /// "local" runs the bundled backend; "server" opens `server_url`.
     mode: String,
     server_url: String,
+    /// Check for a new version when the app starts.
+    update_check: bool,
+    /// "ask" shows the update box; "on_close" downloads quietly and installs when the app closes.
+    update_install: String,
+    /// A version the user chose to skip: the start check does not offer it again.
+    skipped_version: String,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { mode: if LOCAL_SUPPORTED { "local" } else { "server" }.into(), server_url: String::new() }
+        Config {
+            mode: if LOCAL_SUPPORTED { "local" } else { "server" }.into(),
+            server_url: String::new(),
+            update_check: true,
+            update_install: "ask".into(),
+            skipped_version: String::new(),
+        }
     }
 }
 
@@ -93,6 +109,11 @@ fn read_config(app: &AppHandle) -> Config {
         config.mode = "server".into();
     }
     config
+}
+
+fn write_config(app: &AppHandle, config: &Config) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
+    fs::write(config_path(app)?, text).map_err(|e| e.to_string())
 }
 
 fn log_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -260,14 +281,52 @@ fn get_config(app: AppHandle) -> Config {
 
 #[tauri::command]
 fn save_config(app: AppHandle, mode: String, server_url: String) -> Result<Config, String> {
-    let config = match mode.as_str() {
-        "local" => Config { mode, server_url: server_url.trim().to_string() },
-        "server" => Config { mode, server_url: normalise_server_url(&server_url)? },
+    // Keeps the update settings, which this form does not send.
+    let mut config = read_config(&app);
+    config.server_url = match mode.as_str() {
+        "local" => server_url.trim().to_string(),
+        "server" => normalise_server_url(&server_url)?,
         _ => return Err("Unknown mode".into()),
     };
-    let text = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
-    fs::write(config_path(&app)?, text).map_err(|e| e.to_string())?;
+    config.mode = mode;
+    write_config(&app, &config)?;
     Ok(config)
+}
+
+#[tauri::command]
+fn save_update_settings(app: AppHandle, check: bool, install: String) -> Result<Config, String> {
+    if install != "ask" && install != "on_close" {
+        return Err("Unknown update choice".into());
+    }
+    let mut config = read_config(&app);
+    config.update_check = check;
+    config.update_install = install;
+    write_config(&app, &config)?;
+    Ok(config)
+}
+
+/// What the start screen needs to show the Updates section (desktop) or the new-version card (phone).
+/// `repo` is the GitHub repository the releases come from; null when this build has no update source.
+#[tauri::command]
+fn update_source(app: AppHandle) -> Value {
+    let endpoint = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|u| u.get("endpoints"))
+        .and_then(|e| e.get(0))
+        .and_then(|e| e.as_str())
+        .and_then(|e| Url::parse(e).ok());
+    let repo = endpoint.filter(|u| u.host_str() == Some("github.com")).and_then(|u| {
+        let mut parts = u.path_segments()?;
+        Some(format!("{}/{}", parts.next()?, parts.next()?))
+    });
+    json!({
+        "repo": repo,
+        "current": app.package_info().version.to_string(),
+        "name": app.package_info().name,
+    })
 }
 
 /// Returns the address to show: the server's, or the local backend's once it is up.
@@ -481,6 +540,8 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &MenuItem::with_id(app, "connection", "Connection settings…", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "log", "Show backend log", true, None::<&str>)?,
+            &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, "updates", "Check for updates…", updates::enabled(app), None::<&str>)?,
         ],
     )?;
     menu.append(&connection)?;
@@ -489,7 +550,18 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
     let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = {
+        // Builds without an update source (no `plugins.updater` in tauri.conf.json) leave the updater out.
+        let builder = builder.plugin(tauri_plugin_dialog::init()).manage(updates::UpdateState::default());
+        if context.config().plugins.0.contains_key("updater") {
+            builder.plugin(tauri_plugin_updater::Builder::new().build())
+        } else {
+            builder
+        }
+    };
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -520,25 +592,54 @@ pub fn run() {
                         let _ = reveal(app, path);
                     }
                 }
+                "updates" => updates::check_from_menu(app),
                 _ => {}
             }
         });
     let app = builder
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![get_config, save_config, start, log_file, open_log, platform])
+        .invoke_handler(invoke_handler())
         .setup(|app| {
             build_main_window(app.handle())?;
+            #[cfg(desktop)]
+            updates::check_at_start(app.handle());
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building the app");
     app.run(|_app, _event| {
         #[cfg(desktop)]
         if let RunEvent::Exit = _event {
             stop_backend(_app);
+            // "When I close the app": the update was downloaded and checked earlier.
+            updates::install_on_exit(_app);
         }
     });
+}
+
+#[cfg(desktop)]
+fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        get_config,
+        save_config,
+        save_update_settings,
+        update_source,
+        start,
+        log_file,
+        open_log,
+        platform,
+        updates::check_update,
+        updates::install_update,
+        updates::cancel_update,
+        updates::skip_update,
+        updates::open_releases,
+    ]
+}
+
+#[cfg(mobile)]
+fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![get_config, save_config, save_update_settings, update_source, start, log_file, open_log, platform]
 }
 
 #[cfg(desktop)]

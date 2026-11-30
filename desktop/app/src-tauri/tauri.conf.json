@@ -39,6 +39,15 @@
     },
     "linux": {
       "deb": { "depends": [] }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFDQUM0Q0QwNTUxQ0FBNTcKUldSWHFoeFYwRXlzSEdSSVo5K0ozQzFueEtmNE5rZEhJVmYyR2s5d3ZldjZDcXRpc0lXbzRmbXEK",
+      "endpoints": ["https://github.com/arvindbhosale/TradeSetu/releases/download/desktop-updates/latest.json"],
+      "requireSignedVersion": true,
+      "windows": { "installMode": "passive" }
     }
   }
 }
