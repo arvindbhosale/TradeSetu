@@ -155,7 +155,10 @@
 .cd-toolgroup { display: inline-flex; flex-wrap: wrap; gap: 4px; padding-right: 8px; margin-right: 2px; border-right: 1px solid var(--line); }
 .cd-toolgroup:last-of-type { border-right: 0; }
 .cd-mainwrap { position: relative; }
-.cd-edit { position: absolute; z-index: 5; top: 6px; left: 6px; right: 112px; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: end; padding: 6px 8px; border: 1px solid var(--accent); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); font-size: 13px; }
+/* The editor of a picked drawing sits under the price chart, never over it, so the whole chart (and the
+   position's target and stoploss) stays in view. The chart's height does not depend on it, so the chart does
+   not move when it opens in the middle of a drag. */
+.cd-edit { position: relative; margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: end; padding: 6px 8px; border: 1px solid var(--accent); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); font-size: 13px; }
 .cd-edit[hidden] { display: none; }
 .cd-edit label { display: grid; gap: 2px; font-size: 12px; color: var(--text2); }
 .cd-edit label.cd-colour { display: inline-flex; color: var(--text); }
@@ -170,8 +173,9 @@
   .cd-drawbar .cd-toolgroup { flex-wrap: nowrap; }
   .cd-drawbar button { white-space: nowrap; }
   .cd-draw-hint { white-space: nowrap; }
-  .cd-edit { right: 90px; gap: 4px 8px; }
-  .cd-edit input[type=number] { width: 84px; }
+  .cd-edit { gap: 4px 8px; }
+  .cd-edit label:not(.cd-colour) { flex: 1 1 calc(50% - 8px); min-width: 0; }
+  .cd-edit input[type=number] { width: 100%; min-width: 0; box-sizing: border-box; }
 }
 .cd-adv { padding: 6px 0 0; }
 .cd-adv summary { cursor: pointer; color: var(--text2); font-size: 13px; }
@@ -325,7 +329,7 @@ dialog.cd-confirm::backdrop { background: rgba(8, 11, 18, .55); }
 .cd-compact .cd-pane:last-child { height: 88px; }
 .cd-compact .cd-pane-title { margin: 4px 0 0; }
 .cd-compact .cd-credit { display: none; }
-.cd-compact .cd-edit { right: 80px; }
+.cd-compact .cd-edit { position: absolute; z-index: 5; top: 6px; left: 6px; right: 80px; margin: 0; }
 
 @media (max-width: 720px) {
   /* Phones: the charts go one under another at a fixed height, and the page scrolls. */

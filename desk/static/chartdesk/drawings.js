@@ -21,8 +21,8 @@ export const TOOLS = {
   channel: { label: "Parallel channel", group: "Shapes", clicks: 3, points: 3, hint: "Tap two points for the first line, then a third for its parallel." },
   fib: { label: "Fibonacci", group: "Shapes", clicks: 2, points: 2, hint: "Tap the swing start, then the swing end." },
   measure: { label: "Measure", group: "Shapes", clicks: 2, points: 2, hint: "Tap two points to see the price change, % and candles between them." },
-  long: { label: "Long position", group: "Positions", clicks: 1, points: 3, hint: "Tap the entry price. Then drag the green (target) and red (stoploss) edges." },
-  short: { label: "Short position", group: "Positions", clicks: 1, points: 3, hint: "Tap the entry price. Then drag the green (target) and red (stoploss) edges." },
+  long: { label: "Long position", group: "Positions", clicks: 1, points: 3, hint: "Tap the entry price, then drag the target, stoploss or right edge." },
+  short: { label: "Short position", group: "Positions", clicks: 1, points: 3, hint: "Tap the entry price, then drag the target, stoploss or right edge." },
 };
 export const FIB_LEVELS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
 
@@ -59,6 +59,45 @@ export function fibLevels(from, to) { return FIB_LEVELS.map((r) => ({ ratio: r, 
 export function newPosition(kind, at, seconds) {
   const e = at.price, dir = kind === "long" ? 1 : -1;
   return [{ time: at.time, price: e }, { time: at.time + 20 * seconds, price: e * (1 + 0.02 * dir) }, { time: at.time, price: e * (1 - 0.01 * dir) }];
+}
+
+/** The x pixel of a bar position that may fall between two bars. The chart library only places whole bar
+ * positions (it answers 0 for 2.5), and a drawing made on one candle size usually falls between the candles
+ * of another (16:27 on 1-minute candles is 2/5 of the way between two 5-minute ones), so the two nearest
+ * whole positions are placed and the point put between them.
+ * @param {{ logicalToCoordinate: (l: number) => number|null }} timeScale @param {number} logical */
+export function coordinateOf(timeScale, logical) {
+  const i = Math.floor(logical), f = logical - i, a = timeScale.logicalToCoordinate(i);
+  if (f < 1e-9 || a == null) return a;
+  const b = timeScale.logicalToCoordinate(i + 1);
+  return b == null ? a : a + (b - a) * f;
+}
+
+/** Where a position's shaded box sits across the chart: its left edge, width (never under 24 px, so a
+ * short box can still be grabbed) and right edge. @param {XY[]} xy the entry, target and stoploss on screen */
+export function positionBox(xy) {
+  const [e, t] = xy, x0 = Math.min(e.x, t.x), w = Math.max(Math.abs(t.x - e.x), 24);
+  return { x0, w, right: x0 + w };
+}
+
+/** The handle on the right edge of a position's box (on the entry line) that makes the box wider or narrower. */
+export const POSITION_WIDTH_HANDLE = 3;
+
+/** A position's points after one of its handles is dragged to a chart point. 0 moves the entry (and the box's
+ * left edge), 1 the target, 2 the stoploss, 3 (the right edge) only the width: the box keeps at least one candle.
+ * @param {Pt[]} orig the points when the drag started @param {number} handle
+ * @param {{time: number, price: number, logical: number}} at @param {{time:number}[]} bars @param {number} seconds */
+export function dragPosition(orig, handle, at, bars, seconds) {
+  const pts = orig.map((q) => ({ ...q }));
+  if (handle === 0) { pts[0] = { time: at.time, price: at.price }; pts[2] = { time: at.time, price: orig[2].price }; }
+  else if (handle === 1) pts[1] = { time: at.time, price: at.price };
+  else if (handle === 2) pts[2] = { time: orig[0].time, price: at.price };
+  else if (handle === POSITION_WIDTH_HANDLE) {
+    const left = logicalOf(bars, orig[0].time, seconds);
+    pts[1] = { time: timeOf(bars, Math.max(at.logical, left + 1), seconds), price: orig[1].price };
+    if (pts[1].time <= orig[0].time) pts[1].time = orig[0].time + seconds;
+  }
+  return pts;
 }
 
 /** What a position drawing means as an order: side, entry, stoploss, target, quantity and the money at stake.
@@ -116,6 +155,7 @@ export class DrawingLayer {
     /** @type {any} */ this.chart = null;
     /** @type {any} */ this.series = null;
     /** @type {null|(() => void)} */ this.request = null;
+    /** the price pane's width in px, from the last paint */ this.paneWidth = 0;
   }
 
   /** @param {{ chart: any, series: any, requestUpdate: () => void }} p */
@@ -126,7 +166,7 @@ export class DrawingLayer {
   paneViews() { return [{ zOrder: () => "top", renderer: () => ({ draw: (/** @type {any} */ target) => this.draw(target) }) }]; }
 
   /** @param {number} time */
-  x(time) { return this.chart.timeScale().logicalToCoordinate(logicalOf(this.opts.bars, time, this.opts.seconds)); }
+  x(time) { return coordinateOf(this.chart.timeScale(), logicalOf(this.opts.bars, time, this.opts.seconds)); }
   /** @param {number} price */
   y(price) { return this.series.priceToCoordinate(price); }
   /** @param {Pt} p @returns {XY|null} */
@@ -156,11 +196,15 @@ export class DrawingLayer {
     return null;
   }
 
-  /** Where a drawing's grab handles are, one per stored point. @param {Drawing} d @param {XY[]} xy @returns {XY[]} */
+  /** Where a drawing's grab handles are, one per stored point (a position also has a width handle, index 3). @param {Drawing} d @param {XY[]} xy @returns {XY[]} */
   handles(d, xy) {
     if (d.kind === "hline") return [{ x: Math.min(40, xy[0].x), y: xy[0].y }];
     if (d.kind === "vline") return [{ x: xy[0].x, y: 30 }];
-    if (d.kind === "long" || d.kind === "short") return [xy[0], { x: xy[1].x, y: xy[1].y }, { x: xy[0].x, y: xy[2].y }];
+    if (d.kind === "long" || d.kind === "short") {
+      // the width handle stays on the chart when the box runs on past the price scale, so it can be pulled back
+      const box = positionBox(xy), room = this.paneWidth ? this.paneWidth - 6 : box.right;
+      return [xy[0], { x: xy[1].x, y: xy[1].y }, { x: xy[0].x, y: xy[2].y }, { x: Math.max(box.x0, Math.min(box.right, room)), y: xy[0].y }];
+    }
     return xy;
   }
 
@@ -181,7 +225,7 @@ export class DrawingLayer {
         if (!a2 || !b2) return false;
         return distanceToLine(p, a, b) <= tol || distanceToLine(p, a2, b2) <= tol || inQuad(p, [a, b, b2, a2]);
       }
-      case "long": case "short": return p.x >= a.x - tol && p.x <= b.x + tol && p.y >= Math.min(b.y, c.y) - tol && p.y <= Math.max(b.y, c.y) + tol;
+      case "long": case "short": { const box = positionBox(xy); return p.x >= box.x0 - tol && p.x <= box.right + tol && p.y >= Math.min(b.y, c.y) - tol && p.y <= Math.max(b.y, c.y) + tol; }
       default: return false;
     }
   }
@@ -200,6 +244,7 @@ export class DrawingLayer {
     target.useBitmapCoordinateSpace((/** @type {any} */ scope) => {
       const ctx = scope.context, hr = scope.horizontalPixelRatio, vr = scope.verticalPixelRatio;
       const width = scope.bitmapSize.width / hr, height = scope.bitmapSize.height / vr;
+      this.paneWidth = width;
       ctx.save();
       ctx.scale(hr, vr);
       ctx.font = "11px system-ui, sans-serif";
@@ -213,8 +258,13 @@ export class DrawingLayer {
         this.paint(ctx, d, xy, color, width, height);
         if (d.id === this.selected && !isPreview) {
           ctx.globalAlpha = 1; ctx.setLineDash([]);
-          this.handles(d, xy).forEach((h) => {
-            ctx.beginPath(); ctx.arc(h.x, h.y, 5, 0, Math.PI * 2);
+          const position = d.kind === "long" || d.kind === "short";
+          this.handles(d, xy).forEach((h, i) => {
+            ctx.beginPath();
+            // the width handle is an upright bar, so it reads as "drag sideways"
+            if (position && i === POSITION_WIDTH_HANDLE) {
+              if (typeof ctx.roundRect === "function") ctx.roundRect(h.x - 4, h.y - 9, 8, 18, 4); else ctx.rect(h.x - 4, h.y - 9, 8, 18);
+            } else ctx.arc(h.x, h.y, 5, 0, Math.PI * 2);
             ctx.fillStyle = this.opts.surface; ctx.fill(); ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.stroke();
           });
         }
@@ -284,7 +334,7 @@ export class DrawingLayer {
 
   /** @param {CanvasRenderingContext2D} ctx @param {Drawing} d @param {XY[]} xy */
   paintPosition(ctx, d, xy) {
-    const [e, t, s] = xy, x0 = Math.min(e.x, t.x), w = Math.max(Math.abs(t.x - e.x), 24), plan = positionPlan(d, this.opts.last());
+    const [e, t, s] = xy, { x0, w } = positionBox(xy), plan = positionPlan(d, this.opts.last());
     const fmt = this.opts.format, money = this.opts.money, base = ctx.globalAlpha;
     const box = (/** @type {number} */ y1, /** @type {number} */ y2, /** @type {string} */ col) => {
       ctx.fillStyle = col; ctx.globalAlpha = base * 0.18; ctx.fillRect(x0, Math.min(y1, y2), w, Math.abs(y2 - y1));

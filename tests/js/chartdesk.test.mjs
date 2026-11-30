@@ -122,3 +122,43 @@ test("Fibonacci levels run from the first point (0%) to the second (100%)", () =
   assert.deepEqual(levels.map((l) => l.ratio), [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1]);
   near(levels[0].price, 200); near(levels[3].price, 150); near(levels[4].price, 138.2); near(levels[6].price, 100);
 });
+
+import { POSITION_WIDTH_HANDLE, dragPosition, normalise, positionBox } from "../../desk/static/chartdesk/drawings.js";
+
+test("a position's box is at least 24 px wide and its right edge is the width handle", () => {
+  assert.deepEqual(positionBox([{ x: 100, y: 50 }, { x: 160, y: 20 }, { x: 100, y: 80 }]), { x0: 100, w: 60, right: 160 });
+  assert.deepEqual(positionBox([{ x: 100, y: 50 }, { x: 105, y: 20 }, { x: 100, y: 80 }]), { x0: 100, w: 24, right: 124 });
+});
+
+test("dragging a position's right edge changes only its width, never below one candle", () => {
+  const bars = [0, 60, 120, 180, 240].map((time) => ({ time }));
+  const orig = [{ time: 60, price: 100 }, { time: 240, price: 102 }, { time: 60, price: 99 }];
+  const wider = dragPosition(orig, POSITION_WIDTH_HANDLE, { time: 480, price: 140, logical: 8 }, bars, 60);
+  assert.deepEqual(wider, [{ time: 60, price: 100 }, { time: 480, price: 102 }, { time: 60, price: 99 }]);
+  const narrower = dragPosition(orig, POSITION_WIDTH_HANDLE, { time: 120, price: 50, logical: 2 }, bars, 60);
+  assert.deepEqual(narrower[1], { time: 120, price: 102 });
+  // dragged past the entry: the box keeps one candle and stays the right way round
+  const tiny = dragPosition(orig, POSITION_WIDTH_HANDLE, { time: 0, price: 100, logical: 0 }, bars, 60);
+  assert.deepEqual(tiny[1], { time: 120, price: 102 });
+  assert.deepEqual(normalise({ id: "p", kind: "long", points: tiny }).points, tiny);
+  assert.deepEqual(orig[1], { time: 240, price: 102 });                       // the drag-start points are not changed
+});
+
+test("the other position handles still move entry, target and stoploss", () => {
+  const bars = [0, 60, 120].map((time) => ({ time }));
+  const orig = [{ time: 60, price: 100 }, { time: 240, price: 102 }, { time: 60, price: 99 }];
+  assert.deepEqual(dragPosition(orig, 0, { time: 0, price: 101, logical: 0 }, bars, 60), [{ time: 0, price: 101 }, orig[1], { time: 0, price: 99 }]);
+  assert.deepEqual(dragPosition(orig, 1, { time: 300, price: 105, logical: 5 }, bars, 60)[1], { time: 300, price: 105 });
+  assert.deepEqual(dragPosition(orig, 2, { time: 0, price: 98, logical: 0 }, bars, 60)[2], { time: 60, price: 98 });
+});
+
+import { coordinateOf } from "../../desk/static/chartdesk/drawings.js";
+
+test("a drawing between two candles is placed between them (the chart library answers 0 there)", () => {
+  // like Lightweight Charts 4.2: whole bar positions only, 0 for anything between
+  const ts = { logicalToCoordinate: (l) => (Number.isInteger(l) ? 100 + l * 10 : 0) };
+  assert.equal(coordinateOf(ts, 5), 150);
+  near(coordinateOf(ts, 998.4), 100 + 9984);                  // 16:27 drawn on 1-minute candles, seen on 5-minute ones
+  near(coordinateOf(ts, -1.5), 85);                            // before the first candle
+  assert.equal(coordinateOf({ logicalToCoordinate: () => null }, 2.5), null);
+});

@@ -10,7 +10,7 @@
 
 import { CATALOG, GROUPS, cleanParams, compute as computeIndicator, search } from "./indicators.js";
 import { mergeBar, startFeed } from "./feeds.js";
-import { DrawingLayer, TOOLS, logicalOf, newPosition, normalise, positionPlan, timeOf } from "./drawings.js";
+import { DrawingLayer, POSITION_WIDTH_HANDLE, TOOLS, dragPosition, logicalOf, newPosition, normalise, positionPlan, timeOf } from "./drawings.js";
 import { mountWatchlist } from "./watchlist.js";
 import { mountPaper } from "./paper.js";
 import { mountTrade } from "./trade.js";
@@ -235,8 +235,9 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
   const panes = h("div", { class: "cd-panes" });
   const drawBar = h("div", { class: "cd-drawbar", role: "group", "aria-label": "Drawing tools", hidden: compact });
   const editBar = h("div", { class: "cd-edit", hidden: true });
-  // The editor of a picked drawing floats over the chart, so the chart does not jump when it opens.
-  const chartArea = h("div", { class: "cd-area", hidden: true }, drawBar, legend, h("div", { class: "cd-mainwrap" }, mainBox, editBar), panes,
+  // The editor of a picked drawing sits under the chart and its indicator panes, so it never hides any of it
+  // (a small chart in "Several charts" keeps it floating over the top, chartdesk.css).
+  const chartArea = h("div", { class: "cd-area", hidden: true }, drawBar, legend, h("div", { class: "cd-mainwrap" }, mainBox, compact ? editBar : null), panes, compact ? null : editBar,
     h("p", { class: "hint cd-credit" }, "Charts drawn with ",
       h("a", { href: "https://www.tradingview.com/", target: "_blank", rel: "noopener noreferrer", text: "TradingView Lightweight Charts" }),
       compact ? "." :
@@ -504,7 +505,9 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
     /** @type {Record<string, string[]>} */ const groups = {};
     Object.entries(TOOLS).forEach(([k, t]) => { (groups[t.group] = groups[t.group] || []).push(k); });
     const tool = st.tool ? TOOLS[/** @type {keyof TOOLS} */ (st.tool)] : null;
-    const hint = !tool ? (st.drawings.length ? "Tap a drawing to move, recolour or delete it." : "")
+    const picked = st.drawings.find((x) => x.id === st.selected), pickedTool = picked ? TOOLS[/** @type {keyof TOOLS} */ (picked.kind)] : null;
+    const hint = !tool ? (picked ? `${pickedTool ? pickedTool.label : "Drawing"} picked: change it under the chart.`
+      : st.drawings.length ? "Tap a drawing to move, recolour or delete it." : "")
       : st.clicks.length ? `Point ${st.clicks.length + 1} of ${tool.clicks}: ${tool.hint}` : tool.hint;
     drawBar.replaceChildren(
       ...Object.entries(groups).map(([g, kinds]) => h("div", { class: "cd-toolgroup", role: "group", "aria-label": g },
@@ -521,6 +524,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
     st.selected = id;
     if (st.layer) { st.layer.selected = id; st.layer.update(); }
     renderEditBar();
+    if (!st.tool) renderDrawBar();
   }
 
   const money = (/** @type {number} */ v) => {
@@ -646,7 +650,8 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
     const p = local(e);
     if (trade.claims(p.y) || replay.claims(p.y)) return;
     const hit = st.layer.hit(p.x, p.y);
-    mainBox.style.cursor = hit ? (hit.handle >= 0 ? "grab" : "move") : "";
+    const kind = hit ? (st.drawings.find((x) => x.id === hit.id) || {}).kind : null;
+    mainBox.style.cursor = !hit ? "" : hit.handle === POSITION_WIDTH_HANDLE && (kind === "long" || kind === "short") ? "ew-resize" : hit.handle >= 0 ? "grab" : "move";
   }
 
   /** Moves a dragged drawing: a handle moves its own point; the body moves the whole drawing.
@@ -662,11 +667,8 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
     const pts = o.map((q) => ({ ...q })), i = drag.handle;
     if (d.kind === "hline") pts[0] = { time: o[0].time, price: at.price };
     else if (d.kind === "vline") pts[0] = { time: at.time, price: o[0].price };
-    else if (d.kind === "long" || d.kind === "short") {
-      if (i === 0) { pts[0] = { time: at.time, price: at.price }; pts[2] = { time: at.time, price: o[2].price }; }
-      else if (i === 1) pts[1] = { time: at.time, price: at.price };
-      else pts[2] = { time: o[0].time, price: at.price };
-    } else pts[i] = { time: at.time, price: at.price };
+    else if (d.kind === "long" || d.kind === "short") { d.points = dragPosition(o, i, at, st.bars, sec); return; }
+    else pts[i] = { time: at.time, price: at.price };
     d.points = pts;
   }
 
