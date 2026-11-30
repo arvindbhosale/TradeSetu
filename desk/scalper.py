@@ -406,7 +406,8 @@ class Scalper:
             sum(w["lots"] for w in self.state["working"] if w["mode"] == mode and w["purpose"] == "entry"
                 and w["kind"] != "stock")
 
-    def _entry_blocks(self, mode: str, kind: str, lots: int) -> list[str]:
+    def _entry_blocks(self, mode: str, kind: str, lots: int, freeing: int = 0) -> list[str]:
+        """Why a new trade would be refused now; ``freeing`` is lots a trade closed first gives back."""
         prefs, errors = self.state["prefs"], []
         if not self.armed(mode):
             errors.append(f"Arm Pro Scalper for {mode} trading first.")
@@ -421,8 +422,8 @@ class Scalper:
         if kind != "stock":
             if lots > prefs["max_lots_per_order"]:
                 errors.append(f"{lots} lots is above your limit of {prefs['max_lots_per_order']} a trade.")
-            if self._open_lots(mode) + lots > prefs["max_open_lots"]:
-                errors.append(f"That would make {self._open_lots(mode) + lots} open lots; your limit is "
+            if self._open_lots(mode) - freeing + lots > prefs["max_open_lots"]:
+                errors.append(f"That would make {self._open_lots(mode) - freeing + lots} open lots; your limit is "
                               f"{prefs['max_open_lots']}.")
         if prefs["max_trades_per_day"] and self._stats(mode)["trades"] >= prefs["max_trades_per_day"]:
             errors.append(f"You have taken {prefs['max_trades_per_day']} trades today, your limit.")
@@ -879,34 +880,97 @@ class Scalper:
         self.state["closed"].append(position)
         self._relisten()
 
+    def _flip_of(self, position: dict, raw: dict) -> dict:
+        """The order that takes the other side of ``position``: a CE buy becomes a PE buy of the same lots (the PE
+        you picked, else the ATM one), a PE the same way round, a future or share buy becomes a sale and back."""
+        new = {"mode": position["mode"], "lots": position["lots"] if position["kind"] != "stock" else position["quantity"],
+               "stop": position.get("stop"), "target": position.get("target"), "spot_key": position["spot_key"]}
+        if position["kind"] in ("ce", "pe"):
+            other = "pe" if position["kind"] == "ce" else "ce"
+            key = str((raw or {}).get("key") or "").strip().upper()
+            if key:
+                # The strike picked on screen counts only for the same index; a chart on another one falls to ATM.
+                try:
+                    picked = self._leg({"kind": other, "key": key})
+                except ScalperError:
+                    picked = None
+                if not picked or picked["underlying"] != position["underlying"]:
+                    key = ""
+            if not key:
+                contract = self.strike_for(position["underlying"], other, position["expiry"], 0)
+                key = f"{contract['exchange']}:{contract['tradingsymbol']}"
+            new.update(kind=other, key=key, action="buy" if position["side"] == "long" else "sell")
+        else:
+            new.update(kind=position["kind"], key=position["key"],
+                       action="sell" if position["side"] == "long" else "buy")
+        return new
+
+    def _flip_blocks(self, position: dict, new: dict) -> tuple[list[str], dict]:
+        """Why the new side of an exit-and-flip would be refused, checked before anything is closed."""
+        mode = position["mode"]
+        leg = self._leg(new)
+        lots, quantity = self._lots(new, leg)
+        blocks = self._entry_blocks(mode, leg["kind"], lots,
+                                    freeing=position["lots"] if position["kind"] != "stock" else 0)
+        # Closing at a loss can itself start the pause after losing trades, which would refuse the new side.
+        after, ltp = self.state["prefs"]["pause_after_losses"], self.price(position["key"])
+        if after and ltp and self._open_pnl(position, ltp) < 0 and \
+                self.state["streak"].get(mode, 0) + 1 >= after and not any("Paused" in b for b in blocks):
+            blocks.append(f"Closing this trade at a loss makes {after} losing trades in a row, which starts your "
+                          f"{self.state['prefs']['pause_minutes']}-minute pause, so the new trade would be refused.")
+        side = "BUY" if new["action"] == "buy" else "SELL"
+        price = None
+        try:
+            price, _ = self._entry_price(leg, side, mode)
+        except ScalperError as exc:
+            blocks.append(str(exc))
+        plan = {"close": {"tradingsymbol": position["tradingsymbol"], "side": position["side"], "lots": position["lots"],
+                          "quantity": position["quantity"], "kind": position["kind"]},
+                "open": {"tradingsymbol": leg["tradingsymbol"], "key": leg["key"], "kind": leg["kind"],
+                         "action": new["action"], "lots": lots, "quantity": quantity, "price": price},
+                "mode": mode, "blocks": blocks}
+        return blocks, plan
+
     def reverse(self, position_id: str, raw: dict) -> dict:
-        """Close a trade and open the other way at once: a CE buy becomes a PE buy of the same lots (the PE you
-        picked), a future or share buy becomes a sale."""
+        """Exit and flip: close a trade and open the same size the other way (see :meth:`_flip_of`).
+
+        Your limits are checked for the new side first; if it would be refused, nothing is done and the trade stays
+        open. ``{"preview": true}`` only returns the plan, for the confirmation."""
+        raw = raw or {}
         with self._lock:
             position = self._position(position_id)
             if position["state"] != "open":
                 raise ScalperError("This trade is already being closed.")
             mode = position["mode"]
-            new = {"mode": mode, "lots": position["lots"] if position["kind"] != "stock" else position["quantity"],
-                   "stop": position.get("stop"), "target": position.get("target"), "spot_key": position["spot_key"]}
-            if position["kind"] in ("ce", "pe"):
-                other = "pe" if position["kind"] == "ce" else "ce"
-                key = str((raw or {}).get("key") or "").strip().upper()
-                if not key:
-                    contract = self.strike_for(position["underlying"], other, position["expiry"], 0)
-                    key = f"{contract['exchange']}:{contract['tradingsymbol']}"
-                new.update(kind=other, key=key, action="buy" if position["side"] == "long" else "sell")
-            else:
-                new.update(kind=position["kind"], key=position["key"],
-                           action="sell" if position["side"] == "long" else "buy")
-            self._exit(position, "reversed")
-            # Live: the exit must fill before the new side opens, or a share/future "reverse" would net to zero.
+            new = self._flip_of(position, raw)
+            blocks, plan = self._flip_blocks(position, new)
+            if raw.get("preview"):
+                return {"ok": True, "plan": plan}
+            if blocks:
+                raise OrderRejected([f"Not flipped: {position['tradingsymbol']} stays open, because the new trade "
+                                     f"would be refused. " + " ".join(blocks)])
+            self._exit(position, "exit and flip")
+            # Live: the exit must fill before the new side opens, or a share/future flip would net to zero.
             if mode == "live":
                 self.state["pending_reverse"] = self.state.get("pending_reverse", []) + [{"after": position_id, "raw": new}]
                 self._save()
-                return {"ok": True, "reverse": "after the exit fills"}
+                return {"ok": True, "reverse": "after the exit fills", "plan": plan}
             self._save()
-        return self.order(new, source_note="reverse")
+        try:
+            return self.order(new, source_note="reverse")
+        except (OrderRejected, KiteError, ScalperError) as exc:
+            raise ScalperError(self._flip_refused(position, new, exc)) from exc
+
+    def _flip_refused(self, position: dict, new: dict, exc: Exception) -> str:
+        """The trade was closed but its new side was refused: say so plainly, on screen, in the log and on Telegram."""
+        reason = " ".join(exc.reasons) if isinstance(exc, OrderRejected) else str(exc)
+        reason = reason.strip().rstrip(".")
+        text = (f"{position['tradingsymbol']} was closed, but the new {new['action']} of "
+                f"{new['key'].split(':', 1)[-1]} was refused: {reason}. You have no position from this trade now.")
+        self._log(position, text)
+        self.desk.notifier.notify("Pro Scalper: exit and flip only half done", text, "bad")
+        self._save()
+        return text
 
     def set_levels(self, position_id: str, raw: dict) -> dict:
         """Move a trade's stoploss or target (a dragged line): the new level in the trade's own unit."""
@@ -1363,8 +1427,10 @@ class Scalper:
             for item in list(self.state.get("pending_reverse", [])):
                 if item["after"] == position["id"]:
                     self.state["pending_reverse"].remove(item)
-                    with contextlib.suppress(OrderRejected, KiteError, ScalperError):
+                    try:
                         self.order(item["raw"], source_note="reverse")
+                    except (OrderRejected, KiteError, ScalperError) as exc:
+                        self._flip_refused(position, item["raw"], exc)
         else:
             # Part of the exit did not fill (cancelled or refused): what is left stays open, without a working exit.
             if filled:
@@ -1373,6 +1439,11 @@ class Scalper:
             position["state"] = "open"
             position["safety"] = None
             self._log(position, "The exit did not fully fill. The rest is open; press Exit again.")
+            # A flip waiting on this exit is dropped: the new side must never open on top of a trade still open.
+            flips = [x for x in self.state.get("pending_reverse", []) if x["after"] == position["id"]]
+            if flips:
+                self.state["pending_reverse"] = [x for x in self.state["pending_reverse"] if x not in flips]
+                self._log(position, "Exit and flip stopped: the new trade was not placed.")
             self.desk.notifier.notify(f"Pro Scalper: exit of {position['tradingsymbol']} not complete",
                                       f"{position['quantity']} still open. Press Exit again.", "bad")
         self._save()

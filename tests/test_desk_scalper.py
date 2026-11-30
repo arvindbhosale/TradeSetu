@@ -340,6 +340,57 @@ def test_reverse_paper_ce_to_pe(tmp_path):
     assert [x["kind"] for x in scalper.state["positions"]] == ["pe"]
 
 
+def test_flip_preview_changes_nothing(tmp_path):
+    scalper, *_ = make(tmp_path)
+    scalper.arm("paper")
+    p = scalper.order(buy_ce(lots=2))["position"]
+    plan = scalper.reverse(p["id"], {"preview": True})["plan"]
+    assert plan["close"]["tradingsymbol"] == "NIFTY26D0824500CE" and plan["open"]["action"] == "buy"
+    assert plan["open"]["tradingsymbol"] == "NIFTY26D0824500PE" and plan["open"]["lots"] == 2
+    assert plan["open"]["price"] == 100.1 and plan["blocks"] == []
+    assert [x["kind"] for x in scalper.state["positions"]] == ["ce"]
+
+
+def test_flip_refused_up_front_leaves_the_trade_open(tmp_path):
+    scalper, *_ = make(tmp_path)
+    scalper.set_prefs({"max_trades_per_day": 1})
+    scalper.arm("paper")
+    p = scalper.order(buy_ce())["position"]
+    with pytest.raises(OrderRejected, match="Not flipped: NIFTY26D0824500CE stays open.*1 trades today"):
+        scalper.reverse(p["id"], {})
+    [still] = scalper.state["positions"]
+    assert still["id"] == p["id"] and still["state"] == "open" and not scalper.state["closed"]
+
+
+def test_flip_ignores_a_picked_strike_of_another_index(tmp_path):
+    scalper, *_ = make(tmp_path)
+    scalper.arm("paper")
+    p = scalper.order(buy_ce())["position"]
+    plan = scalper.reverse(p["id"], {"key": "NFO:NIFTY26D0824400PE", "preview": True})["plan"]
+    assert plan["open"]["tradingsymbol"] == "NIFTY26D0824400PE"                 # the picked PE, same index
+    plan = scalper.reverse(p["id"], {"key": "NFO:BANKNIFTY26D0852000PE", "preview": True})["plan"]
+    assert plan["open"]["tradingsymbol"] == "NIFTY26D0824500PE"                 # unknown/other index: ATM
+
+
+def test_flip_frees_the_lots_it_closes(tmp_path):
+    scalper, *_ = make(tmp_path)
+    scalper.set_prefs({"max_open_lots": 2})
+    scalper.arm("paper")
+    p = scalper.order(buy_ce(lots=2))["position"]
+    assert scalper.reverse(p["id"], {})["position"]["lots"] == 2
+
+
+def test_flip_refused_when_closing_at_a_loss_would_start_the_pause(tmp_path):
+    scalper, desk, kite, stream, clock = make(tmp_path)
+    scalper.set_prefs({"pause_after_losses": 1})
+    scalper.arm("paper")
+    p = scalper.order(buy_ce())["position"]
+    stream.set("NFO:NIFTY26D0824500CE", 110.0, 109.9, 110.1)
+    with pytest.raises(OrderRejected, match="starts your"):
+        scalper.reverse(p["id"], {})
+    assert scalper.state["positions"][0]["state"] == "open"
+
+
 def test_freeze_split(tmp_path):
     scalper, desk, *_ = make(tmp_path)
     scalper.set_prefs({"max_lots_per_order": 40, "max_open_lots": 100})
@@ -477,6 +528,42 @@ def test_live_reverse_waits_for_the_exit(tmp_path):
     scalper._on_order(kite.fill("O2", 119.8))
     scalper.step()
     assert kite.orders_list[-1]["tradingsymbol"] == "NIFTY26D0824500PE"
+
+
+def test_live_flip_refused_after_the_exit_says_so(tmp_path):
+    scalper, desk, kite, stream, clock = live_ready(tmp_path)
+    scalper.order(buy_ce(mode="live"))
+    scalper._on_order(kite.fill("O1", 120.1))
+    scalper.step()
+    p = scalper.state["positions"][0]
+    scalper.reverse(p["id"], {})
+    scalper.set_prefs({"max_trades_per_day": 1})                                # a limit reached while the exit works
+    scalper._on_order(kite.fill("O2", 119.8))
+    scalper.step()
+    assert not scalper.state["positions"] and len(kite.orders_list) == 2
+    title, text, level = desk.notifier.sent[-1]
+    assert "half done" in title and level == "bad"
+    assert "NIFTY26D0824500CE was closed, but the new buy of NIFTY26D0824500PE was refused" in text
+    assert "no position" in scalper.state["closed"][-1]["log"][-1]
+
+
+def test_live_flip_dropped_when_the_exit_does_not_fill(tmp_path):
+    scalper, desk, kite, stream, clock = live_ready(tmp_path)
+    scalper.order(buy_ce(mode="live"))
+    scalper._on_order(kite.fill("O1", 120.1))
+    scalper.step()
+    p = scalper.state["positions"][0]
+    scalper.reverse(p["id"], {})
+    row = kite.order("O2")
+    row.update(status="CANCELLED", filled_quantity=0, average_price=0)
+    scalper._on_order(dict(row))
+    scalper.step()
+    assert scalper.state["positions"][0]["state"] == "open" and not scalper.state.get("pending_reverse")
+    scalper.exit(p["id"])
+    scalper._on_order(kite.fill(kite.orders_list[-1]["order_id"], 119.0))
+    scalper.step()
+    assert not scalper.state["positions"]
+    assert all(o["tradingsymbol"] != "NIFTY26D0824500PE" for o in kite.orders_list)
 
 
 def test_live_orders_pause_when_stream_drops(tmp_path):
