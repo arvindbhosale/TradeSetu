@@ -25,7 +25,7 @@ import { cleanSettings as cleanStructureSettings, mountStructure } from "./struc
 const LW = /** @type {any} */ (window).LightweightCharts;
 const STORE = "desk-chartdesk";
 const TYPES = { candles: "Candles", ha: "Heikin Ashi", line: "Line", area: "Area" };
-const VENUES = { crypto: "Crypto", forex: "Currencies", india: "NSE / BSE", imported: "Imported" };
+const VENUES = { crypto: "Crypto", forex: "Currencies & gold", india: "NSE / BSE", imported: "Imported" };
 const MAX_INDICATORS = 30;
 const DEFAULTS = { venue: "crypto", symbol: "BTCUSDT", tf: "1h", type: "candles", volume: true,
   indicators: [{ kind: "ema", params: { period: 20 } }, { kind: "bollinger", params: { period: 20, width: 2 } }, { kind: "rsi", params: { period: 14 } }] };
@@ -52,9 +52,9 @@ function h(tag, attrs = {}, ...children) {
 const css = (/** @type {string} */ name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 /** Decimal places for a price: 2 for rupees, more for small crypto prices, 3 to 5 for currencies (USDJPY 154.321,
- * USDINR 84.1234, EURUSD 1.08765). @param {string} venue @param {number} price */
+ * USDINR 84.1234, EURUSD 1.08765), 2 for gold (XAUUSD 4012.35). @param {string} venue @param {number} price */
 export function decimalsFor(venue, price) {
-  if (venue === "forex" && price > 0) return price >= 100 ? 3 : price >= 10 ? 4 : 5;
+  if (venue === "forex" && price > 0) return price >= 1000 ? 2 : price >= 100 ? 3 : price >= 10 ? 4 : 5;
   if (venue !== "crypto" || !(price > 0)) return 2;
   if (price >= 1000) return 2;
   if (price >= 1) return 4;
@@ -273,6 +273,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
   // Trading from the chart is on the live chart; the classic chart only shows.
   const trade = lite ? { show() {}, hide() {}, symbolChanged() {}, chartDrawn() {}, priceChanged() {}, modeChanged() {}, bookChanged() {}, fill() {}, claims() { return false; } }
     : mountTrade(tradeRoot, { api, venue: () => st.venue, symbol: () => st.symbol, lastPrice, mode,
+      pairOf: () => (st.venue === "forex" ? (st.catalog.forex || []).find((/** @type {any} */ c) => c.symbol === st.symbol) || null : null),
       decimals: () => st.decimals, money: (v) => money(v), onBook: (book) => paper.setBook(book), bars: () => st.bars,
       chart: () => (st.main && st.price ? { main: st.main, price: st.price, box: mainBox } : null) });
   const replay = lite ? { active: () => false, toggleSetup() {}, picked() {}, changeTf: async () => false, chartDrawn() {}, claims() { return false; },
@@ -371,7 +372,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
     }
     segment(typeSeg, TYPES, st.type, (key) => { st.type = key; renderControls(); save(); draw(); });
     symbolInput.value = st.blind ? "" : st.symbol;
-    symbolInput.placeholder = st.venue === "crypto" ? "BTCUSDT" : st.venue === "forex" ? "USDINR, EURUSD" : "RELIANCE, NIFTY";
+    symbolInput.placeholder = st.venue === "crypto" ? "BTCUSDT" : st.venue === "forex" ? "XAUUSD (gold), USDINR, EURUSD" : "RELIANCE, NIFTY";
     const list = !st.catalog ? [] : st.venue === "crypto" ? st.catalog.crypto.map((/** @type {any} */ c) => [c.symbol, `${c.name} (${c.coin})`])
       : st.venue === "forex" ? (st.catalog.forex || []).map((/** @type {any} */ c) => [c.symbol, c.name])
       : st.venue === "imported" ? st.catalog.imports.map((/** @type {any} */ i) => [i.symbol, `${i.rows} ${i.candle} candles`])
