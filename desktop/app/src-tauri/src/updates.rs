@@ -240,7 +240,7 @@ fn ask(app: &AppHandle, view: UpdateView) {
     let mut dialog = app
         .dialog()
         .message(text)
-        .title(format!("TradeSetu {} is available", view.version))
+        .title(format!("{} {} is available", app.package_info().name, view.version))
         .kind(MessageDialogKind::Info)
         .buttons(MessageDialogButtons::YesNoCancelCustom(UPDATE_NOW.into(), ON_CLOSE.into(), LATER.into()));
     if let Some(window) = app.get_webview_window("main") {
@@ -269,7 +269,7 @@ pub fn check_from_menu(app: &AppHandle) {
                 let version = app.package_info().version.to_string();
                 app.dialog()
                     .message(format!("You have the latest version ({version})."))
-                    .title("TradeSetu is up to date")
+                    .title(format!("{} is up to date", app.package_info().name))
                     .show(|_| {});
             }
             Err(err) => {
