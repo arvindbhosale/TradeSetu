@@ -52,6 +52,7 @@ def main(argv: list[str] | None = None) -> None:
     app = create_app()
     _resume_kite(app, f"http://127.0.0.1:{port}/broker/callback")
     app.state.algos.start()
+    app.state.scalper.start()
     app.state.sectors.start()
     app.state.price_alerts.start()
     _start_indices(app)
@@ -175,6 +176,7 @@ def serve_hosted(host: str, port: int) -> None:
     app = create_app(settings=settings, auth=auth, allowed_hosts=hosts,
                      kite_proxy=kite_url.rsplit("/", 1)[0] if kite_url else None)
     app.state.algos.start()
+    app.state.scalper.start()
     app.state.sectors.start()
     app.state.price_alerts.start()
     _start_indices(app)

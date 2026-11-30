@@ -314,8 +314,7 @@ class KiteDirect:
             return self.place_order(args)
         if tool == "modify_order":
             variety, order_id = args.pop("variety", "regular"), args.pop("order_id", "")
-            self._pace("orders", 10)
-            return self.request("PUT", f"/orders/{variety}/{order_id}", form=_form(args))
+            return self.modify_order(order_id, variety, **args)
         if tool == "cancel_order":
             return self.cancel_order(args.get("order_id"), args.get("variety", "regular"))
         if tool == "place_gtt_order":
@@ -375,6 +374,11 @@ class KiteDirect:
         variety = args.pop("variety", None) or "regular"
         self._pace("orders", 10)
         return self.request("POST", f"/orders/{variety}", form=_form(args))
+
+    def modify_order(self, order_id: str, variety: str = "regular", **changes):
+        """Change a working order (price, trigger, type, quantity), as kite-mcp-server's ``modify_order``."""
+        self._pace("orders", 10)
+        return self.request("PUT", f"/orders/{variety or 'regular'}/{order_id}", form=_form(changes))
 
     def cancel_order(self, order_id: str, variety: str = "regular"):
         self._pace("orders", 10)

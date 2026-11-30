@@ -6,7 +6,7 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy
 
 hidden = []
 for pkg in ("desk", "tradingagents", "cli", "uvicorn", "langchain_core", "langchain_openai",
-            "langchain_anthropic", "langchain_google_genai", "langgraph", "mcp", "webauthn"):
+            "langchain_anthropic", "langchain_google_genai", "langgraph", "mcp", "webauthn", "websockets"):
     hidden += collect_submodules(pkg, filter=lambda name: not {"tests", "dev"} & set(name.split(".")))
 
 datas = collect_data_files("desk") + collect_data_files("cli") + collect_data_files("tradingagents")

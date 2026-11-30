@@ -1,0 +1,1048 @@
+// @ts-check
+// Pro Scalper: trade index and stock options, futures and shares from the underlying's chart. The desk does the
+// work (orders at the best bid/ask, stoploss/target watching, index triggers, the exchange safety stoploss, the
+// risk limits: desk/scalper.py); this screen shows it and sends what you press. Prices come from Kite's live
+// stream (../livefeed.js) and, without it, from the desk every few seconds.
+
+import { mergeTrade } from "/static/chartdesk/feeds.js";
+import { currentStatus, onStatus, subscribe } from "/static/livefeed.js";
+
+const LWC = /** @type {any} */ (window).LightweightCharts;
+const TOKEN = /** @type {HTMLMetaElement|null} */ (document.querySelector('meta[name="desk-token"]'))?.content || "";
+const IST = 19800;
+const nf2 = new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const nf0 = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 });
+const f2 = (v) => (v == null || Number.isNaN(v) ? "–" : nf2.format(v));
+const rs = (v, dp = 0) => (v == null ? "–" : (v < 0 ? "−" : "") + "₹" + (dp ? nf2 : nf0).format(Math.abs(v)));
+const signed = (v) => (v == null ? "–" : (v > 0 ? "+" : v < 0 ? "−" : "") + "₹" + nf0.format(Math.abs(v)));
+const lakh = (v) => (v == null ? "–" : v >= 1e5 ? (v / 1e5).toFixed(1) + " L" : nf0.format(v));
+const TFS = [["1m", "1m"], ["5m", "5m"], ["15m", "15m"]];
+const DEFAULT_KEYS = {
+  buy_ce: "Shift+ArrowUp", buy_pe: "Shift+ArrowDown", sell_ce: "Alt+Shift+ArrowUp", sell_pe: "Alt+Shift+ArrowDown",
+  ce_down: "[", ce_up: "]", pe_down: ";", pe_up: "'", lots_up: "+", lots_down: "-", reverse: "r", exit_all: "x x",
+  cancel: "Escape",
+};
+const KEY_LABEL = { buy_ce: "Buy CE", buy_pe: "Buy PE", sell_ce: "Sell CE", sell_pe: "Sell PE", ce_down: "CE strike down",
+  ce_up: "CE strike up", pe_down: "PE strike down", pe_up: "PE strike up", lots_up: "More lots", lots_down: "Fewer lots",
+  reverse: "Reverse the last trade", exit_all: "Exit all", cancel: "Cancel waiting orders" };
+const UNIT_LABEL = { points: "Index points", premium: "Premium", rupees: "₹" };
+
+// -- small helpers ---------------------------------------------------------------------------------------------
+
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k === "text") el.textContent = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) if (c != null && c !== false) el.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return el;
+}
+const $ = (sel, root = document) => /** @type {HTMLElement} */ (root.querySelector(sel));
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+async function api(path, { method = "GET", body } = /** @type {any} */ ({})) {
+  let response;
+  try {
+    response = await fetch("/api" + path, { method, headers: { "X-Desk-Token": TOKEN, ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined });
+  } catch (err) { throw new Error("The desk is not answering."); }
+  let payload = null;
+  try { payload = await response.json(); } catch (err) { /* empty */ }
+  if (!response.ok) {
+    const list = payload && Array.isArray(payload.errors) ? payload.errors.join(" ") : "";
+    throw new Error(list || (payload && (payload.error || payload.detail)) || `Request failed (${response.status})`);
+  }
+  return payload;
+}
+
+function store(key, value) { try { localStorage.setItem("ps:" + key, JSON.stringify(value)); } catch (err) { /* private window */ } }
+function recall(key, fallback) {
+  try { const v = localStorage.getItem("ps:" + key); return v == null ? fallback : JSON.parse(v); } catch (err) { return fallback; }
+}
+
+// -- state ------------------------------------------------------------------------------------------------------
+
+const S = {
+  host: /** @type {HTMLElement|null} */ (null), shown: false,
+  mode: "paper", under: recall("under", "NIFTY"), expiry: "",
+  unit: recall("unit", "points"), stop: recall("stop", "20"), target: recall("target", "40"),
+  tf: recall("tf", "1m"), chartOn: "spot",
+  legs: { ce: { follow: true, otm: 0, strike: null, lots: 1 }, pe: { follow: true, otm: 0, strike: null, lots: 1 } },
+  futLots: 1, stockQty: 1, active: "ce",
+  underlyings: /** @type {any} */ (null), chain: /** @type {any} */ (null), view: /** @type {any} */ (null),
+  quotes: /** @type {Record<string, any>} */ ({}), spot: /** @type {number|null} */ (null),
+  stream: currentStatus(), unsubs: /** @type {(() => void)[]} */ ([]), subKeys: "",
+  chart: /** @type {any} */ (null), series: /** @type {any} */ (null), bars: /** @type {any[]} */ ([]), barInfo: /** @type {any} */ (null),
+  lines: /** @type {any[]} */ ([]), drag: /** @type {any} */ (null), pickLevel: false,
+  timers: /** @type {any[]} */ ([]), dirty: false, paintedAtm: /** @type {number|null} */ (null), lastX: 0, busy: false, chainAt: 0,
+};
+
+// -- building the screen -------------------------------------------------------------------------------------------
+
+function build(host) {
+  host.replaceChildren(h("div", { class: "ps" },
+    h("div", { class: "ps-top" },
+      h("div", { class: "ps-chips", id: "ps-unders" }),
+      h("span", { class: "grow" }),
+      h("span", { class: "pill", id: "ps-stream", text: "Connecting…" }),
+      h("span", { class: "pill ps-desk-only", id: "ps-clock" }),
+      h("button", { type: "button", id: "ps-arm", class: "primary" }),
+      h("button", { type: "button", id: "ps-settings-open", text: "Settings" })),
+    h("div", { id: "ps-banner" }),
+    h("div", { class: "ps-box ps-risk", id: "ps-risk" }),
+    h("div", { class: "ps-grid" },
+      h("section", { class: "ps-box ps-chart" },
+        h("div", { class: "ps-chead" },
+          h("span", { class: "sym", id: "ps-sym" }), h("span", { class: "px num", id: "ps-px" }), h("span", { class: "num", id: "ps-chg" }),
+          h("span", { class: "grow" }),
+          h("div", { class: "seg small", id: "ps-tf" }, ...TFS.map(([v, t]) => h("button", { type: "button", "data-tf": v, text: t }))),
+          h("div", { class: "seg small", id: "ps-on" },
+            h("button", { type: "button", "data-on": "spot", text: "Spot" }), h("button", { type: "button", "data-on": "future", text: "Future" }))),
+        h("div", { class: "ps-chartbox", id: "ps-chart" }),
+        h("div", { class: "ps-chartnote", id: "ps-chartnote" })),
+      h("aside", { class: "ps-panel" },
+        h("div", { class: "ps-box" },
+          h("div", { class: "row between" }, h("span", { class: "lbl", text: "Expiry" }), h("select", { id: "ps-expiry", "aria-label": "Expiry" })),
+          leg("ce"), leg("pe"),
+          h("div", { class: "ps-fut", id: "ps-fut" }),
+          h("div", { class: "row between", style: "margin-top:10px" }, h("span", { class: "lbl", text: "Stoploss & target in" }),
+            h("div", { class: "seg small", id: "ps-unit" }, ...Object.entries(UNIT_LABEL).map(([u, t]) => h("button", { type: "button", "data-unit": u, text: t })))),
+          h("div", { class: "ps-slt" },
+            h("label", {}, h("span", { id: "ps-stop-l" }), h("input", { type: "number", id: "ps-stop", min: "0", step: "any", inputmode: "decimal" })),
+            h("label", {}, h("span", { id: "ps-target-l" }), h("input", { type: "number", id: "ps-target", min: "0", step: "any", inputmode: "decimal" }))),
+          h("div", { class: "hint", id: "ps-safety", style: "margin:7px 0 0" }),
+          h("div", { class: "ps-ticket num", id: "ps-ticket" })),
+        h("div", { class: "ps-box" },
+          h("div", { class: "row between", style: "margin-bottom:4px" }, h("span", { class: "lbl", text: "Option chain · click a price to pick it" }),
+            h("span", { class: "muted", id: "ps-chain-note", style: "font-size:11px" })),
+          h("div", { class: "ps-chainwrap" }, h("table", { class: "ps-chain num" },
+            h("thead", {}, h("tr", {}, h("th", { text: "CE OI" }), h("th", { text: "CE" }), h("th", { style: "text-align:center", text: "Strike" }),
+              h("th", { text: "PE" }), h("th", { text: "PE OI" }))),
+            h("tbody", { id: "ps-chain" })))))),
+    h("section", { class: "ps-box" },
+      h("div", { class: "row between", style: "margin-bottom:4px" },
+        h("span", { class: "lbl", id: "ps-pos-title" }),
+        h("div", { class: "row" },
+          h("button", { type: "button", id: "ps-cancel" }, "Cancel waiting orders", h("span", { class: "ps-key", text: "Esc" })),
+          h("button", { type: "button", id: "ps-reverse" }, "Reverse", h("span", { class: "ps-key", text: "R" })),
+          h("button", { type: "button", id: "ps-exitall", class: "ps-bigx" }, "Exit all", h("span", { class: "ps-key", text: "X X" })))),
+      h("table", { class: "ps-table positions num" },
+        h("thead", {}, h("tr", {}, ...["Contract", "Side", "Lots", "Avg", "Price", "Stoploss", "Target", "P&L after charges", ""].map((t) => h("th", { text: t })))),
+        h("tbody", { id: "ps-positions" })),
+      h("div", { class: "ps-cards", id: "ps-poscards" }),
+      h("div", { id: "ps-working" }),
+      h("div", { class: "ps-keys", id: "ps-keys" })),
+    h("section", { class: "ps-box" },
+      h("div", { class: "row between" }, h("span", { class: "lbl", text: "Buy or sell when the index reaches a level" }),
+        h("span", { class: "muted", style: "font-size:11.5px", text: "The desk watches every tick and places the order once. Waiting levels end at the square-off time." })),
+      h("div", { class: "ps-trig", style: "margin-top:8px" },
+        h("label", {}, "What", h("select", { id: "ps-t-what" },
+          ...[["ce:buy", "Buy CE"], ["pe:buy", "Buy PE"], ["ce:sell", "Sell CE"], ["pe:sell", "Sell PE"], ["fut:buy", "Buy future"], ["fut:sell", "Sell future"]]
+            .map(([v, t]) => h("option", { value: v, text: t })))),
+        h("label", {}, "When it crosses", h("input", { type: "number", id: "ps-t-level", step: "any", inputmode: "decimal" })),
+        h("label", {}, h("span", {}, " "), h("button", { type: "button", id: "ps-t-pick", text: "Pick on chart" })),
+        h("label", {}, "Strike", h("select", { id: "ps-t-strike" }, h("option", { value: "atm", text: "ATM then (as picked)" }), h("option", { value: "fixed", text: "The strike picked now" }))),
+        h("label", {}, "Lots", h("input", { type: "number", id: "ps-t-lots", min: "1", step: "1", value: "1" })),
+        h("label", {}, "Most I'll pay", h("input", { type: "number", id: "ps-t-cap", min: "0", step: "any", placeholder: "no limit" })),
+        h("label", {}, "Confirm on", h("select", { id: "ps-t-confirm" }, h("option", { value: "", text: "As in Settings" }),
+          h("option", { value: "touch", text: "First touch" }), h("option", { value: "close1m", text: "1-minute close" }))),
+        h("label", {}, h("span", {}, " "), h("button", { type: "button", id: "ps-t-add", class: "primary", text: "Add" }))),
+      h("div", { class: "hint", id: "ps-t-note", style: "margin:6px 0 0" }),
+      h("div", { id: "ps-triggers" })),
+    h("section", { class: "ps-box" },
+      h("div", { class: "row between" }, h("span", { class: "lbl", text: "Closed today" }), h("span", { class: "muted", id: "ps-stats", style: "font-size:12px" })),
+      h("div", { id: "ps-closed" }))));
+  wire();
+}
+
+function leg(kind) {
+  const name = kind === "ce" ? "CALL (CE)" : "PUT (PE)", K = kind.toUpperCase();
+  return h("div", { class: `ps-leg ${kind}`, id: `ps-leg-${kind}` },
+    h("div", { class: "row between" }, h("h3", { text: name }),
+      h("div", { class: "seg small", "data-follow": kind },
+        h("button", { type: "button", "data-v": "1", text: "Follow ATM" }), h("button", { type: "button", "data-v": "0", text: "Fixed strike" }))),
+    h("div", { class: "row between", style: "margin-top:7px" },
+      h("div", { class: "ps-step strike" }, h("button", { type: "button", "data-strike": `${kind}:-1`, "aria-label": `${K} strike down`, text: "−" }),
+        h("span", { class: "num", id: `ps-${kind}-strike` }), h("button", { type: "button", "data-strike": `${kind}:1`, "aria-label": `${K} strike up`, text: "+" })),
+      h("div", { class: "ps-step" }, h("button", { type: "button", "data-lots": `${kind}:-1`, "aria-label": "Fewer lots", text: "−" }),
+        h("span", { class: "num", id: `ps-${kind}-lots` }), h("button", { type: "button", "data-lots": `${kind}:1`, "aria-label": "More lots", text: "+" }))),
+    h("div", { class: "ps-quote num", id: `ps-${kind}-quote` }),
+    h("div", { class: "ps-act" },
+      h("button", { type: "button", class: "ps-buy", "data-order": `${kind}:buy` }, `Buy ${K}`, h("span", { class: "ps-key", text: kind === "ce" ? "Shift ↑" : "Shift ↓" })),
+      h("button", { type: "button", class: "ps-sell", "data-order": `${kind}:sell` }, `Sell ${K}`)));
+}
+
+function wire() {
+  const host = /** @type {HTMLElement} */ (S.host);
+  host.addEventListener("click", (e) => {
+    const t = /** @type {HTMLElement} */ (e.target).closest("button,td[data-pick]");
+    if (!t) return;
+    const d = /** @type {HTMLElement} */ (t).dataset;
+    if (d.under) setUnder(d.under);
+    else if (d.tf) { S.tf = d.tf; store("tf", S.tf); loadChart(); paintSegs(); }
+    else if (d.on) { S.chartOn = d.on; loadChart(); paintSegs(); }
+    else if (d.unit) { S.unit = d.unit; store("unit", S.unit); paintSegs(); paintInputs(); ticket(); }
+    else if (d.v && t.parentElement && t.parentElement.dataset.follow) setFollow(t.parentElement.dataset.follow, d.v === "1");
+    else if (d.strike) { const [k, n] = d.strike.split(":"); stepStrike(k, +n); }
+    else if (d.lots) { const [k, n] = d.lots.split(":"); stepLots(k, +n); }
+    else if (d.order) { const [k, a] = d.order.split(":"); place(k, a); }
+    else if (d.pick) pickFromChain(d.pick, +(d.strike || 0));
+    else if (d.exit) act(`/scalper/positions/${d.exit}/exit`, {}, "Exit sent.");
+    else if (d.reverse) act(`/scalper/positions/${d.reverse}/reverse`, {}, "Reversed.");
+    else if (d.untrigger) act(`/scalper/triggers/${d.untrigger}`, null, "Trigger cancelled.", "DELETE");
+  });
+  $("#ps-arm", host).addEventListener("click", armClicked);
+  $("#ps-settings-open", host).addEventListener("click", openSettings);
+  $("#ps-exitall", host).addEventListener("click", () => exitAll());
+  $("#ps-cancel", host).addEventListener("click", () => act("/scalper/cancel-orders", { mode: S.mode }, "Waiting orders cancelled."));
+  $("#ps-reverse", host).addEventListener("click", () => reverseLast());
+  $("#ps-expiry", host).addEventListener("change", (e) => { S.expiry = /** @type {HTMLSelectElement} */ (e.target).value; loadChain(); });
+  const stop = /** @type {HTMLInputElement} */ ($("#ps-stop", host)), target = /** @type {HTMLInputElement} */ ($("#ps-target", host));
+  stop.addEventListener("input", () => { S.stop = stop.value; store("stop", S.stop); ticket(); });
+  target.addEventListener("input", () => { S.target = target.value; store("target", S.target); ticket(); });
+  $("#ps-t-add", host).addEventListener("click", addTrigger);
+  $("#ps-t-pick", host).addEventListener("click", () => { S.pickLevel = !S.pickLevel; paintPick(); });
+  document.addEventListener("keydown", onKey, true);
+}
+
+// -- loading ----------------------------------------------------------------------------------------------------------
+
+async function loadUnderlyings() {
+  try { S.underlyings = await api("/scalper/underlyings"); } catch (err) { S.underlyings = { indices: [], stocks: [], error: err.message }; }
+  const box = $("#ps-unders");
+  const main = (S.underlyings.indices || []).filter((u) => u.main);
+  const list = h("datalist", { id: "ps-stock-list" }, ...(S.underlyings.stocks || []).map((s) => h("option", { value: s.name })));
+  const input = /** @type {HTMLInputElement} */ (h("input", { type: "text", list: "ps-stock-list", placeholder: "Stock or index…", "aria-label": "Stock or index" }));
+  input.addEventListener("change", () => { const v = input.value.trim().toUpperCase(); if (v) { setUnder(v); input.value = ""; } });
+  box.replaceChildren(...main.map((u) => h("button", { type: "button", "data-under": u.name, text: u.name })), input, list);
+  if (!main.length && !(S.underlyings.stocks || []).length) {
+    banner("warn", "No F&O contracts yet. Open F&O expiries and press Refresh with Kite logged in, then come back.");
+  }
+  paintSegs();
+}
+
+async function loadChain(recentre = false) {
+  if (!S.under) return;
+  try {
+    const q = new URLSearchParams({ name: S.under, expiry: S.expiry || "", around: "10" });
+    const chain = await api("/scalper/chain?" + q);
+    const changed = !S.chain || S.chain.underlying !== chain.underlying || S.chain.spot_key !== chain.spot_key;
+    S.chain = chain; S.expiry = chain.expiry; S.chainAt = Date.now();
+    chain.rows.forEach((r) => ["ce", "pe"].forEach((k) => { if (r[k] && r[k].ltp && !S.quotes[r[k].key]) S.quotes[r[k].key] = { ...r[k] }; }));
+    if (chain.future && chain.future.ltp && !S.quotes[chain.future.key]) S.quotes[chain.future.key] = { ...chain.future };
+    if (chain.spot && (!S.spot || recentre)) S.spot = chain.spot;
+    const sel = /** @type {HTMLSelectElement} */ ($("#ps-expiry"));
+    sel.replaceChildren(...chain.expiries.map((e) => h("option", { value: e, text: expiryLabel(e), selected: e === chain.expiry })));
+    if (changed) { loadChart(); }
+    follow();
+    banner();
+  } catch (err) {
+    S.chain = null;
+    banner("bad", err.message);
+  }
+  paintAll();
+}
+
+function expiryLabel(date) {
+  const d = new Date(date + "T00:00:00+05:30"), days = Math.round((d.getTime() - Date.now()) / 864e5);
+  return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) + (days >= 0 ? ` · ${days} day${days === 1 ? "" : "s"}` : "");
+}
+
+async function loadView() {
+  if (S.busy) return;
+  S.busy = true;
+  try { S.view = await api("/scalper?mode=" + S.mode); } catch (err) { banner("bad", err.message); }
+  S.busy = false;
+  paintView();
+  follow();
+}
+
+// -- the live prices -------------------------------------------------------------------------------------------------
+
+function wantedKeys() {
+  const keys = new Set();
+  if (S.chain) {
+    keys.add(S.chain.spot_key);
+    if (S.chain.future) keys.add(S.chain.future.key);
+    S.chain.rows.forEach((r) => ["ce", "pe"].forEach((k) => r[k] && keys.add(r[k].key)));
+  }
+  ((S.view && S.view.positions) || []).forEach((p) => { keys.add(p.key); keys.add(p.spot_key); });
+  ((S.view && S.view.triggers) || []).filter((t) => t.state === "waiting").forEach((t) => keys.add(t.spot_key));
+  return [...keys].filter(Boolean).sort();
+}
+
+function follow() {
+  if (!S.shown) return;
+  const keys = wantedKeys(), sig = keys.join("|");
+  if (sig === S.subKeys) return;
+  S.subKeys = sig;
+  S.unsubs.forEach((u) => u()); S.unsubs = [];
+  if (keys.length) S.unsubs.push(subscribe(keys, onTick));
+}
+
+function onTick(tick, key) {
+  S.quotes[key] = { ...(S.quotes[key] || {}), ...tick };
+  if (S.chain && key === S.chain.spot_key) S.spot = tick.ltp;
+  if (S.barInfo && key === chartKey() && tick.ltp > 0) {
+    const time = Math.floor((tick.at || Date.now()) / 1000) + IST;
+    const bar = mergeTrade(S.bars, time, tick.ltp, 0, S.barInfo.seconds, S.barInfo.anchor);
+    if (bar && S.series) S.series.update(bar);
+  }
+  if (!S.dirty) { S.dirty = true; requestAnimationFrame(() => { S.dirty = false; paintLive(); }); }
+}
+
+/** Without the stream: the chain (with its prices) and the spot from the desk every few seconds. */
+async function pollPrices() {
+  if (!S.shown || !S.chain || S.stream.state === "live") return;
+  if (Date.now() - S.chainAt > 4000) {
+    try {
+      const q = new URLSearchParams({ name: S.under, expiry: S.expiry || "", around: "10" });
+      const chain = await api("/scalper/chain?" + q);
+      if (chain.underlying !== S.chain.underlying) return;
+      S.chain = chain; S.chainAt = Date.now();
+      chain.rows.forEach((r) => ["ce", "pe"].forEach((k) => { if (r[k] && r[k].ltp) S.quotes[r[k].key] = { ...r[k] }; }));
+      if (chain.future && chain.future.ltp) S.quotes[chain.future.key] = { ...chain.future };
+      if (chain.spot) { S.spot = chain.spot; onTick({ ltp: chain.spot, at: Date.now() }, chain.spot_key); }
+    } catch (err) { /* shown by the stream pill */ }
+  }
+  paintLive();
+}
+
+// -- the chart ----------------------------------------------------------------------------------------------------------
+
+function chartKey() {
+  if (!S.chain) return "";
+  return S.chartOn === "future" && S.chain.future ? S.chain.future.key : S.chain.spot_key;
+}
+
+function makeChart() {
+  const box = $("#ps-chart");
+  if (S.chart || !LWC) return;
+  S.chart = LWC.createChart(box, {
+    autoSize: true,
+    layout: { background: { color: css("--surface") }, textColor: css("--text2"), fontSize: 11 },
+    grid: { vertLines: { color: css("--line") }, horzLines: { color: css("--line") } },
+    rightPriceScale: { borderColor: css("--line") },
+    timeScale: { borderColor: css("--line"), timeVisible: true, secondsVisible: false, rightOffset: 6 },
+    crosshair: { mode: LWC.CrosshairMode.Normal },
+  });
+  S.series = S.chart.addCandlestickSeries({ upColor: css("--good"), downColor: css("--bad"), borderVisible: false,
+    wickUpColor: css("--good"), wickDownColor: css("--bad") });
+  S.chart.subscribeClick((param) => {
+    if (!S.pickLevel || !param.point) return;
+    const price = S.series.coordinateToPrice(param.point.y);
+    if (price) { /** @type {HTMLInputElement} */ ($("#ps-t-level")).value = String(Math.round(price * 20) / 20); }
+    S.pickLevel = false; paintPick();
+  });
+  box.addEventListener("pointerdown", dragStart);
+  box.addEventListener("pointermove", dragMove);
+  window.addEventListener("pointerup", dragEnd);
+}
+
+async function loadChart() {
+  if (!S.chain || !S.shown) return;
+  makeChart();
+  const key = chartKey();
+  $("#ps-sym").textContent = key.split(":")[1] + (S.chartOn === "future" ? "" : (S.chain.stock ? "" : " · index"));
+  try {
+    const q = new URLSearchParams({ venue: "india", symbol: key, tf: S.tf });
+    const info = await api("/md/candles?" + q);
+    if (key !== chartKey()) return;
+    S.barInfo = info; S.bars = info.candles.slice();
+    S.series.setData(S.bars);
+    S.series.applyOptions({ priceFormat: { type: "price", precision: 2, minMove: 0.05 } });
+    S.chart.timeScale().scrollToRealTime();
+    $("#ps-chartnote").textContent = "";
+  } catch (err) {
+    S.barInfo = null; S.bars = []; S.series.setData([]);
+    $("#ps-chartnote").textContent = "Chart: " + err.message;
+  }
+  paintLines();
+}
+
+/** The price lines: each open trade's entry, stoploss and target (when set in index points), and waiting levels. */
+function paintLines() {
+  if (!S.series || S.drag) return;
+  S.lines.forEach((l) => S.series.removePriceLine(l.line)); S.lines = [];
+  if (!S.view || !S.chain) return;
+  const key = chartKey(), notes = [];
+  const add = (price, color, title, style, drag) => {
+    const line = S.series.createPriceLine({ price, color, lineWidth: 2, lineStyle: style, axisLabelVisible: true, title });
+    S.lines.push({ line, price, ...drag });
+  };
+  for (const p of S.view.positions) {
+    if (p.spot_key !== key) continue;
+    const name = `${p.side === "long" ? "Bought" : "Sold"} ${shortName(p)}`;
+    if (p.entry_spot) add(p.entry_spot, css("--accent"), name, LWC.LineStyle.Solid, null);
+    if (p.stop && p.stop.unit === "points" && p.stop_level != null) add(p.stop_level, css("--bad"), "Stoploss", LWC.LineStyle.Dashed, { pos: p.id, what: "stop" });
+    if (p.target && p.target.unit === "points" && p.target_level != null) add(p.target_level, css("--good"), "Target", LWC.LineStyle.Dashed, { pos: p.id, what: "target" });
+    notes.push(`${shortName(p)}: drag the stoploss or target line to move it`);
+  }
+  for (const t of S.view.triggers) {
+    if (t.state !== "waiting" || t.spot_key !== key) continue;
+    add(t.level, css("--s4"), `${t.action === "buy" ? "Buy" : "Sell"} ${t.kind.toUpperCase()} ${t.direction} ${f2(t.level)}`, LWC.LineStyle.Dotted, { trig: t.id });
+  }
+  if (S.chartOn === "future" && S.view.positions.some((p) => p.stop && p.stop.unit === "points")) notes.push("Index-point stoplosses are drawn on the Spot chart.");
+  if (S.barInfo) $("#ps-chartnote").textContent = notes.join(" · ");
+}
+
+function dragStart(e) {
+  if (!S.series || !S.lines.length) return;
+  const rect = /** @type {HTMLElement} */ (e.currentTarget).getBoundingClientRect(), y = e.clientY - rect.top;
+  const hit = S.lines.find((l) => (l.pos || l.trig) && Math.abs(S.series.priceToCoordinate(l.price) - y) < 8);
+  if (!hit) return;
+  S.drag = { ...hit, top: rect.top };
+  S.chart.applyOptions({ handleScroll: false, handleScale: false });
+  $("#ps-chart").classList.add("dragging");
+  e.preventDefault();
+}
+
+function dragMove(e) {
+  if (!S.drag) return;
+  const price = S.series.coordinateToPrice(e.clientY - S.drag.top);
+  if (price == null) return;
+  S.drag.price = Math.round(price * 20) / 20;
+  S.drag.line.applyOptions({ price: S.drag.price });
+}
+
+async function dragEnd() {
+  if (!S.drag) return;
+  const d = S.drag; S.drag = null;
+  S.chart.applyOptions({ handleScroll: true, handleScale: true });
+  $("#ps-chart").classList.remove("dragging");
+  try {
+    if (d.pos) await api(`/scalper/positions/${d.pos}/levels`, { method: "PUT", body: { [d.what]: d.price } });
+    else if (d.trig) await api(`/scalper/triggers/${d.trig}`, { method: "PUT", body: { level: d.price } });
+    toast(`Moved to ${f2(d.price)}.`, "good");
+  } catch (err) { toast(err.message, "bad"); }
+  loadView();
+}
+
+// -- strikes, lots, picks -----------------------------------------------------------------------------------------------
+
+function strikes() { return S.chain ? S.chain.rows.map((r) => r.strike) : []; }
+function atmStrike() {
+  const list = strikes();
+  if (!list.length) return null;
+  const spot = S.spot || S.chain.spot;
+  return spot ? list.reduce((a, b) => (Math.abs(b - spot) < Math.abs(a - spot) ? b : a)) : S.chain.atm;
+}
+function legStrike(kind) {
+  const leg = S.legs[kind], list = strikes(), atm = atmStrike();
+  if (!list.length || atm == null) return null;
+  if (!leg.follow && leg.strike != null) return leg.strike;
+  const at = list.indexOf(atm), i = kind === "ce" ? at + leg.otm : at - leg.otm;
+  return list[Math.max(0, Math.min(list.length - 1, i))];
+}
+function legContract(kind) {
+  const strike = legStrike(kind);
+  const row = S.chain && S.chain.rows.find((r) => r.strike === strike);
+  return row ? row[kind] : null;
+}
+function setFollow(kind, on) {
+  const leg = S.legs[kind];
+  if (!on) leg.strike = legStrike(kind);
+  leg.follow = on;
+  if (on) { leg.otm = 0; leg.strike = null; }
+  S.active = kind; paintAll();
+}
+function stepStrike(kind, n) {
+  const leg = S.legs[kind];
+  S.active = kind;
+  if (leg.follow) leg.otm += kind === "ce" ? n : -n;
+  else {
+    const list = strikes(), at = list.indexOf(leg.strike);
+    leg.strike = list[Math.max(0, Math.min(list.length - 1, (at < 0 ? list.indexOf(atmStrike()) : at) + n))];
+  }
+  paintAll();
+}
+function stepLots(kind, n) {
+  S.active = kind;
+  const cap = (S.view && S.view.prefs.max_lots_per_order) || 50;
+  if (kind === "fut") S.futLots = Math.max(1, Math.min(cap, S.futLots + n));
+  else if (kind === "stock") S.stockQty = Math.max(1, S.stockQty + n);
+  else S.legs[kind].lots = Math.max(1, Math.min(cap, S.legs[kind].lots + n));
+  paintAll();
+}
+function pickFromChain(kind, strike) {
+  const leg = S.legs[kind];
+  leg.follow = false; leg.strike = strike; S.active = kind;
+  paintAll();
+}
+function otmLabel(kind) {
+  const leg = S.legs[kind];
+  if (!leg.follow) return "fixed";
+  const n = leg.otm;
+  return n === 0 ? "ATM" : n > 0 ? `OTM ${n}` : `ITM ${-n}`;
+}
+function shortName(p) {
+  if (p.kind === "ce" || p.kind === "pe") return `${(p.tradingsymbol || "").replace(/\d{2}[A-Z0-9]{3}\d+(CE|PE)$/, "")} ${nf0.format(p.strike)} ${p.kind.toUpperCase()}`.trim();
+  return p.tradingsymbol;
+}
+
+// -- orders -------------------------------------------------------------------------------------------------------------
+
+function levelSpec(value) {
+  const v = parseFloat(value);
+  return v > 0 ? { unit: S.unit, value: v } : null;
+}
+
+function orderBody(kind, action) {
+  if (!S.chain) throw new Error("Pick an underlying first.");
+  let contract, lots;
+  if (kind === "fut") { contract = S.chain.future; lots = S.futLots; if (!contract) throw new Error("No future for this underlying."); }
+  else if (kind === "stock") { contract = { key: S.chain.spot_key }; lots = S.stockQty; }
+  else { contract = legContract(kind); lots = S.legs[kind].lots; if (!contract) throw new Error(`No ${kind.toUpperCase()} at that strike.`); }
+  return { mode: S.mode, kind, key: contract.key, action, lots, spot_key: S.chain.spot_key,
+    stop: levelSpec(S.stop), target: levelSpec(S.target) };
+}
+
+async function place(kind, action, fromKey = false) {
+  let body;
+  try { body = orderBody(kind, action); } catch (err) { toast(err.message, "bad"); return; }
+  if (!S.view || !S.view.armed) { toast(`Arm Pro Scalper for ${S.mode} trading first (the button at the top).`, "bad"); return; }
+  if (S.view.prefs.confirm_orders) {
+    const ok = await confirmOrder(body);
+    if (!ok) return;
+  }
+  try {
+    const out = await api("/scalper/order", { method: "POST", body });
+    if (out.position) toast(`${action === "buy" ? "Bought" : "Sold"} ${out.position.quantity} ${out.position.tradingsymbol} at ${f2(out.position.avg)}.`, "good");
+    else if (out.working) toast(`${out.working.side === "BUY" ? "Buying" : "Selling"} ${out.working.quantity} ${out.working.tradingsymbol} at ${f2(out.working.price)}…`);
+  } catch (err) { toast(err.message, "bad"); }
+  if (fromKey) flash(kind, action);
+  loadView();
+}
+
+function flash(kind, action) {
+  const btn = S.host && S.host.querySelector(`[data-order="${kind}:${action}"]`);
+  if (btn) { btn.animate([{ filter: "brightness(1.6)" }, { filter: "none" }], { duration: 300 }); }
+}
+
+async function confirmOrder(body) {
+  let t;
+  try { t = await api("/scalper/ticket", { method: "POST", body }); } catch (err) { toast(err.message, "bad"); return false; }
+  if (!t.price) { toast(`No price for ${body.key.split(":")[1]} right now. Not sent.`, "bad"); return false; }
+  return dialog(`${body.action === "buy" ? "Buy" : "Sell"} ${t.quantity} ${body.key.split(":")[1]}`, [
+    h("p", { class: "num" }, `${t.lots} lot${t.lots === 1 ? "" : "s"} · ${body.mode === "live" ? "LIVE" : "paper"} · limit at about ${f2(t.price)}`),
+    h("p", { class: "num muted" }, `Value ${rs(t.value)} · charges for the round trip ≈ ${rs(t.charges, 2)} · breakeven ${f2(t.breakeven)} a share` +
+      (t.margin ? ` · margin ${rs(t.margin)}` : "") + (t.parts > 1 ? ` · sent in ${t.parts} parts (freeze limit)` : "")),
+    t.blocks && t.blocks.length ? h("div", { class: "error", text: t.blocks.join(" ") }) : null,
+    h("p", { class: "hint", text: "Turn this question off in Pro Scalper → Settings (Ask before each order)." }),
+  ], body.action === "buy" ? "Buy" : "Sell", !(t.blocks && t.blocks.length));
+}
+
+async function act(path, body, done, method = "POST") {
+  try { await api(path, { method, body: body || undefined }); if (done) toast(done, "good"); }
+  catch (err) { toast(err.message, "bad"); }
+  loadView();
+}
+
+async function exitAll() {
+  const open = (S.view && S.view.positions.filter((p) => p.state === "open").length) || 0;
+  await act("/scalper/exit-all", { mode: S.mode }, open ? `Exiting ${open} trade${open === 1 ? "" : "s"}.` : "Nothing open; waiting orders cancelled.");
+}
+
+function reverseLast() {
+  const open = S.view && S.view.positions.filter((p) => p.state === "open");
+  if (!open || !open.length) { toast("No open trade to reverse.", "bad"); return; }
+  const last = open[open.length - 1];
+  const body = {};
+  if (last.kind === "ce" || last.kind === "pe") {
+    const other = legContract(last.kind === "ce" ? "pe" : "ce");
+    if (other) body.key = other.key;
+  }
+  act(`/scalper/positions/${last.id}/reverse`, body, "Reversed.");
+}
+
+async function addTrigger() {
+  const [kind, action] = /** @type {HTMLSelectElement} */ ($("#ps-t-what")).value.split(":");
+  const level = parseFloat(/** @type {HTMLInputElement} */ ($("#ps-t-level")).value);
+  const strikeMode = /** @type {HTMLSelectElement} */ ($("#ps-t-strike")).value;
+  const note = $("#ps-t-note");
+  if (!S.chain) return;
+  if (!(level > 0)) { note.textContent = "Enter the level (or press Pick on chart and click the chart)."; return; }
+  const spot = S.spot || S.chain.spot;
+  const direction = spot && level < spot ? "below" : "above";
+  const body = { mode: S.mode, kind, action, level, direction, spot_key: S.chain.spot_key, underlying: S.chain.underlying,
+    expiry: S.expiry, lots: parseInt(/** @type {HTMLInputElement} */ ($("#ps-t-lots")).value, 10) || 1,
+    stop: levelSpec(S.stop), target: levelSpec(S.target),
+    max_premium: parseFloat(/** @type {HTMLInputElement} */ ($("#ps-t-cap")).value) || null,
+    confirm: /** @type {HTMLSelectElement} */ ($("#ps-t-confirm")).value || undefined };
+  if (kind === "fut") { body.key = S.chain.future && S.chain.future.key; body.strike_mode = "fixed"; }
+  else if (strikeMode === "fixed") { const c = legContract(kind); body.key = c && c.key; body.strike_mode = "fixed"; }
+  else { body.strike_mode = "atm"; body.offset = S.legs[kind].follow ? S.legs[kind].otm : 0; }
+  try {
+    await api("/scalper/triggers", { method: "POST", body });
+    note.textContent = `Waiting: ${action === "buy" ? "buy" : "sell"} ${kind.toUpperCase()} when ${S.chain.spot_key.split(":")[1]} goes ${direction} ${f2(level)}.`;
+  } catch (err) { note.textContent = err.message; }
+  loadView();
+}
+
+// -- arming and settings ------------------------------------------------------------------------------------------------
+
+async function armClicked() {
+  if (!S.view) return;
+  if (S.view.armed) { await act("/scalper/disarm", { mode: S.mode }, "Disarmed: hotkeys and quick orders are off."); return; }
+  if (S.mode === "paper") { await act("/scalper/arm", { mode: "paper" }, "Armed for paper trading."); return; }
+  const input = /** @type {HTMLInputElement} */ (h("input", { type: "text", autocomplete: "off", spellcheck: "false", "aria-label": "Phrase" }));
+  const limit = S.view.prefs.daily_loss_limit;
+  const ok = await dialog("Arm LIVE trading", [
+    h("p", {}, "Orders from this screen go to Zerodha at once, at the best bid or ask, without the Trade tab's typed confirmation. ",
+      "Each trade gets a stoploss order at the exchange too."),
+    h("p", { class: "num" }, limit ? `Daily loss limit: ${rs(limit)} (no new trades after it is reached).` : "Set your daily loss limit in Settings first."),
+    h("label", {}, `Type ${S.view.arm_phrase} to arm until tomorrow`, input),
+  ], "Arm live", !!limit, () => input.focus());
+  if (!ok) return;
+  await act("/scalper/arm", { mode: "live", phrase: input.value }, "LIVE trading armed. Hotkeys are on.");
+}
+
+function openSettings() {
+  if (!S.view) return;
+  const p = S.view.prefs;
+  const num = (name, label, attrs = {}) => h("label", {}, label, h("input", { type: "number", name, value: String(p[name]), step: "any", ...attrs }));
+  const check = (name, label) => h("label", { class: "check" }, h("input", { type: "checkbox", name, checked: !!p[name] }), label);
+  const form = h("form", { method: "dialog" },
+    h("div", { class: "grid2" },
+      num("daily_loss_limit", "Daily loss limit (₹) · live needs one", { min: "0" }),
+      num("max_lots_per_order", "Most lots in one order", { min: "1", step: "1" }),
+      num("max_open_lots", "Most open lots at once", { min: "1", step: "1" }),
+      num("max_trades_per_day", "Most trades a day (0 = no limit)", { min: "0", step: "1" }),
+      num("pause_after_losses", "Pause after this many losses in a row (0 = never)", { min: "0", step: "1" }),
+      num("pause_minutes", "Pause for (minutes)", { min: "1", step: "1" })),
+    h("div", { style: "display:flex;flex-direction:column;gap:6px;margin-top:10px" },
+      check("exit_all_on_limit", "Close open trades when the daily loss limit is reached"),
+      check("confirm_orders", "Ask before each order")),
+    h("details", {}, h("summary", { text: "Advanced" }),
+      h("div", { class: "grid2", style: "margin-top:8px" },
+        num("safety_stop_pct", "Exchange safety stoploss for options (% of the premium, 0 = off)", { min: "0" }),
+        num("safety_stop_pct_other", "… for futures and shares (% of the price)", { min: "0" }),
+        num("price_buffer_ticks", "Live: limit this many ticks past the best price", { min: "0", step: "1" }),
+        num("reprice_ms", "Live: move an unfilled entry after (ms)", { min: "300", step: "100" }),
+        num("reprice_times", "… this many times, then cancel", { min: "0", step: "1" }),
+        num("max_spread_pct", "Refuse an entry when the spread is above (%, 0 = no check)", { min: "0" }),
+        num("freeze_override", "Freeze quantity for contracts the desk does not know (0 = send whole)", { min: "0", step: "1" }),
+        h("label", {}, "Index levels fire on", h("select", { name: "trigger_confirm" },
+          h("option", { value: "touch", text: "the first tick past the level", selected: p.trigger_confirm === "touch" }),
+          h("option", { value: "close1m", text: "a 1-minute close past the level", selected: p.trigger_confirm === "close1m" })))),
+      h("div", { style: "margin-top:8px" }, check("sell_hotkeys", "Hotkeys for Sell CE / Sell PE (Alt+Shift+↑ / ↓)")),
+      h("p", { class: "hint", text: `Settings → orders a day (${S.view.orders_a_day}) also caps orders here; a split order counts each part.` })));
+  dialog("Pro Scalper settings", [form], "Save", true).then(async (ok) => {
+    if (!ok) return;
+    const body = {};
+    form.querySelectorAll("input,select").forEach((el) => {
+      const i = /** @type {HTMLInputElement} */ (el);
+      body[i.name] = i.type === "checkbox" ? i.checked : i.type === "number" ? parseFloat(i.value) : i.value;
+    });
+    try { await api("/scalper/prefs", { method: "PUT", body }); toast("Saved.", "good"); } catch (err) { toast(err.message, "bad"); }
+    loadView();
+  });
+}
+
+/** A modal with OK/Cancel. Resolves true when OK is pressed. */
+function dialog(title, content, okText, okEnabled = true, onOpen = null) {
+  return new Promise((resolve) => {
+    const ok = h("button", { type: "button", class: "primary", text: okText, disabled: !okEnabled });
+    const cancel = h("button", { type: "button", text: "Cancel" });
+    const d = /** @type {HTMLDialogElement} */ (h("dialog", { class: "ps-dialog" }, h("h2", { text: title }), ...content, h("div", { class: "actions" }, cancel, ok)));
+    const close = (value) => { d.close(); d.remove(); resolve(value); };
+    ok.addEventListener("click", () => close(true));
+    cancel.addEventListener("click", () => close(false));
+    d.addEventListener("cancel", (e) => { e.preventDefault(); close(false); });
+    d.addEventListener("keydown", (e) => { if (e.key === "Enter" && !(/** @type {HTMLElement} */ (e.target)).matches("textarea") && !ok.disabled) { e.preventDefault(); close(true); } });
+    document.body.append(d);
+    d.showModal();
+    if (onOpen) onOpen(); else ok.focus();
+  });
+}
+
+let toastTimer = null;
+function toast(text, kind = "") {
+  let el = document.querySelector(".ps-toast");
+  if (!el) { el = h("div", { class: "ps-toast", role: "status" }); document.body.append(el); }
+  el.className = "ps-toast " + kind; el.textContent = text;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el && el.remove(), kind === "bad" ? 7000 : 3500);
+}
+
+function banner(kind = "", text = "") {
+  const el = $("#ps-banner");
+  if (!el) return;
+  el.replaceChildren(...(text ? [h("div", { class: `ps-banner ${kind}`, text })] : []));
+}
+
+// -- hotkeys ------------------------------------------------------------------------------------------------------------
+
+/** "Shift+ArrowUp" → ["Shift", "↑"]; "+" → ["+"]; "x x" → ["X", "X"]. */
+function keyParts(spec) {
+  const pretty = (k) => ({ ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→", Escape: "Esc" }[k] || (k.length === 1 ? k.toUpperCase() : k));
+  if (spec === "+" || spec === "-") return [spec === "-" ? "−" : "+"];
+  if (spec.includes(" ")) return spec.split(" ").map(pretty);
+  return spec.split("+").filter(Boolean).map(pretty);
+}
+
+function keyName(e) {
+  let k = e.key;
+  if (k === "=") k = "+";
+  if (k.length === 1) k = k.toLowerCase();
+  const mods = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && k.length > 1 && "Shift"].filter(Boolean);
+  return [...mods, k].join("+");
+}
+
+function onKey(e) {
+  if (!S.shown || !S.view || !S.view.armed) return;
+  if (document.querySelector("dialog[open]")) return;
+  const t = /** @type {HTMLElement} */ (e.target);
+  if (t && t.matches && t.matches("input,select,textarea,[contenteditable]")) return;
+  const map = { ...DEFAULT_KEYS, ...(S.view.prefs.keys || {}) }, name = keyName(e);
+  let action = Object.keys(map).find((a) => map[a] === name);
+  if (!action && name === "x") {                        // X X: two presses within 0.7 s
+    const now = Date.now();
+    if (now - S.lastX < 700) { S.lastX = 0; action = "exit_all"; } else { S.lastX = now; e.preventDefault(); return; }
+  }
+  if (!action) return;
+  if ((action === "sell_ce" || action === "sell_pe") && !S.view.prefs.sell_hotkeys) return;
+  e.preventDefault(); e.stopPropagation();
+  const run = {
+    buy_ce: () => place("ce", "buy", true), buy_pe: () => place("pe", "buy", true),
+    sell_ce: () => place("ce", "sell", true), sell_pe: () => place("pe", "sell", true),
+    ce_down: () => stepStrike("ce", -1), ce_up: () => stepStrike("ce", 1), pe_down: () => stepStrike("pe", -1), pe_up: () => stepStrike("pe", 1),
+    lots_up: () => stepLots(S.active, 1), lots_down: () => stepLots(S.active, -1),
+    reverse: reverseLast, exit_all: exitAll,
+    cancel: () => act("/scalper/cancel-orders", { mode: S.mode }, "Waiting orders cancelled."),
+  }[action];
+  if (run) run();
+}
+
+// -- painting -----------------------------------------------------------------------------------------------------------
+
+/** The page's Paper/Live switch moved. */
+export function modeChanged(mode) {
+  if (mode === S.mode) return;
+  S.mode = mode; S.view = null; positionsSig = ""; /** @type {any} */ (paintView).sig = "";
+  if (S.host) { paintSegs(); loadView(); ticket(); }
+}
+function setUnder(name) {
+  S.under = name; store("under", name); S.expiry = ""; S.chain = null; S.spot = null;
+  S.legs.ce = { ...S.legs.ce, follow: true, otm: 0, strike: null }; S.legs.pe = { ...S.legs.pe, follow: true, otm: 0, strike: null };
+  paintSegs(); loadChain(true);
+}
+
+function paintSegs() {
+  if (!S.host) return;
+  S.host.querySelectorAll("[data-under]").forEach((b) => b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.under === S.under)));
+  S.host.querySelectorAll("[data-tf]").forEach((b) => b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.tf === S.tf)));
+  S.host.querySelectorAll("[data-on]").forEach((b) => b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.on === S.chartOn)));
+  S.host.querySelectorAll("[data-unit]").forEach((b) => b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.unit === S.unit)));
+  ["ce", "pe"].forEach((k) => S.host && S.host.querySelectorAll(`[data-follow="${k}"] button`).forEach((b) =>
+    b.setAttribute("aria-pressed", String((/** @type {HTMLElement} */ (b).dataset.v === "1") === S.legs[k].follow))));
+}
+
+function paintPick() {
+  const b = $("#ps-t-pick");
+  b.setAttribute("aria-pressed", String(S.pickLevel));
+  b.textContent = S.pickLevel ? "Click the chart…" : "Pick on chart";
+}
+
+function paintInputs() {
+  const unitWord = { points: "index points", premium: "premium points", rupees: "₹ on the trade" }[S.unit];
+  $("#ps-stop-l").textContent = `Stoploss (${unitWord})`;
+  $("#ps-target-l").textContent = `Target (${unitWord})`;
+  /** @type {HTMLInputElement} */ ($("#ps-stop")).value = S.stop;
+  /** @type {HTMLInputElement} */ ($("#ps-target")).value = S.target;
+}
+
+function paintAll() {
+  paintSegs(); paintInputs(); paintLegs(); paintChain(); paintLive(); ticket();
+  follow();
+}
+
+function paintStrikes() {
+  for (const kind of ["ce", "pe"]) {
+    const strike = legStrike(kind);
+    const el = $(`#ps-${kind}-strike`);
+    el.replaceChildren(strike == null ? "–" : nf0.format(strike), h("small", { text: otmLabel(kind) }));
+  }
+}
+
+function paintLegs() {
+  paintStrikes();
+  for (const kind of ["ce", "pe"]) {
+    $(`#ps-${kind}-lots`).textContent = `${S.legs[kind].lots} lot${S.legs[kind].lots === 1 ? "" : "s"}`;
+    $(`#ps-leg-${kind}`).style.outline = S.active === kind ? `1px solid ${css("--accent")}` : "";
+  }
+  const fut = $("#ps-fut");
+  if (!S.chain) { fut.replaceChildren(); return; }
+  const parts = [];
+  if (S.chain.future) {
+    parts.push(h("div", { class: "ps-futrow" },
+      h("div", {}, h("span", { class: "lbl", text: "Future" }), h("div", { class: "num ps-futq", id: "ps-fut-q" })),
+      h("div", { class: "ps-step" }, h("button", { type: "button", "data-lots": "fut:-1", text: "−" }), h("span", { class: "num", text: `${S.futLots} lot${S.futLots === 1 ? "" : "s"}` }), h("button", { type: "button", "data-lots": "fut:1", text: "+" })),
+      h("button", { type: "button", class: "ps-buy", "data-order": "fut:buy", text: "Buy" }), h("button", { type: "button", class: "ps-sell", "data-order": "fut:sell", text: "Sell" })));
+  }
+  if (S.chain.stock) {
+    parts.push(h("div", { class: "ps-futrow" },
+      h("div", {}, h("span", { class: "lbl", text: "Shares · intraday" }), h("div", { class: "num ps-futq", text: S.chain.spot_key.split(":")[1] })),
+      h("div", { class: "ps-step" }, h("button", { type: "button", "data-lots": "stock:-1", text: "−" }), h("span", { class: "num", text: `${S.stockQty} qty` }), h("button", { type: "button", "data-lots": "stock:1", text: "+" })),
+      h("button", { type: "button", class: "ps-buy", "data-order": "stock:buy", text: "Buy" }), h("button", { type: "button", class: "ps-sell", "data-order": "stock:sell", text: "Sell" })));
+  }
+  fut.replaceChildren(...parts);
+}
+
+function quoteOf(key) { return (key && S.quotes[key]) || null; }
+
+function paintChain() {
+  const body = $("#ps-chain");
+  if (!S.chain) { body.replaceChildren(h("tr", {}, h("td", { colspan: "5", class: "ps-empty", text: "No chain yet." }))); return; }
+  const atm = atmStrike(), spot = S.spot || S.chain.spot, ce = legStrike("ce"), pe = legStrike("pe");
+  const ois = S.chain.rows.flatMap((r) => ["ce", "pe"].map((k) => (r[k] && (quoteOf(r[k].key) || {}).oi) || 0));
+  const max = Math.max(1, ...ois);
+  body.replaceChildren(...S.chain.rows.map((r) => {
+    const cq = r.ce && quoteOf(r.ce.key), pq = r.pe && quoteOf(r.pe.key);
+    const coi = (cq && cq.oi) || 0, poi = (pq && pq.oi) || 0;
+    return h("tr", { class: r.strike === atm ? "atm" : "" },
+      h("td", { class: "oi" }, h("i", { style: `left:0;width:${coi / max * 100}%;background:var(--good)` }), coi ? lakh(coi) : ""),
+      h("td", { class: [spot && r.strike < spot ? "itm" : "", r.strike === ce ? "pick" : ""].join(" "), "data-pick": r.ce ? "ce" : null, "data-strike": String(r.strike) }, cq ? f2(cq.ltp) : "–"),
+      h("td", { class: "k", text: nf0.format(r.strike) }),
+      h("td", { class: [spot && r.strike > spot ? "itm" : "", r.strike === pe ? "pick" : ""].join(" "), "data-pick": r.pe ? "pe" : null, "data-strike": String(r.strike) }, pq ? f2(pq.ltp) : "–"),
+      h("td", { class: "oi" }, h("i", { style: `right:0;width:${poi / max * 100}%;background:var(--bad)` }), poi ? lakh(poi) : ""));
+  }));
+  $("#ps-chain-note").textContent = `ATM ${atm != null ? nf0.format(atm) : "–"} · step ${S.chain.step} · lot ${S.chain.lot_size}` +
+    (S.chain.freeze ? ` · freeze ${nf0.format(S.chain.freeze)}` : "");
+}
+
+/** What changes on every tick: the header price, the CE/PE quotes, the chain's prices, open P&L. */
+function paintLive() {
+  if (!S.host) return;
+  const sk = S.chain && chartKey(), sq = sk && quoteOf(sk);
+  const px = sq ? sq.ltp : S.spot;
+  $("#ps-px").textContent = f2(px);
+  const chg = $("#ps-chg");
+  if (sq && sq.change != null) { chg.textContent = `${sq.change >= 0 ? "+" : "−"}${f2(Math.abs(sq.change))} (${sq.change_pct >= 0 ? "+" : "−"}${Math.abs(sq.change_pct).toFixed(2)}%)`; chg.className = "num " + (sq.change >= 0 ? "up" : "down"); }
+  else chg.textContent = "";
+  for (const kind of ["ce", "pe"]) {
+    const c = legContract(kind), q = c && quoteOf(c.key);
+    const spread = q && q.bid && q.ask ? ((q.ask - q.bid) / ((q.ask + q.bid) / 2)) * 100 : null;
+    $(`#ps-${kind}-quote`).replaceChildren(
+      h("div", {}, "Premium", h("b", { text: q ? f2(q.ltp) : "–" })),
+      h("div", {}, "Bid / Ask", h("b", { text: q && (q.bid || q.ask) ? `${f2(q.bid)} / ${f2(q.ask)}` : "–" })),
+      h("div", {}, "Spread", h("b", { class: spread != null && spread > 1 ? "down" : "up", text: spread == null ? "–" : spread.toFixed(2) + "%" })),
+      h("div", {}, "OI", h("b", { text: q && q.oi ? lakh(q.oi) : "–" })));
+  }
+  const fq = S.chain && S.chain.future && quoteOf(S.chain.future.key), fel = $("#ps-fut-q");
+  if (fel) fel.textContent = fq ? `${S.chain.future.tradingsymbol} ${f2(fq.ltp)}` : (S.chain.future ? S.chain.future.tradingsymbol : "");
+  // ATM moved past the shown strikes: centre the chain again.
+  if (S.chain && S.spot && Date.now() - S.chainAt > 3000) {
+    const list = strikes(), atm = atmStrike();
+    if (list.length && (atm === list[0] || atm === list[list.length - 1])) { S.chainAt = Date.now(); loadChain(); }
+  }
+  if (S.view) paintPositions();
+  paintChainPrices();
+  const atm = atmStrike();
+  if (atm !== S.paintedAtm) { S.paintedAtm = atm; paintStrikes(); ticket(); }
+  paintStream();
+}
+
+function paintChainPrices() {
+  const body = $("#ps-chain");
+  if (!S.chain || !body) return;
+  const atm = atmStrike(), ce = legStrike("ce"), pe = legStrike("pe");
+  const maxOi = Math.max(1, ...S.chain.rows.flatMap((r) => ["ce", "pe"].map((k) => (r[k] && (quoteOf(r[k].key) || {}).oi) || 0)));
+  const rows = body.querySelectorAll("tr");
+  S.chain.rows.forEach((r, i) => {
+    const tr = rows[i];
+    if (!tr) return;
+    tr.className = r.strike === atm ? "atm" : "";
+    const cells = tr.querySelectorAll("td");
+    if (cells.length < 5) return;
+    const cq = r.ce && quoteOf(r.ce.key), pq = r.pe && quoteOf(r.pe.key);
+    cells[1].textContent = cq ? f2(cq.ltp) : "–"; cells[1].classList.toggle("pick", r.strike === ce);
+    cells[3].textContent = pq ? f2(pq.ltp) : "–"; cells[3].classList.toggle("pick", r.strike === pe);
+    [[cells[0], cq, "left", "--good"], [cells[4], pq, "right", "--bad"]].forEach(([cell, q, side, color]) => {
+      const oi = (q && q.oi) || 0;
+      cell.replaceChildren(h("i", { style: `${side}:0;width:${oi / maxOi * 100}%;background:var(${color})` }), oi ? lakh(oi) : "");
+    });
+  });
+}
+
+function paintStream() {
+  const el = $("#ps-stream"), s = S.stream || { state: "connecting" };
+  el.className = "pill " + (s.state === "live" ? "good" : s.state === "error" ? "bad" : "warn");
+  el.textContent = s.state === "live" ? "Kite live stream" : s.state === "off" ? "No live stream · every few seconds" : s.state === "error" ? "Live stream interrupted" : "Connecting…";
+  el.title = s.reason || (s.state === "live" ? "Prices are pushed by Kite the moment they change." : "");
+  const w = S.view && S.view.window;
+  $("#ps-clock").textContent = w ? `${w.time} IST${w.square_off_at ? ` · square-off ${w.square_off_at}` : ""}` : "";
+}
+
+function levelText(p, what) {
+  const spec = p[what], level = p[what + "_level"];
+  if (!spec || level == null) return "–";
+  if (spec.unit === "points") return `${p.spot_key.split(":")[1]} ${f2(level)}`;
+  if (spec.unit === "premium") return `premium ${f2(level)}`;
+  return `${what === "stop" ? "loss" : "profit"} ${rs(Math.abs(level))}`;
+}
+
+function livePnl(p) {
+  const q = quoteOf(p.key);
+  if (!q || p.pnl == null || p.ltp == null) return p.pnl;
+  const sign = p.side === "long" ? 1 : -1;
+  const charges = (p.ltp - p.avg) * p.quantity * sign - p.pnl;
+  return (q.ltp - p.avg) * p.quantity * sign - charges;
+}
+
+let positionsSig = "";
+function paintPositions() {
+  const v = S.view;
+  $("#ps-pos-title").textContent = `Open trades · ${S.mode === "live" ? "LIVE" : "Paper"}`;
+  const sig = S.mode + JSON.stringify(v.positions.map((p) => [p.id, p.state, p.lots, p.avg, p.stop_level, p.target_level, p.safety, p.stop, p.target]));
+  if (sig === positionsSig) {          // the same trades: only the prices move (rebuilding would swallow a click)
+    v.positions.forEach((p) => {
+      const q = quoteOf(p.key), pnl = livePnl(p);
+      S.host && S.host.querySelectorAll(`[data-px="${p.id}"]`).forEach((el) => { el.textContent = f2(q ? q.ltp : p.ltp); });
+      S.host && S.host.querySelectorAll(`[data-pnl="${p.id}"]`).forEach((el) => { el.textContent = signed(pnl); el.className = pnl >= 0 ? "up" : "down"; });
+    });
+    return;
+  }
+  positionsSig = sig;
+  const rows = v.positions.map((p) => {
+    const q = quoteOf(p.key), pnl = livePnl(p);
+    const side = () => h("span", { class: "ps-tag " + (p.side === "long" ? "b" : "s"), text: p.side === "long" ? "BUY" : "SELL" });
+    const state = () => (p.state === "exiting" ? h("span", { class: "ps-tag w", text: "EXITING" }) : null);
+    const lots = p.kind === "stock" ? `${p.quantity}` : `${p.lots} (${p.quantity})`;
+    const actions = () => (p.state === "open" ? [h("button", { type: "button", "data-reverse": p.id, text: "Reverse" }), h("button", { type: "button", class: "x", "data-exit": p.id, text: "Exit" })] : []);
+    return { p, side, state, lots, q, pnl, actions };
+  });
+  $("#ps-positions").replaceChildren(...(rows.length ? rows.map(({ p, side, state, lots, q, pnl, actions }) => h("tr", {},
+    h("td", { title: (p.log || []).join("\n") }, h("b", { text: shortName(p) }), " ", state()),
+    h("td", {}, side()), h("td", { text: lots }), h("td", { text: f2(p.avg) }), h("td", { "data-px": p.id, text: f2(q ? q.ltp : p.ltp) }),
+    h("td", { class: "down" }, levelText(p, "stop"), p.safety ? h("span", { class: "muted", text: ` · safety ${f2(p.safety)}` }) : null),
+    h("td", { class: "up", text: levelText(p, "target") }),
+    h("td", {}, h("b", { "data-pnl": p.id, class: pnl >= 0 ? "up" : "down", text: signed(pnl) })),
+    h("td", {}, ...actions()))) : [h("tr", {}, h("td", { colspan: "9", class: "ps-empty", text: "No open trades." }))]));
+  $("#ps-poscards").replaceChildren(...rows.map(({ p, side, state, lots, q, pnl, actions }) => h("div", { class: "ps-card" },
+    h("div", { class: "row between" }, h("b", { text: shortName(p) }), h("span", {}, side(), " ", lots, " ", state())),
+    h("div", { class: "row between num" }, h("span", { class: "muted" }, `Avg ${f2(p.avg)} · now `, h("span", { "data-px": p.id, text: f2(q ? q.ltp : p.ltp) })), h("b", { "data-pnl": p.id, class: pnl >= 0 ? "up" : "down", text: signed(pnl) })),
+    h("div", { class: "row between num" }, h("span", { class: "down", text: "SL " + levelText(p, "stop") }), h("span", { class: "up", text: "Target " + levelText(p, "target") })),
+    h("div", { class: "ps-act", style: "margin-top:6px" }, ...actions()))));
+}
+
+/** @type {any} */ (paintView).sig = "";
+function paintView() {
+  const v = S.view;
+  if (!v || !S.host) return;
+  const arm = $("#ps-arm");
+  arm.textContent = v.armed ? `Disarm ${S.mode}` : `Arm ${S.mode}`;
+  arm.className = v.armed ? "" : (S.mode === "live" ? "danger" : "primary");
+  const limit = v.prefs.daily_loss_limit, used = v.stats.loss_used, share = limit ? Math.min(100, used / limit * 100) : 0;
+  const meter = h("span", { class: "ps-meter" + (share >= 80 ? " bad" : share >= 50 ? " warn" : "") }, h("i", { style: `width:${share}%` }));
+  $("#ps-risk").replaceChildren(
+    h("span", {}, "Day P&L ", h("strong", { class: "num " + (v.stats.day_pnl >= 0 ? "up" : "down"), text: signed(v.stats.day_pnl) })),
+    h("span", {}, "Daily loss limit ", h("strong", { class: "num", text: limit ? rs(limit) : "not set" }), " ", meter, " ", h("span", { class: "num", text: `${rs(used)} lost` })),
+    h("span", { class: "ps-desk-only" }, "Trades ", h("strong", { class: "num", text: v.prefs.max_trades_per_day ? `${v.stats.trades} / ${v.prefs.max_trades_per_day}` : String(v.stats.trades) })),
+    h("span", { class: "ps-desk-only" }, "Open lots ", h("strong", { class: "num", text: `${v.stats.open_lots} / ${v.prefs.max_open_lots}` })),
+    h("span", { class: "grow" }),
+    h("span", { class: "ps-desk-only" }, "Ask before each order: ", h("strong", { text: v.prefs.confirm_orders ? "On" : "Off" })),
+    v.armed ? h("span", { class: "ps-armed" + (S.mode === "paper" ? " paper" : ""), text: S.mode === "live" ? "LIVE · HOTKEYS ARMED" : "PAPER · HOTKEYS ARMED" }) : null);
+  const notes = [];
+  if (v.locked) notes.push(["bad", v.locked]);
+  if (v.paused_for) notes.push(["warn", `Paused after losing trades in a row: new trades in ${Math.ceil(v.paused_for / 60)} min.`]);
+  if (S.mode === "live" && !v.live_enabled) notes.push(["warn", "Live trading is switched off in Settings."]);
+  if (S.mode === "live" && v.stream.state !== "live") notes.push(["warn", `Live orders need Kite's live stream. ${v.stream.reason || ""}`]);
+  if (notes.length) $("#ps-banner").replaceChildren(...notes.map(([k, t]) => h("div", { class: `ps-banner ${k}`, text: t })));
+  else if (!$("#ps-banner").querySelector(".bad")) banner();
+  const pct = (S.chain && (legContract("ce") || legContract("pe"))) ? v.prefs.safety_stop_pct : v.prefs.safety_stop_pct_other;
+  $("#ps-safety").textContent = v.prefs.safety_stop_pct
+    ? `Safety stoploss at the exchange on live trades: options ${v.prefs.safety_stop_pct}% of the premium, futures and shares ${v.prefs.safety_stop_pct_other}%. The desk also watches your stoploss on every tick.`
+    : "No exchange safety stoploss (Advanced). The desk watches your stoploss while it runs.";
+  void pct;
+  const listSig = JSON.stringify([v.working, v.triggers, v.closed.length, v.stats, v.prefs, v.armed,
+    v.positions.map((p) => [p.id, p.state, p.stop_level, p.target_level, p.entry_spot])]);
+  if (listSig === paintView.sig) { paintPositions(); paintStream(); return; }
+  paintView.sig = listSig;
+  ticket();
+  // Waiting live orders.
+  $("#ps-working").replaceChildren(...v.working.map((w) => h("div", { class: "hint", style: "margin:6px 0 0" },
+    `${w.purpose === "entry" ? (w.side === "BUY" ? "Buying" : "Selling") : "Exiting"} ${w.tradingsymbol || ""}: ${w.filled}/${w.quantity} filled, limit ${f2(w.price)}` + (w.attempts ? ` (moved ${w.attempts}×)` : ""))));
+  // Triggers.
+  const trig = v.triggers.slice().reverse();
+  $("#ps-triggers").replaceChildren(...(trig.length ? [h("table", { class: "ps-table num", style: "margin-top:8px" },
+    h("thead", {}, h("tr", {}, ...["When", "Then", "Lots", "State", ""].map((t) => h("th", { text: t })))),
+    h("tbody", {}, ...trig.map((t) => h("tr", {},
+      h("td", { text: `${t.spot_key.split(":")[1]} ${t.direction} ${f2(t.level)}${t.confirm === "close1m" ? " (1-min close)" : ""}` }),
+      h("td", { text: `${t.action === "buy" ? "Buy" : "Sell"} ${t.kind.toUpperCase()} ${t.strike_mode === "atm" && t.kind !== "fut" ? (t.offset ? `ATM ${t.offset > 0 ? "OTM" : "ITM"} ${Math.abs(t.offset)}` : "ATM") : (t.key || "").split(":")[1] || ""}${t.max_premium ? ` · at most ${f2(t.max_premium)}` : ""}` }),
+      h("td", { text: String(t.lots) }),
+      h("td", { class: "wrap" }, h("span", { class: "ps-tag " + (t.state === "waiting" ? "w" : t.state === "fired" ? "b" : "s"), text: t.state.toUpperCase() }), t.note ? h("span", { class: "ps-log", text: " " + t.note }) : null),
+      h("td", {}, t.state === "waiting" ? h("button", { type: "button", "data-untrigger": t.id, text: "Cancel" }) : null)))))] : []));
+  // Closed today.
+  const s = v.stats;
+  $("#ps-stats").textContent = `${s.trades} trades · ${s.wins} won · ${s.losses} lost · booked ${signed(s.realised)} after ${rs(s.charges)} charges`;
+  $("#ps-closed").replaceChildren(v.closed.length ? h("table", { class: "ps-table num", style: "margin-top:6px" },
+    h("thead", {}, h("tr", {}, ...["Contract", "Side", "Lots", "In", "Out", "P&L after charges", "Times", "Why"].map((t) => h("th", { text: t })))),
+    h("tbody", {}, ...v.closed.slice(0, 20).map((c) => h("tr", {},
+      h("td", { text: shortName(c) }), h("td", {}, h("span", { class: "ps-tag " + (c.side === "long" ? "b" : "s"), text: c.side === "long" ? "BUY" : "SELL" })),
+      h("td", { text: String(c.lots) }), h("td", { text: f2(c.avg) }), h("td", { text: f2(c.exit_price) }),
+      h("td", { class: c.pnl >= 0 ? "up" : "down" }, h("b", { text: signed(c.pnl) })),
+      h("td", { text: `${c.opened || ""} → ${c.closed || ""}` }), h("td", { class: "wrap", text: c.exit_reason || "" }))))) : h("div", { class: "ps-empty", text: "Nothing closed yet today." }));
+  // Hotkeys.
+  const map = { ...DEFAULT_KEYS, ...(v.prefs.keys || {}) };
+  const shown = Object.keys(KEY_LABEL).filter((a) => v.prefs.sell_hotkeys || (a !== "sell_ce" && a !== "sell_pe"));
+  $("#ps-keys").replaceChildren(h("span", { text: v.armed ? "Hotkeys on:" : "Hotkeys (on once armed):" }),
+    ...shown.map((a) => h("span", {}, ...keyParts(map[a]).map((k) => h("kbd", { text: k })), KEY_LABEL[a])));
+  paintPositions();
+  paintLines();
+  paintStream();
+}
+
+let ticketTimer = null;
+function ticket() {
+  clearTimeout(ticketTimer);
+  ticketTimer = setTimeout(async () => {
+    const el = $("#ps-ticket");
+    if (!el || !S.chain) return;
+    const c = legContract(S.active === "pe" ? "pe" : "ce");
+    if (!c) { el.textContent = ""; return; }
+    const kind = S.active === "pe" ? "pe" : "ce";
+    try {
+      const t = await api("/scalper/ticket", { method: "POST", body: { mode: S.mode, kind, key: c.key, action: "buy", lots: S.legs[kind].lots, spot_key: S.chain.spot_key } });
+      el.replaceChildren(`Buy ${t.lots} lot${t.lots === 1 ? "" : "s"} (${t.quantity}) ${c.tradingsymbol} ≈ `, h("b", { text: rs(t.value) }),
+        ` · charges ≈ ${rs(t.charges, 2)} · breakeven +${f2(t.breakeven)} on the premium · limit at the ask` + (t.parts > 1 ? ` · ${t.parts} parts` : ""),
+        ...(t.blocks.length ? [h("div", { class: "bad", text: t.blocks.join(" ") })] : []));
+    } catch (err) { el.textContent = err.message; }
+  }, 250);
+}
+
+// -- the tab's life -------------------------------------------------------------------------------------------------------
+
+/** First open: build the screen and load it. */
+export async function mount(host, mode = "paper") {
+  if (S.host) { modeChanged(mode); show(); return; }
+  S.mode = mode;
+  if (!document.querySelector('link[href="/static/scalper.css"]')) document.head.append(h("link", { rel: "stylesheet", href: "/static/scalper.css" }));
+  S.host = host;
+  build(host);
+  onStatus((s) => { S.stream = s; paintStream(); });
+  paintSegs(); paintInputs();
+  show();
+  await loadUnderlyings();
+  await Promise.all([loadView(), loadChain(true)]);
+}
+
+export function show() {
+  if (S.shown) return;
+  S.shown = true; S.subKeys = "";
+  follow();
+  S.timers.push(setInterval(() => { if (!document.hidden) loadView(); }, 1500));
+  S.timers.push(setInterval(pollPrices, 3000));
+  if (S.chain) loadChart();
+  loadView();
+}
+
+export function hide() {
+  S.shown = false;
+  S.timers.forEach(clearInterval); S.timers = [];
+  S.unsubs.forEach((u) => u()); S.unsubs = []; S.subKeys = "";
+}
