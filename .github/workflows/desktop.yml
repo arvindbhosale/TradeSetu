@@ -13,6 +13,15 @@ name: Desktop app
 #   2. Push a tag desktop-v<version> (for example desktop-v0.8.0).
 # Either way the release is tagged desktop-v<version>; a version that is
 # already released is refused. Run workflow on another branch builds only.
+#
+# App updates: installed desktop apps read latest.json from the fixed release
+# `desktop-updates` (see plugins.updater in tauri.conf.json). Publishing a
+# release rewrites that file, so installed apps offer the new version from then
+# on; nothing else ever reaches them. The update files are signed with the
+# repository secret TAURI_SIGNING_PRIVATE_KEY (plus _PASSWORD if the key has
+# one); its public half is the pubkey in tauri.conf.json. Without the secret
+# the installers still build, but publishing a release is refused, because
+# installed apps could not update to it.
 
 on:
   pull_request:
@@ -23,6 +32,10 @@ on:
     inputs:
       version:
         description: "Version to release, for example 0.8.0 (empty: the version in tauri.conf.json)"
+        required: false
+        default: ""
+      notes:
+        description: "What is new, shown in the update box (optional, one change per line: use \\n between lines)"
         required: false
         default: ""
 
@@ -88,11 +101,12 @@ jobs:
         include:
           - name: macOS Apple Silicon
             os: macos-15
-            bundles: dmg
+            # app: the .app.tar.gz that installed Macs update from
+            bundles: app,dmg
             slug: macOS-AppleSilicon
           - name: macOS Intel
             os: macos-15-intel
-            bundles: dmg
+            bundles: app,dmg
             slug: macOS-Intel
           - name: Windows
             os: windows-latest
@@ -166,9 +180,17 @@ jobs:
 
       - name: Build the app and installers
         working-directory: desktop/app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           npm ci
-          npx tauri build --bundles ${{ matrix.bundles }}
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            npx tauri build --bundles ${{ matrix.bundles }}
+          else
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set: building without update files. Installed apps cannot update to this build."
+            npx tauri build --bundles ${{ matrix.bundles }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          fi
 
       - name: Collect installers
         run: |
@@ -182,6 +204,11 @@ jobs:
           for f in $bundle/msi/*.msi;           do cp "$f" "out/$name-$version-${{ matrix.slug }}.msi"; done
           for f in $bundle/appimage/*.AppImage; do cp "$f" "out/$name-$version-${{ matrix.slug }}.AppImage"; done
           for f in $bundle/deb/*.deb;           do cp "$f" "out/$name-$version-${{ matrix.slug }}.deb"; done
+          # Update files: the signature covers the content, so renaming keeps it valid.
+          for f in $bundle/macos/*.app.tar.gz;  do cp "$f" "out/$name-$version-${{ matrix.slug }}.app.tar.gz"; cp "$f.sig" "out/$name-$version-${{ matrix.slug }}.app.tar.gz.sig"; done
+          for f in $bundle/nsis/*.exe.sig;      do cp "$f" "out/$name-$version-${{ matrix.slug }}-Setup.exe.sig"; done
+          for f in $bundle/msi/*.msi.sig;       do cp "$f" "out/$name-$version-${{ matrix.slug }}.msi.sig"; done
+          for f in $bundle/appimage/*.AppImage.sig; do cp "$f" "out/$name-$version-${{ matrix.slug }}.AppImage.sig"; done
           ls -la out
           [ -n "$(ls out)" ] || { echo "no installers were built"; exit 1; }
 
@@ -300,10 +327,57 @@ jobs:
           pattern: installers-*
           path: out
           merge-multiple: true
+      - name: Write latest.json for installed apps
+        env:
+          NOTES: ${{ inputs.notes }}
+        run: |
+          python3 - <<'PY'
+          import datetime, glob, json, os, sys
+          tag = os.environ["TAG"]
+          version = tag[len("desktop-v"):]
+          base = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}"
+          def entry(pattern):
+              files = glob.glob(f"out/{pattern}")
+              if not files:
+                  return None
+              path = files[0][: -len(".sig")]
+              with open(files[0], encoding="utf-8") as f:
+                  return {"signature": f.read().strip(), "url": f"{base}/{os.path.basename(path)}"}
+          wanted = {
+              # {os}-{arch}-{installer}: an app updates only from the kind it was installed with.
+              "darwin-aarch64-app": "*macOS-AppleSilicon.app.tar.gz.sig",
+              "darwin-x86_64-app": "*macOS-Intel.app.tar.gz.sig",
+              "windows-x86_64-nsis": "*Windows-x64-Setup.exe.sig",
+              "windows-x86_64-msi": "*Windows-x64.msi.sig",
+              # AppImage only: a .deb install finds no entry and is told to download the new version.
+              "linux-x86_64-appimage": "*Linux-x86_64.AppImage.sig",
+          }
+          platforms = {key: e for key, pattern in wanted.items() if (e := entry(pattern))}
+          missing = sorted(set(wanted) - set(platforms))
+          if missing:
+              print(f"::error::Update files are missing for {', '.join(missing)}. Add the repository secret "
+                    "TAURI_SIGNING_PRIVATE_KEY (see desktop/README.md, App updates) and run the release again.")
+              sys.exit(1)
+          # Plain fallbacks for installs whose kind is not recorded in the app.
+          platforms["darwin-aarch64"] = platforms["darwin-aarch64-app"]
+          platforms["darwin-x86_64"] = platforms["darwin-x86_64-app"]
+          platforms["windows-x86_64"] = platforms["windows-x86_64-nsis"]
+          notes = os.environ.get("NOTES", "").replace("\\n", "\n").strip()
+          latest = {
+              "version": version,
+              "notes": notes,
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": platforms,
+          }
+          with open("out/latest.json", "w", encoding="utf-8") as f:
+              json.dump(latest, f, indent=2)
+          print(json.dumps(latest, indent=2))
+          PY
+
       - name: Write checksums and release notes
         run: |
           cd out
-          sha256sum * > SHA256SUMS.txt
+          sha256sum $(ls | grep -v '\.sig$') > SHA256SUMS.txt
           cd ..
           version="${TAG#desktop-v}"
           base="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
@@ -334,6 +408,10 @@ jobs:
           - **Android**: open the APK on the phone and allow "Install unknown apps" for your browser or file manager when asked. The Android app opens your hosted desk (enter its https address on first start); a phone cannot run the desk itself. The existing website / PWA keeps working as before.
           - **Linux AppImage**: \`chmod +x TradeSetu-*.AppImage\` then run it. Needs WebKitGTK 4.1 (present on Ubuntu 22.04+, Fedora 36+, Debian 12+).
 
+          ## Updates
+
+          Installed apps (from 0.9.0 on) find this version by themselves: Windows Setup.exe and MSI, Mac and AppImage install it from the update box or Desk menu > Check for updates. A .deb install and the Android app show that a new version is out; install it from the table above. Your settings, keys, paper book and algos stay as they are.
+
           ## How it runs
 
           - **On this computer (default)**: the desk starts in the background and closes with the window. Settings, API keys, paper book and algos are kept in \`~/.tradingagents/desk\` (the same place as a pip install). NSE and BSE requests come from your own internet connection, not a cloud server.
@@ -346,4 +424,14 @@ jobs:
       - name: Publish
         run: |
           gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "TradeSetu Desktop ${TAG#desktop-v}" \
-            --notes-file notes.md --repo "$GITHUB_REPOSITORY"
+            --notes-file notes.md --latest --repo "$GITHUB_REPOSITORY"
+      - name: Point installed apps at this release
+        run: |
+          # The fixed release that tauri.conf.json's updater endpoint reads. Marked pre-release so it never
+          # shows as the latest release; only its latest.json matters.
+          if ! gh release view desktop-updates --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create desktop-updates --target "$GITHUB_SHA" --prerelease --title "App update feed" \
+              --notes "Installed TradeSetu apps read latest.json here to find new versions. Download installers from the desktop-v releases." \
+              --repo "$GITHUB_REPOSITORY"
+          fi
+          gh release upload desktop-updates out/latest.json --clobber --repo "$GITHUB_REPOSITORY"
