@@ -50,3 +50,22 @@ test("a paper short sale's stoploss is above the price and its target below", ()
   assert.ok(stop > 84 && target < 84);
   assert.ok(outcome(10000, 84, 83.5, true) > 0);
 });
+
+test("risk reward: stoploss from swing, ATR or %, target from the ratio, size from a risk", async () => {
+  const { stopFrom, targetFor, ratioOf, sizeForRisk } = await import("../../desk/static/chartdesk/trade.js");
+  const bars = [1, 2, 3, 4, 5, 6].map((i) => ({ high: 100 + i, low: 98 + i, close: 99 + i }));
+  assert.equal(stopFrom("swing", bars, 106, false, { bars: 3 }), 102);
+  assert.equal(stopFrom("swing", bars, 106, true, { bars: 3 }), null);   // highs 104..106 are not above 106
+  assert.equal(stopFrom("swing", bars, 103, true, { bars: 3 }), 106);
+  assert.equal(stopFrom("pct", bars, 200, false, { pct: 1 }), 198);
+  assert.equal(stopFrom("pct", bars, 200, true, { pct: 1 }), 202);
+  const atr = stopFrom("atr", bars, 110, false, { length: 3, mult: 1 });
+  assert.ok(atr != null && atr < 110 && atr > 105);
+  assert.equal(stopFrom("atr", bars.slice(0, 2), 110, false, { length: 3 }), null);
+  assert.equal(targetFor(300, 297, 2), 306);
+  assert.equal(targetFor(300, 303, 2), 294);                       // a short
+  assert.equal(ratioOf(300, 297, 306), 2);
+  assert.equal(ratioOf(300, 297, 290), null);
+  assert.ok(Math.abs(sizeForRisk(100, 50000, 49500, 0.1) - 100 / (500 + 99.5)) < 1e-9);
+  assert.equal(sizeForRisk(100, 50000, 49500, 0.1, 0.001), 0.166);
+});

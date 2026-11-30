@@ -110,8 +110,12 @@ def make(tmp_path, clock, kite=None, **settings):
     return ChartOrders(desk, tmp_path / "chart_orders.json"), desk, kite
 
 
+EXTRAS = ("trigger", "split", "trail", "breakeven", "stop_buffer_pct")
+
+
 def buy(mode="paper", product="CNC", stop=980.0, target=1050.0, quantity=10, **order):
-    return {"mode": mode, "stop": stop, "target": target,
+    extras = {k: order.pop(k) for k in EXTRAS if k in order}
+    return {"mode": mode, "stop": stop, "target": target, **extras,
             "order": {"exchange": "NSE", "tradingsymbol": "RELIANCE", "side": "BUY", "quantity": quantity,
                       "product": product, "order_type": "LIMIT", "price": 1000.0, **order}}
 
@@ -449,3 +453,260 @@ def test_chart_order_api_round_trip(tmp_path):
         assert r.status_code == 422 and "for a new buy or short sale" in r.json()["error"]
         r = client.post("/api/chart-orders/missing/change/preview", json={"stop": 900})
         assert r.status_code == 422
+        r = client.post("/api/chart-orders/size", json={"symbol": "RELIANCE", "side": "BUY", "product": "MIS",
+                                                        "entry": 300, "stop": 297, "target": 306, "risk": 2000})
+        body = r.json()
+        assert r.status_code == 200 and 600 < body["quantity"] < 667 and body["loss"] <= 2000
+        assert body["reward"]["ratio"] == 2.0 and body["reward"]["after_charges"] < 2.0
+        r = client.post("/api/chart-orders/size", json={"symbol": "RELIANCE", "side": "BUY", "entry": 300, "stop": 301})
+        assert r.status_code == 400
+
+
+# -- wait for a price, two targets, stoploss to the entry, trailing stoploss, futures, sizing ----------------------
+
+def test_gtt_too_close_uses_nine_paise_under_fifty_rupees():
+    from desk.broker import gtt_too_close
+
+    assert gtt_too_close(1002.0, 1000.0) and not gtt_too_close(1003.0, 1000.0)
+    assert gtt_too_close(40.05, 40.0) and not gtt_too_close(40.10, 40.0)
+
+
+def test_size_for_risk_counts_charges_and_whole_lots_and_ratio_after_charges_is_lower():
+    from desk.chartorders import ratio_after_charges, size_for_risk
+    from desk.sizing import trade_risk
+
+    q = size_for_risk(2000, "BUY", 300.0, 297.0, 1, "MIS", "NSE", "RELIANCE")
+    assert 600 < q < 667 and trade_risk("BUY", q, 300.0, 297.0, "MIS", "NSE", "RELIANCE") <= 2000
+    assert trade_risk("BUY", q + 1, 300.0, 297.0, "MIS", "NSE", "RELIANCE") > 2000
+    assert size_for_risk(20000, "BUY", 24000.0, 23950.0, 65, "NRML", "NFO", "NIFTY26DECFUT") % 65 == 0
+    rr = ratio_after_charges("BUY", q, 300.0, 297.0, 306.0, "MIS", "NSE", "RELIANCE")
+    assert rr["ratio"] == 2.0 and rr["after_charges"] < 2.0 and rr["loss"] > 3 * q
+
+
+def test_a_paper_buy_waits_for_the_price_then_fills_and_gets_its_gtt(tmp_path):
+    clock = Clock("2026-11-16 10:00")
+    charts, desk, kite = make(tmp_path, clock, enforce_trade_window=True, trade_start="09:20", trade_end="15:00")
+    clock.set("2026-11-16 08:00")                      # arming before the market opens is fine: it fires later
+    review = charts.preview(buy(trigger=1020.0, stop=1000.0, target=1060.0))
+    assert review["ok"], review["errors"]
+    assert review["entry"] == 1020.0 and review["entry_kind"] == "desk" and review["order"]["price"] == 1025.1
+    item = charts.place(review["token"], review["phrase"])["chart_order"]
+    assert item["state"] == "armed" and item["entry"]["above"] and desk.paper.quantity("NSE:RELIANCE") == 0
+    clock.set("2026-11-16 10:00")
+    kite.price = 1010.0
+    charts.tick()
+    assert charts.view()["items"][0]["state"] == "armed"
+    kite.price = 1021.0
+    charts.tick()
+    item = charts.view()["items"][0]
+    assert item["state"] == "protected" and item["entry_price"] == 1021.0 and desk.paper.quantity("NSE:RELIANCE") == 10
+    gtt = desk.paper.gtt(item["protection"]["id"])
+    assert gtt["stop"] == 1000.0 and gtt["stop_limit"] == 995.0 and gtt["target"] == 1060.0
+
+
+def test_a_live_delivery_entry_waits_as_a_zerodha_gtt_and_protection_follows_the_fill(tmp_path):
+    clock = Clock("2026-11-16 10:00")
+    charts, desk, kite = make(tmp_path, clock)
+    item = place(charts, buy(mode="live", trigger=1050.0, stop=1030.0, target=1100.0))["chart_order"]
+    assert item["state"] == "armed" and item["entry"]["kind"] == "gtt"
+    entry_gtt = kite.gtt_list[0]
+    assert entry_gtt["transaction_type"] == "BUY" and entry_gtt["trigger_value"] == 1050.0 and entry_gtt["product"] == "CNC"
+    assert not kite.orders_list
+    charts.tick()
+    assert charts.view()["items"][0]["state"] == "armed"
+    kite.place_order({"exchange": "NSE", "tradingsymbol": "RELIANCE", "transaction_type": "BUY", "quantity": 10,
+                      "product": "CNC", "order_type": "LIMIT", "price": 1055.25})
+    entry_gtt.update(status="triggered", orders=[{"result": {"order_result": {"order_id": "O1"}}}])
+    charts.tick()
+    assert charts.view()["items"][0]["state"] == "waiting" and charts.view()["items"][0]["entry_order_id"] == "O1"
+    kite.order("O1").update(status="COMPLETE", filled_quantity=10, average_price=1051.0)
+    kite.price = 1052.0
+    charts.tick()
+    item = charts.view()["items"][0]
+    assert item["state"] == "protected" and item["entry_price"] == 1051.0
+    oco = kite.gtt_list[1]
+    assert oco["trigger_type"] == "two-leg" and oco["lower_trigger_value"] == 1030.0 and oco["lower_limit_price"] == 1024.85
+
+
+def test_removing_a_waiting_entry_deletes_its_gtt(tmp_path):
+    charts, _, kite = make(tmp_path, Clock("2026-11-16 10:00"))
+    item = place(charts, buy(mode="live", trigger=1050.0, stop=1030.0, target=1100.0))["chart_order"]
+    charts.remove(item["id"])
+    assert kite.gtt_list[0]["status"] == "deleted" and charts.view()["items"][0]["state"] == "removed"
+
+
+def test_two_targets_make_two_gtts_and_target_one_moves_the_rest_to_the_entry(tmp_path):
+    clock = Clock("2026-11-16 10:00")
+    charts, desk, kite = make(tmp_path, clock)
+    review = charts.preview(buy(stop=980.0, target=1060.0, split={"pct": 50, "target": 1020.0}, breakeven=True))
+    assert review["ok"], review["errors"]
+    assert [p["quantity"] for p in review["parts"]] == [5, 5] and review["parts"][0]["plan"]["ratio"] == 1.0
+    out = charts.place(review["token"], review["phrase"])
+    first, second = out["chart_orders"]
+    assert first["group"] == second["group"] and first["target"] == 1020.0 and second["target"] == 1060.0
+    assert desk.paper.gtt(first["protection"]["id"])["quantity"] == 5
+    assert desk.paper.gtt(second["protection"]["id"])["quantity"] == 5
+    kite.price = 1021.0
+    desk.check_paper_gtts()
+    charts.tick()
+    items = {i["id"]: i for i in charts.view()["items"]}
+    assert items[first["id"]]["state"] == "closed" and "Target hit" in items[first["id"]]["closed"]
+    rest = items[second["id"]]
+    assert rest["state"] == "protected" and rest["stop"] == 1000.0           # the entry price
+    assert desk.paper.gtt(rest["protection"]["id"])["stop"] == 1000.0 and desk.paper.quantity("NSE:RELIANCE") == 5
+
+
+def test_split_and_trail_need_what_they_build_on(tmp_path):
+    charts, _, _ = make(tmp_path, Clock("2026-11-16 10:00"))
+    few = charts.preview(buy(quantity=1, split={"pct": 50, "target": 1020.0}))
+    assert any("too few" in e for e in few["errors"])
+    outside = charts.preview(buy(split={"pct": 50, "target": 1070.0}))
+    assert any("must lie between" in e for e in outside["errors"])
+    assert any("needs a part booked" in e for e in charts.preview(buy(breakeven=True))["errors"])
+    assert any("needs a stoploss" in e for e in charts.preview(buy(stop=None, trail={"by": "pct", "value": 1}))["errors"])
+    with pytest.raises(OrderRejected, match="at most 20"):
+        charts.preview(buy(trail={"by": "pct", "value": 50}))
+
+
+def test_a_trailing_stoploss_follows_the_best_price_and_never_moves_back(tmp_path):
+    clock = Clock("2026-11-16 10:00")
+    charts, desk, kite = make(tmp_path, clock)
+    item = place(charts, buy(stop=980.0, target=1100.0, trail={"by": "points", "value": 20}))["chart_order"]
+    kite.price = 1010.0
+    charts.tick()
+    item = charts.view()["items"][0]
+    assert item["stop"] == 990.0 and desk.paper.gtt(item["protection"]["id"])["stop"] == 990.0
+    kite.price = 1003.0                                 # falls back: the stoploss stays
+    charts.tick()
+    assert charts.view()["items"][0]["stop"] == 990.0
+    kite.price = 1030.0
+    charts.tick()
+    item = charts.view()["items"][0]
+    assert item["stop"] == 1010.0 and any("Trailing stoploss" in line for line in item["log"])
+
+
+class FutureKite(FakeKite):
+    def positions(self):
+        return []
+
+
+def futures_desk(tmp_path, clock, **settings):
+    charts, desk, kite = make(tmp_path, clock, kite=FutureKite(price=24000.0), **settings)
+    contract = {"exchange": "NFO", "tradingsymbol": "NIFTY26DECFUT", "lot_size": 65, "tick_size": 0.1,
+                "expiry": "2026-12-29", "underlying": "NIFTY", "type": "FUT"}
+    desk.contract_lookup = lambda e, s: contract if (e, s) == ("NFO", "NIFTY26DECFUT") else None
+    return charts, desk, kite
+
+
+def future(side="BUY", mode="paper", quantity=65, **levels):
+    return {"mode": mode, **levels, "order": {"exchange": "NFO", "tradingsymbol": "NIFTY26DECFUT", "side": side,
+                                              "quantity": quantity, "product": "MIS", "order_type": "LIMIT",
+                                              "price": 24000.0}}
+
+
+def test_a_paper_short_future_needs_a_stoploss_and_is_guarded_by_a_buy_back_oco(tmp_path):
+    clock = Clock("2026-11-16 10:00")
+    charts, desk, kite = futures_desk(tmp_path, clock)
+    bare = charts.preview(future("SELL", target=23900.0))
+    assert any("short future needs a stoploss" in e for e in bare["errors"])
+    review = charts.preview(future("SELL", stop=24050.0, target=23900.0))
+    assert review["ok"], review["errors"]
+    assert review["kind"] == "short" and review["order"]["product"] == "NRML" and review["lot"] == 65
+    item = charts.place(review["token"], review["phrase"])["chart_order"]
+    assert item["state"] == "protected" and desk.paper.quantity("NFO:NIFTY26DECFUT") == -65
+    gtt = desk.paper.gtt(item["protection"]["id"])
+    assert gtt["side"] == "BUY" and gtt["kind"] == "oco" and gtt["stop"] == 24050.0 and gtt["stop_limit"] == 24170.3
+    kite.price = 23899.0
+    desk.check_paper_gtts()
+    charts.tick()
+    assert charts.view()["items"][0]["state"] == "closed" and desk.paper.quantity("NFO:NIFTY26DECFUT") == 0
+
+
+def test_a_live_future_entry_gtt_and_its_buy_back_oco_go_to_kite_as_nrml(tmp_path):
+    from desk.broker import Gtt
+
+    clock = Clock("2026-11-16 10:00")
+    charts, desk, kite = futures_desk(tmp_path, clock)
+    item = place(charts, future("SELL", mode="live", trigger=23900.0, stop=24050.0, target=23800.0))["chart_order"]
+    assert item["entry"]["kind"] == "gtt" and kite.gtt_list[0]["product"] == "NRML"
+    assert kite.gtt_list[0]["transaction_type"] == "SELL" and kite.gtt_list[0]["limit_price"] < 23900.0
+    oco = Gtt.parse({"exchange": "NFO", "tradingsymbol": "NIFTY26DECFUT", "side": "BUY", "quantity": 65,
+                     "kind": "oco", "stop": 24050.0, "target": 23800.0, "stop_limit": 24170.0})
+    args = oco.kite_args(23950.0)
+    assert args["upper_trigger_value"] == 24050.0 and args["upper_limit_price"] == 24170.0
+    assert args["lower_trigger_value"] == 23800.0 and args["product"] == "NRML"
+    with pytest.raises(OrderRejected, match="only for F&O"):
+        Gtt.parse({"exchange": "NSE", "tradingsymbol": "RELIANCE", "side": "BUY", "quantity": 1, "kind": "oco",
+                   "stop": 1010.0, "target": 990.0})
+
+
+def test_an_intraday_entry_that_waits_is_cancelled_at_the_square_off(tmp_path):
+    clock = Clock("2026-11-16 10:00")
+    charts, _, kite = make(tmp_path, clock)
+    item = place(charts, buy(product="MIS", trigger=1030.0, stop=1010.0, target=1060.0))["chart_order"]
+    assert item["state"] == "armed"
+    clock.set("2026-11-16 15:00")
+    charts.tick()
+    item = charts.view()["items"][0]
+    assert item["state"] == "closed" and "square-off" in item["closed"]
+
+
+def test_a_live_tick_fires_a_desk_watched_entry_without_waiting_for_the_check(tmp_path):
+    class Stream:
+        def __init__(self):
+            self.hooks, self.keys, self.px = [], set(), {}
+
+        def listen(self, keys):
+            outer = self
+
+            class L:
+                def set_keys(self, keys):
+                    outer.keys = set(keys)
+            return L()
+
+        def on_tick(self, hook):
+            self.hooks.append(hook)
+
+        def on_order(self, hook):
+            pass
+
+        def price(self, key):
+            return self.px.get(key)
+
+        def status(self):
+            return {"state": "live"}
+
+    clock = Clock("2026-11-16 10:00")
+    charts, desk, kite = make(tmp_path, clock)
+    stream = Stream()
+    charts.attach_stream(stream)
+    place(charts, buy(trigger=1020.0, stop=1000.0, target=1060.0))
+    assert stream.keys == {"NSE:RELIANCE"} and charts.view()["streaming"]
+    stream.px["NSE:RELIANCE"] = 1022.0
+    kite.price = 1022.0
+    charts.fast({"NSE:RELIANCE"})
+    assert charts.view()["items"][0]["state"] == "protected" and stream.keys == set()
+
+
+def test_moving_the_shared_stoploss_of_a_split_trade_moves_both_parts(tmp_path):
+    charts, desk, kite = make(tmp_path, Clock("2026-11-16 10:00"))
+    review = charts.preview(buy(stop=980.0, target=1060.0, split={"pct": 50, "target": 1020.0}))
+    first, second = charts.place(review["token"], review["phrase"])["chart_orders"]
+    change = charts.change_preview(first["id"], {"stop": 990.0, "target": 1020.0})
+    assert change["ok"], change["errors"]
+    charts.change(change["token"])
+    items = {i["id"]: i for i in charts.view()["items"]}
+    assert items[first["id"]]["stop"] == 990.0 and items[second["id"]]["stop"] == 990.0
+    assert desk.paper.gtt(items[second["id"]]["protection"]["id"])["stop"] == 990.0
+
+
+def test_a_broker_without_gtts_is_named_when_a_live_delivery_stoploss_or_waiting_entry_needs_one(tmp_path):
+    kite = FakeKite(tools=("place_order", "get_ltp", "get_orders", "cancel_order", "modify_order"))
+    kite.status = lambda: {"broker": "upstox", "broker_label": "Upstox"}
+    charts, _, _ = make(tmp_path, Clock("2026-11-16 10:00"), kite=kite)
+    review = charts.preview(buy(mode="live"))
+    assert not review["ok"] and any(e.startswith("Upstox GTTs are not supported") for e in review["errors"])
+    waiting = charts.preview(buy(mode="live", stop=None, target=None, trigger=1030.0, price=1031.0))
+    assert not waiting["ok"] and any("Upstox GTTs" in e and "wait for a price" in e for e in waiting["errors"])
+    kite.status = lambda: {"broker": "kite"}
+    assert any("connected Kite server cannot place GTTs" in e for e in charts.preview(buy(mode="live"))["errors"])

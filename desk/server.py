@@ -12,6 +12,7 @@ import contextlib
 import hmac
 import html
 import logging
+import math
 import os
 import random
 import re
@@ -204,10 +205,10 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     algos.extra_live.append(fno_algos.live_names)
     desk.algo_claims = fno_algos.claimed
     algos.extra_ticks.append(desk.close_paper_mcx)
-    chart_orders = ChartOrders(desk, desk.ledger.path.parent / "chart_orders.json")
+    chart_orders = ChartOrders(desk, desk.ledger.path.parent / "chart_orders.json", derivatives)
     algos.extra_ticks.append(chart_orders.tick)
     algos.extra_live.append(lambda: [f"chart order {i['tradingsymbol']}" for i in chart_orders.view()["items"]
-                                     if i["mode"] == "live" and i["state"] in ("waiting", "protected")])
+                                     if i["mode"] == "live" and i["state"] in ("armed", "waiting", "protected")])
     # Kite's live price stream: one WebSocket for every screen and for the desk's own price checks.
     stream = KiteStream(kite)
     desk.live_price = stream.price
@@ -216,6 +217,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     desk.contract_lookup = lambda exchange, symbol: index_contract(exchange, symbol) or scalper.contract(exchange, symbol)
     algos.extra_live.append(lambda: [f"Pro Scalper {p['tradingsymbol']}" for p in scalper.state["positions"]
                                      if p["mode"] == "live"])
+    chart_orders.attach_stream(stream)
 
     def supervisor_ask(prompt: str) -> str:
         from tradingagents.llm_clients import create_tier_client
@@ -1988,39 +1990,164 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         if ":" in symbol:
             exchange, name = symbol.split(":", 1)
             if exchange not in ("NSE", "BSE"):
-                raise ValueError("Chart orders are for NSE and BSE shares.")
+                raise ValueError("Chart orders are for NSE and BSE shares and index futures.")
             return exchange, name
         pair = kite_instrument(symbol_of(symbol))
         if not pair:
             raise ValueError(f"{symbol} is not an NSE/BSE share that can be ordered.")
         return pair[0], pair[1]
 
+    ROLL_DAYS = 3        # an index chart trades the near-month future, or the next one within 3 days of expiry
+
+    def index_chart(symbol: str) -> str | None:
+        """The Kite name of the index a chart shows (``IDX:nifty50`` or ``NSE:NIFTY 50``), or None for a share."""
+        from . import options as opt
+
+        symbol = (symbol or "").strip().upper()
+        if symbol.startswith("IDX:"):
+            entry = indices.entry(symbol[4:].lower())
+            if entry is None:
+                raise ValueError("No such index.")
+            spot_key = (indices.kite_name(entry[0]) or "").upper()
+            if spot_key not in opt.SPOT.values():        # Kite's names not read yet: the catalogue's names
+                spot_key = next((f"{x}:{n.upper()}" for n in entry[4] for x in ("NSE", "BSE")
+                                 if f"{x}:{n.upper()}" in opt.SPOT.values()), spot_key or f"NSE:{entry[4][0].upper()}")
+            return spot_key
+        if symbol in opt.SPOT.values():
+            return symbol
+        names = {f"{x}:{n.upper()}" for e in indices.entries() for n in e[4] for x in ("NSE", "BSE")}
+        return symbol if symbol in names else None
+
+    def chart_index_future(symbol: str) -> dict:
+        """The future an index chart trades: its contract, the index and future prices, and the basis (future minus
+        index) by which chart levels on the index are moved to the future."""
+        from . import options as opt
+
+        spot_key = index_chart(symbol)
+        underlying = next((u for u, key in opt.SPOT.items() if key == spot_key), None)
+        if not underlying:
+            raise ValueError("This index has no futures to trade. Index futures trade for NIFTY, BANKNIFTY, FINNIFTY, "
+                             "MIDCPNIFTY, NIFTYNXT50, SENSEX and BANKEX.")
+        if derivatives.stale() and kite.connected:
+            with contextlib.suppress(KiteError):
+                derivatives.refresh()
+        today = market.now_ist().date()
+        rows = [c for c in derivatives.futures() if c["underlying"] == underlying]
+        future = next((c for c in rows if (pd_ts(c["expiry"]).date() - today).days >= ROLL_DAYS), rows[0] if rows else None)
+        if future is None:
+            raise ValueError(f"Kite has listed no {underlying} futures yet. Connect Kite and refresh F&O.")
+        fut_key = f"{future['exchange']}:{future['tradingsymbol']}"
+        fut_ltp, spot_ltp = desk.last_price(fut_key)[0], desk.last_price(spot_key)[0]
+        basis = round(fut_ltp - spot_ltp, 2) if fut_ltp and spot_ltp else None
+        return {"chart": spot_key, "underlying": underlying, "spot": spot_key, "spot_price": spot_ltp,
+                "exchange": future["exchange"], "tradingsymbol": future["tradingsymbol"], "expiry": future["expiry"],
+                "lot_size": int(future.get("lot_size") or 1), "future_price": fut_ltp, "basis": basis}
+
+    def shifted(payload: dict, basis: float) -> dict:
+        """Chart levels drawn on an index, moved onto its future."""
+        out = dict(payload)
+        for key in ("stop", "target", "trigger", "price", "entry"):
+            value = out.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+                out[key] = market.round_to_tick(value + basis)
+        split = out.get("split")
+        if isinstance(split, dict) and isinstance(split.get("target"), (int, float)) and split["target"] > 0:
+            out["split"] = {**split, "target": market.round_to_tick(split["target"] + basis)}
+        return out
+
     @app.get("/api/chart-orders")
     def chart_orders_list(symbol: str = ""):
         if not symbol:
             return chart_orders.view()
+        if index_chart(symbol):
+            try:
+                future = chart_index_future(symbol)
+            except ValueError as exc:
+                return {**chart_orders.view(chart=index_chart(symbol)), "future": None, "index_error": str(exc)}
+            return {**chart_orders.view(chart=future["chart"]), "future": future,
+                    "exchange": future["exchange"], "tradingsymbol": future["tradingsymbol"]}
         exchange, name = chart_order_instrument(symbol)
         return {**chart_orders.view(exchange, name), "exchange": exchange, "tradingsymbol": name}
 
     @app.post("/api/chart-orders/preview")
     def chart_order_preview(payload: dict):
         payload = body_of(payload)
-        exchange, name = chart_order_instrument(str(payload.get("symbol", "")))
+        symbol = str(payload.get("symbol", ""))
+        future = None
+        if index_chart(symbol):
+            future = chart_index_future(symbol)
+            if future["basis"] is None:
+                raise ValueError(f"No price for {future['tradingsymbol']} or the index yet, so the chart levels cannot "
+                                 f"be moved onto the future. Connect Kite and try again.")
+            payload = shifted(payload, future["basis"])
+            exchange, name = future["exchange"], future["tradingsymbol"]
+        else:
+            exchange, name = chart_order_instrument(symbol)
         order = {"exchange": exchange, "tradingsymbol": name, "side": payload.get("side"),
                  "quantity": payload.get("quantity"), "product": payload.get("product", "MIS"),
                  "order_type": payload.get("order_type", "LIMIT"), "price": payload.get("price") or 0,
                  "short": payload.get("short") is True}
-        return chart_orders.preview({"mode": str(payload.get("mode", "paper")), "order": order,
-                                     "stop": payload.get("stop"), "target": payload.get("target")})
+        review = chart_orders.preview({"mode": str(payload.get("mode", "paper")), "order": order,
+                                       "stop": payload.get("stop"), "target": payload.get("target"),
+                                       "trigger": payload.get("trigger"), "split": payload.get("split"),
+                                       "trail": payload.get("trail"), "breakeven": payload.get("breakeven"),
+                                       "stop_buffer_pct": payload.get("stop_buffer_pct"),
+                                       "chart": future["chart"] if future else None,
+                                       "basis": future["basis"] if future else None})
+        return {**review, "future": future}
+
+    @app.post("/api/chart-orders/size")
+    def chart_order_size(payload: dict):
+        """Quantity for a ₹ risk per trade, and reward to risk before and after charges, for the ticket."""
+        from .chartorders import ratio_after_charges, size_for_risk
+
+        payload = body_of(payload)
+        symbol = str(payload.get("symbol", ""))
+        lot, future = 1, None
+        if index_chart(symbol):
+            future = chart_index_future(symbol)
+            payload = shifted(payload, future["basis"] or 0.0)
+            exchange, name, lot, product = future["exchange"], future["tradingsymbol"], future["lot_size"], "NRML"
+        else:
+            exchange, name = chart_order_instrument(symbol)
+            product = "MIS" if str(payload.get("product", "MIS")).upper() == "MIS" else "CNC"
+        side = "SELL" if str(payload.get("side", "BUY")).upper() in ("SELL", "SHORT") else "BUY"
+
+        def price(key):
+            v = payload.get(key)
+            return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0 else None
+
+        entry, stop, target = price("entry"), price("stop"), price("target")
+        if not entry or not stop or (stop >= entry if side == "BUY" else stop <= entry):
+            raise ValueError("Set an entry and a stoploss on the loss side of it.")
+        factor = ChartOrders.desk_multiplier(exchange, name)
+        rupees, quantity = price("risk"), None
+        if rupees:
+            quantity = size_for_risk(rupees, side, entry, stop, lot, product, exchange, name, factor)
+        given = payload.get("quantity")
+        q = quantity if quantity else int(given) if isinstance(given, (int, float)) and not isinstance(given, bool) and given > 0 else lot
+        rr = ratio_after_charges(side, q, entry, stop, target, product, exchange, name, factor) if target else None
+        from .sizing import trade_risk
+
+        return {"quantity": quantity, "lot": lot, "for_quantity": q,
+                "loss": round(trade_risk(side, q, entry, stop, product, exchange, name, factor), 2),
+                "reward": rr, "future": future}
 
     @app.post("/api/chart-orders/place")
     def chart_order_place(payload: dict):
         payload = body_of(payload)
         return chart_orders.place(str(payload.get("token", "")), str(payload.get("phrase", "")))
 
+    def onto_future(item_id: str, payload: dict) -> dict:
+        """A dragged line on an index chart: move it onto the future by the basis the order was placed with."""
+        item = next((i for i in chart_orders.view()["items"] if i["id"] == item_id), None)
+        if item and item.get("chart") and item.get("basis") is not None:
+            return shifted(payload, float(item["basis"]))
+        return payload
+
     @app.post("/api/chart-orders/{item_id}/change/preview")
     def chart_order_change_preview(item_id: str, payload: dict):
-        return chart_orders.change_preview(item_id, body_of(payload))
+        return chart_orders.change_preview(item_id, onto_future(item_id, body_of(payload)))
 
     @app.post("/api/chart-orders/{item_id}/change")
     def chart_order_change(item_id: str, payload: dict):
