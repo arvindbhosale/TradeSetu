@@ -127,7 +127,8 @@ export function nearest(lines, y) {
  * @param {{ api: (path: string, opts?: any) => Promise<any>, venue: () => string, symbol: () => string,
  *   lastPrice: () => number|null, decimals: () => number, mode: () => string, money: (v: number) => string,
  *   chart: () => ({ main: any, price: any, box: HTMLElement }|null), onBook: (book: any) => void,
- *   bars?: () => {high: number, low: number, close: number}[] }} deps
+ *   bars?: () => {high: number, low: number, close: number}[],
+ *   pairOf?: () => ({ base: string, quote: string, unit?: string|null }|null) }} deps
  */
 export function mountTrade(root, deps) {
   const { api } = deps;
@@ -219,7 +220,10 @@ export function mountTrade(root, deps) {
   const units = () => { const q = num(qtyIn); return q ? (isIndex() ? Math.round(q) * lot() : q) : null; };
   /** The currency a price (and a profit at that price) is in: rupees for shares, USDT for coins, a pair's second
    * currency for currencies (US dollars for EURUSD). */
-  const unit = () => (india() ? "" : forex() ? ` ${deps.symbol().slice(3)}` : " USDT");
+  /** A currency pair's (or gold's) first and price currency, from the catalog; split from the symbol if missing. */
+  const fx = () => { const p = deps.pairOf ? deps.pairOf() : null, s = deps.symbol(); return p || { base: s.slice(0, 3), quote: s.slice(3), unit: null }; };
+  const cap = (/** @type {string} */ t) => t.charAt(0).toUpperCase() + t.slice(1);
+  const unit = () => (india() ? "" : forex() ? ` ${fx().quote}` : " USDT");
   const signedMoney = (/** @type {number} */ v) => `${v >= 0 ? "+" : "−"}${fmt(Math.abs(v))}${unit()}`;
   const shorting = () => st.side === "SHORT";
   const withLevels = () => st.side === "BUY" || shorting();
@@ -241,7 +245,7 @@ export function mountTrade(root, deps) {
       + `Lines are drawn on the index and moved onto the future by the basis${fut.basis != null ? ` (now ${fut.basis >= 0 ? "+" : ""}${fut.basis.toFixed(2)})` : ""}. Zerodha holds its stoploss and target as GTTs.` : "";
     const live = india() && deps.mode() === "live";
     modePill.textContent = !canTrade ? "" : india() ? (live ? "LIVE · real money" : "Paper · practice money")
-      : `Paper · practice money (${forex() ? "currencies are" : "crypto is"} paper only)`;
+      : `Paper · practice money (${forex() ? (fx().unit ? "gold is" : "currencies are") : "crypto is"} paper only)`;
     modePill.className = "pill " + (live ? "bad" : "");
     help.textContent = "Drag the Stoploss, Target or Limit price line on the chart to set it. Drag a placed order's line to move its stoploss or target; you are asked to confirm first. "
       + (isIndex() ? "Lines here are index levels; the order, its GTTs and its profit and loss are on the future."
@@ -281,7 +285,7 @@ export function mountTrade(root, deps) {
     const name = shortName(venue(), deps.symbol());
     submit.textContent = `Review ${buy ? "buy" : short ? (isIndex() ? "sale" : "short sale") : "sell"}`;
     submit.className = "primary " + (buy ? "cd-buy" : "cd-sell");
-    qtyIn.placeholder = india() ? "Shares" : forex() ? `${deps.symbol().slice(0, 3)} amount` : `${name} amount`;
+    qtyIn.placeholder = india() ? "Shares" : forex() ? (fx().unit ? cap(String(fx().unit).replace(/ \(.*$/, "")) : `${fx().base} amount`) : `${name} amount`;
     qtyIn.step = india() ? "1" : "any";
     qtyIn.readOnly = !!(num(riskIn) && withLevels() && st.stop);
     const q = units(), p = entry();

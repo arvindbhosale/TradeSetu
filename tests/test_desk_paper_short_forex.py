@@ -210,7 +210,7 @@ def test_currency_needs_a_rate_and_an_open_market(fx):
     r = paper.place({"symbol": "USDINR", "side": "BUY", "type": "LIMIT", "quantity": 1000, "price": 83})
     assert not r["filled"]
     with pytest.raises(ValueError, match="not in the currency list"):
-        paper.place({"symbol": "XAUUSD", "side": "BUY", "quantity": 1})
+        paper.place({"symbol": "XAGUSD", "side": "BUY", "quantity": 1})
 
 
 def test_currency_margin_call_at_a_five_percent_move(fx):

@@ -18,7 +18,7 @@ function h(tag, attrs = {}, ...kids) {
 
 /** @param {string} venue @param {number} v */
 export function formatPrice(venue, v) {
-  if (venue === "forex") return v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: v >= 100 ? 3 : v >= 10 ? 4 : 5 });
+  if (venue === "forex") return v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: v >= 1000 ? 2 : v >= 100 ? 3 : v >= 10 ? 4 : 5 });
   const dp = venue !== "crypto" || v >= 1000 ? 2 : v >= 1 ? 4 : Math.min(10, Math.max(4, Math.ceil(-Math.log10(v)) + 3));
   const text = v.toLocaleString(venue === "crypto" ? "en-US" : "en-IN", { minimumFractionDigits: Math.min(dp, 2), maximumFractionDigits: dp });
   return venue === "crypto" ? text : "₹" + text;

@@ -99,7 +99,7 @@ from .marketdata import (
 )
 from .marketdata.crypto import CryptoFeed, catalog as crypto_catalog, tickers as crypto_tickers
 from .marketdata.csvfeed import Imports as ChartImports
-from .marketdata.forex import PAIRS as FX_PAIRS, ForexFeed
+from .marketdata.forex import BY_SYMBOL as FX_SYMBOLS, ForexFeed, catalog as fx_catalog
 from .markettools import MarketTools, finite
 from .notify import TelegramLink
 from .nse import NseClient, exchange_proxy as nse_proxy
@@ -1408,8 +1408,9 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     app.state.chartstore = ChartStore(home() / "charts.json")
     app.state.imports = ChartImports(home() / "chart_imports")
     app.state.cpaper = CryptoPaper(home() / "crypto_paper.json", lambda symbols: crypto_tickers(app.state.crypto, symbols))
-    # Currencies: practice (paper) trading only, priced by Yahoo Finance. No real currency orders exist.
-    app.state.forex = ForexFeed()
+    # Currencies and gold: practice (paper) trading only, priced by Yahoo Finance (gold also by the PAXG token on
+    # Binance). No real currency or gold order exists.
+    app.state.forex = ForexFeed(crypto=app.state.crypto)
     app.state.fxpaper = ForexPaper(home() / "forex_paper.json", lambda symbols: app.state.forex.tickers(symbols),
                                    lambda currencies: app.state.forex.rates(currencies))
 
@@ -1417,7 +1418,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     def md_catalog():
         return {"timeframes": {k: v["label"] for k, v in CHART_TIMEFRAMES.items()},
                 "crypto": crypto_catalog(app.state.crypto),
-                "forex": [{"symbol": p[0], "base": p[1], "quote": p[2], "name": p[3]} for p in FX_PAIRS],
+                "forex": fx_catalog(),
                 "indices": [{"symbol": "IDX:" + e[0], "name": e[1]} for e in indices.entries()],
                 "imports": app.state.imports.list()}
 
@@ -1987,6 +1988,9 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             raise ValueError("Enter a symbol.")
         if symbol.startswith("IDX:"):
             raise ValueError("An index cannot be bought or sold. Open a share to trade it from the chart.")
+        if symbol.replace("/", "") in FX_SYMBOLS:
+            raise ValueError(f"{symbol} is for learning only: gold and currencies can be traded with practice money "
+                             f"on the Currencies chart, never for real from the desk.")
         if ":" in symbol:
             exchange, name = symbol.split(":", 1)
             if exchange not in ("NSE", "BSE"):
