@@ -89,6 +89,7 @@ from .indices import Indices
 from .kite import KiteError, KiteMCP
 from .kiteconnect import kite_entry, request_token_from
 from .kitereminder import KiteReminder
+from .liqmap import LiquidationMap
 from .livefeed import KiteStream
 from .marketdata import (
     TIMEFRAMES as CHART_TIMEFRAMES,
@@ -103,6 +104,7 @@ from .marketdata.forex import BY_SYMBOL as FX_SYMBOLS, ForexFeed, catalog as fx_
 from .markettools import MarketTools, finite
 from .notify import TelegramLink
 from .nse import NseClient, exchange_proxy as nse_proxy
+from .oimap import OIMap
 from .openpeaks import OpenPeaks
 from .optimiser import OBJECTIVES, optimise
 from .orderwins import OrderWins
@@ -202,6 +204,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                                  if fetch is not None else None, now=lambda: market.now_ist().replace(tzinfo=None))
     chain_recorder = Recorder(chain_history, kite, derivatives, settings)
     algos.extra_ticks.append(chain_recorder.tick)
+    app_oi_map = OIMap(kite, derivatives, chain_history)
+    app_liq_map = LiquidationMap(get=offline_json)
     algos.extra_live.append(fno_algos.live_names)
     desk.algo_claims = fno_algos.claimed
     algos.extra_ticks.append(desk.close_paper_mcx)
@@ -285,6 +289,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     app.state.sectors, app.state.indices, app.state.fundamentals = sectors, indices, fundamentals
     app.state.ticker = ticker
     app.state.derivatives = derivatives
+    app.state.oi_map = app_oi_map
+    app.state.liq_map = app_liq_map
     app.state.tools = tools
     app.state.financials = financials
     app.state.fno_algos = fno_algos
@@ -2751,6 +2757,24 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     @app.get("/api/tools/radar")
     def tool_radar():
         return finite(tools.radar())
+
+    @app.get("/api/tools/oimap/underlyings")
+    def oimap_underlyings():
+        """Indices and F&O stocks the OI map can show, with expiries for the indices (a stock's come with its map)."""
+        if derivatives.stale() and kite.connected:
+            with contextlib.suppress(KiteError):
+                derivatives.refresh()
+        stocks = [u["name"] for u in derivatives.margin_underlyings() if u.get("group") == "Stocks"]
+        return {"indices": derivatives.underlyings(), "stocks": stocks, "connected": kite.connected}
+
+    @app.get("/api/tools/oimap")
+    def oimap(name: str = "NIFTY", expiry: str | None = None, step: str = "15m", width: int = 10, days: int = 10,
+              day: str | None = None):
+        return finite(app.state.oi_map.build(name, expiry, step, width, days, day))
+
+    @app.get("/api/tools/liqmap")
+    def liqmap(symbol: str = "BTCUSDT", span: str = "2d"):
+        return finite(app.state.liq_map.build(symbol, span))
 
     def last_price(symbol: str) -> float | None:
         frame = sectors.bars(symbol)
