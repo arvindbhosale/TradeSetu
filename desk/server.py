@@ -3307,7 +3307,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             iv_scale=_number(payload, "iv_scale", 1.0), slippage_pct=_number(payload, "slippage_pct", 1.0),
             intraday=interval != "1d", square_off=cfg["square_off"], strategy_name=strategy.name, steps=s, adds=a,
             entry_window=(cfg["trade_start"], cfg["trade_end"]) if cfg["enforce_trade_window"] else None,
-            positional=positional),
+            positional=positional, rr=_number(payload, "rr", 0)),
             scaleout.from_payload(payload.get("steps"), "option", lots), scalein.from_payload(payload.get("adds"), "option", lots))
         skipped = result.get("skipped_entries") or 0
         result.update(interval=interval, data_note=f"Underlying candles from {source}. Option premiums are simulated with "
@@ -3372,7 +3372,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             stop_rs=_number(payload, "stop_rs", 0), target_rs=_number(payload, "target_rs", 0),
             intraday=interval != "1d", trade_start=cfg["trade_start"], trade_end=cfg["trade_end"], square_off=cfg["square_off"],
             positional=trade_type_of(payload, interval) == "positional", continuous=continuous, carry_pct=_number(payload, "carry_pct", 7.0), holidays=frozenset(market.HOLIDAYS),
-            exchange=exchange, strategy_name=strategy.name), scaleout.from_payload(payload.get("steps"), "futures", lots),
+            exchange=exchange, strategy_name=strategy.name, rr=_number(payload, "rr", 0)),
+            scaleout.from_payload(payload.get("steps"), "futures", lots),
             scalein.from_payload(payload.get("adds"), "futures", lots))
         m = result["metrics"]
         notes = [f"Prices: {source}."]
@@ -3449,7 +3450,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                                         legacy={"stop_loss": _number(payload, "leg_sl_pct", 0)}),
             leg_scope=str(payload.get("leg_scope") or "sold"), legs=payload.get("legs") or None,
             stop_rs=_number(payload, "stop_rs", 0), target_rs=_number(payload, "target_rs", 0),
-            expiry_ahead=_number(payload, "expiry_ahead", 0)),
+            expiry_ahead=_number(payload, "expiry_ahead", 0), rr=_number(payload, "rr", 0),
+            hedge_exit=str(payload.get("hedge_exit") or "all")),
             scaleout.from_payload(payload.get("steps"), "structure", lots), scalein.from_payload(payload.get("adds"), "structure", lots))
         m = result["metrics"]
         notes = [f"Index candles from {source}.", _premium_note(result.get("pricing"), premiums, mode, underlying,

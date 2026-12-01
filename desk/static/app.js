@@ -595,22 +595,31 @@
       h("option", { value: "position", text: "Every leg: one more lot of the whole strategy, hedges bought first" }),
       h("option", { value: "leg", text: "Only a bought leg that is gaining, on its own (never a sold leg)" }));
     const scopeLabel = h("label", {}, "Add to", scope);
+    const direction = h("select", { "data-a": "direction" },
+      h("option", { value: "up", text: "When the trade is in profit (add to winners)" }),
+      h("option", { value: "down", text: "When the trade is in loss (average down)" }));
     const rows = h("div", { class: "steps-rows" });
     const sum = h("span", { class: "hint" });
     const more = h("button", { type: "button", text: "Add a level" });
     const about = h("p", { class: "hint" });
-    const box = h("details", { class: "advanced steps-box adds-box", "data-adds": "" }, h("summary", { text: "Add to winners" }), about,
-      h("p", { class: "warnbox", text: "Adding to a winner raises your average buy price. A sharp reversal can wipe out the gains, and the bigger position then loses faster. The stoploss below is moved after every add to limit that." }),
+    const title = h("summary", { text: "Add to winners or average down" });
+    const warn = h("p", { class: "warnbox" });
+    const view = h("p", { class: "hint" });
+    const afterRow = h("div", { class: "row" }, h("label", {}, "After an add, the stoploss of the whole position", after));
+    const measure = h("label", {}, "Measure from the first entry in", unit);
+    const box = h("details", { class: "advanced steps-box adds-box", "data-adds": "" }, title,
+      h("div", { class: "row" }, h("label", {}, "Add more", direction)), about, warn,
       rows, h("div", { class: "row" }, more, sum),
-      h("div", { class: "row" }, h("label", {}, "Measure profit from the first entry in", unit), scopeLabel),
-      h("details", { class: "advanced" }, h("summary", { text: "Advanced" }),
-        h("div", { class: "row" }, h("label", {}, "After an add, the stoploss of the whole position", after)),
+      h("div", { class: "row" }, measure, scopeLabel),
+      h("details", { class: "advanced" }, h("summary", { text: "Advanced" }), afterRow,
         h("p", { class: "hint", text: "Each add is checked against the money (margin) available first and skipped when it is short. No add is made after a profit step has been booked, with the kill switch on, or outside the trade window. Gaps can still lose more than planned." })),
-      h("p", { class: "hint", text: "Our view: adding to winners pays only in strong trends; in choppy markets it buys near the top and gets stopped out. The backtest also runs without the adds and shows which did better." }));
+      view);
+    const down = () => direction.value === "down";
     const sizeWord = () => (box.kind === "stock" ? "% of the first buy" : "lots");
+    const levelWord = () => (down() ? "When the loss reaches" : "When the profit reaches");
     const line = (at = "", size = "") => {
       const row = h("div", { class: "row step-row add-row" },
-        h("label", {}, "When the profit reaches", h("input", { "data-a": "at", type: "number", min: 0, step: "any", value: at })),
+        h("label", { "data-a-at": "" }, levelWord(), h("input", { "data-a": "at", type: "number", min: 0, step: "any", value: at })),
         h("label", { "data-a-size": "" }, `add (${sizeWord()})`, h("input", { "data-a": "size", type: "number", min: 0, step: box.kind === "stock" ? "any" : 1, value: size })),
         h("button", { type: "button", text: "Remove", onclick: () => { row.remove(); sync(); } }));
       row.addEventListener("input", sync);
@@ -618,9 +627,36 @@
       return row;
     };
     const sync = () => {
-      $$(".add-row", rows).forEach((row, n) => { $("[data-a-size]", row).firstChild.textContent = `Add ${n + 1}: buy (${sizeWord()})`; });
+      $$(".add-row", rows).forEach((row, n) => {
+        $("[data-a-size]", row).firstChild.textContent = `Add ${n + 1}: ${box.kind === "structure" ? "add" : down() && box.kind === "futures" ? "add" : "buy"} (${sizeWord()})`;
+        $("[data-a-at]", row).firstChild.textContent = levelWord();
+      });
       more.disabled = $$(".add-row", rows).length >= MAX_ADDS;
-      scopeLabel.hidden = box.kind !== "structure";
+      $$("option", unit).forEach((o) => {
+        const named = ADD_UNITS[box.kind].find(([v]) => v === o.value);
+        if (!named) return;
+        o.textContent = down() ? named[1].replace("₹ profit", "₹ loss").replace(" above the first", " below the first") : named[1];
+      });
+      scopeLabel.hidden = box.kind !== "structure" || down();
+      afterRow.hidden = down();
+      title.textContent = down() ? "Average down" : "Add to winners";
+      warn.textContent = down()
+        ? "Averaging down adds to a losing trade. It needs a stoploss, and after every add the stoploss moves closer so the bigger position can lose no more than your first stoploss planned. Option strategies add whole hedged lots only; a sold option with no cover cannot average down."
+        : "Adding to a winner raises your average buy price. A sharp reversal can wipe out the gains, and the bigger position then loses faster. The stoploss below is moved after every add to limit that.";
+      view.textContent = down()
+        ? "Our view: averaging down rescues trades that bounce, and doubles the loss on the ones that keep falling. On bought options time decay works against every add. The backtest also runs without it and shows which did better."
+        : "Our view: adding to winners pays only in strong trends; in choppy markets it buys near the top and gets stopped out. The backtest also runs without the adds and shows which did better.";
+      about.textContent = (down() ? {
+        stock: "Buy more shares as the price falls from your first buy. Example: 50% more at 2% down, 50% more at 4% down. Each level must sit above your stoploss, or the stoploss closes the trade first.",
+        futures: "Add lots as the price moves against you: a bought future as it falls, a sold one as it rises. Example: start with 1 lot, add 1 at 50 points against you.",
+        option: "Buy more lots of the same option as its premium falls. Checked inside each candle in the backtest, before the stoploss.",
+        structure: "Add lots of every leg as the strategy's loss grows (bought legs first, so a sold leg is never added without its hedge). Example: an iron fly, 1 more lot when the loss is ₹2,000 a lot.",
+      } : {
+        stock: "Buy more shares as the price rises from your first buy. Example: 50% more at +3%, 50% more at +6%. Sizes are a % of the first buy's shares, rounded down to whole shares.",
+        futures: "Add lots as the trade moves your way. Example: start with 1 lot, add 1 at +100 points and 1 more at +200.",
+        option: "Buy more lots of the same option as its premium rises. Checked on each candle's closing premium in the backtest.",
+        structure: "Add lots as the strategy profits. Every leg: one lot here is one lot of every leg, the bought legs first, so a sold leg is never added without its hedge. A bought leg on its own: when that leg's premium has risen by the level, more lots of it alone.",
+      })[box.kind];
       const sizes = $$("[data-a=size]", rows).map((el) => Number(el.value || 0)).filter((v) => v > 0);
       const total = sizes.reduce((a, b) => a + b, 0), lots = Number(lotsOf() || 0);
       if (!sizes.length) sum.textContent = "No adds: the position keeps its first size.";
@@ -634,17 +670,13 @@
       const keep = unit.value;
       unit.replaceChildren(...ADD_UNITS[k].map(([v, t]) => h("option", { value: v, text: t })));
       if (ADD_UNITS[k].some(([v]) => v === keep)) unit.value = keep;
-      about.textContent = {
-        stock: "Buy more shares as the price rises from your first buy. Example: 50% more at +3%, 50% more at +6%. Sizes are a % of the first buy's shares, rounded down to whole shares.",
-        futures: "Add lots as the trade moves your way. Example: start with 1 lot, add 1 at +100 points and 1 more at +200.",
-        option: "Buy more lots of the same option as its premium rises. Checked on each candle's closing premium in the backtest.",
-        structure: "Add lots as the strategy profits. Every leg: one lot here is one lot of every leg, the bought legs first, so a sold leg is never added without its hedge. A bought leg on its own: when that leg's premium has risen by the level, more lots of it alone.",
-      }[k];
       sync();
     };
     more.addEventListener("click", () => { line(); sync(); });
     scope.addEventListener("change", sync);
-    box.read = () => ({ unit: unit.value, stop_after: after.value, scope: box.kind === "structure" ? scope.value : "position",
+    direction.addEventListener("change", sync);
+    box.read = () => ({ unit: unit.value, direction: direction.value, stop_after: down() ? "risk" : after.value,
+      scope: box.kind === "structure" && !down() ? scope.value : "position",
       adds: $$(".add-row", rows).map((row) => ({ at: Number($("[data-a=at]", row).value || 0), size: Number($("[data-a=size]", row).value || 0) }))
         .filter((a) => a.at || a.size) });
     box.load = (x) => {
@@ -652,6 +684,7 @@
       if (x && x.unit && ADD_UNITS[box.kind].some(([v]) => v === x.unit)) unit.value = x.unit;
       after.value = (x && x.stop_after) || "risk";
       scope.value = (x && x.scope) || "position";
+      direction.value = (x && x.direction) || "up";
       ((x && x.adds) || []).forEach((a) => line(a.at, a.size));
       if (!rows.children.length) line();
       box.open = Boolean(x && x.adds && x.adds.length);
@@ -667,6 +700,49 @@
   function optionAdds(adds, lotSize) {
     if (!adds || adds.unit !== "points") return adds;
     return { ...adds, unit: "rs", adds: adds.adds.map((a) => ({ ...a, at: Math.round(a.at * (lotSize || 1) * 100) / 100 })) };
+  }
+
+  // Risk:reward: the target is the stoploss times the ratio (the % stoploss when one is set, else the ₹ one), as the
+  // server works it out. While a ratio is set the target boxes are off and sent as 0.
+  function wireRR(form, stops, targets, words) {
+    const input = form.elements.rr, hint = $("[data-rr-hint]", form);
+    if (!input) return;
+    const sync = () => {
+      const rr = Number(input.value || 0);
+      targets.forEach((name) => { form.elements[name].disabled = rr > 0; });
+      if (!(rr > 0)) { hint.textContent = ""; return; }
+      const pct = Number(form.elements[stops[0]].value || 0), rs = Number(form.elements[stops[1]].value || 0);
+      const selling = words.selling ? ` ${words.selling}` : "";
+      hint.textContent = pct > 0 ? `Target at 1:${rr} = ${+(rr * pct).toFixed(2)}% of ${words.of} (your ${pct}% stoploss × ${rr}). The target boxes are off while a risk:reward is set.${selling}`
+        : rs > 0 ? `Target at 1:${rr} = ${rupees(rr * rs)} (your ${rupees(rs)} ${words.rs} × ${rr}). The target boxes are off while a risk:reward is set.${selling}`
+          : `Risk:reward needs a stoploss: set a % stoploss or a ${words.rs}.`;
+    };
+    [input, ...stops.map((name) => form.elements[name])].forEach((el) => el.addEventListener("input", sync));
+    form.rrSync = sync;
+    sync();
+  }
+
+  function rrFields(form, targets) {
+    const rr = Number((form.elements.rr && form.elements.rr.value) || 0);
+    return rr > 0 ? { rr, ...Object.fromEntries(targets.map((name) => [name, 0])) } : { rr: 0 };
+  }
+
+  // Each leg's own exit rules, on or off (off: only the whole position's rules close the trade), and what a bought
+  // leg's own rule does while it covers a sold leg.
+  function wireLegRules(form) {
+    const use = form.elements.leg_rules, part = $("[data-leg-rules]", form), hedge = $("[data-hedge]", form);
+    const sync = () => { part.hidden = use.value !== "on"; hedge.hidden = form.elements.leg_scope.value === "sold"; };
+    use.addEventListener("change", sync);
+    form.elements.leg_scope.addEventListener("change", sync);
+    form.legRulesSync = (exits) => {
+      if (exits) use.value = exits.stop_loss || exits.target || exits.cost_after ? "on" : "off";
+      sync();
+    };
+    sync();
+  }
+
+  function legExitsOf(form, id) {
+    return form.elements.leg_rules.value === "on" ? $("#" + id).read() : { unit: "pct" };
   }
 
   // Mounted right after the steps box ``after``.
@@ -910,8 +986,8 @@
         await api("/fno-algos", { method: "POST", body: { name, kind: "structure", structure: body.structure, underlying: body.underlying,
           expiry_kind: body.expiry_kind, ...readExpiryPick($("#bt-deploy-expiry")), schedule: body.mode, entry_time: body.entry_time, exit_time: body.exit_time,
           exit_days_before: body.exit_days_before, min_days: body.min_days, strategy: body.strategy, weekdays: body.weekdays, k: body.k, w: body.w,
-          legs: body.legs, lots: body.lots, leg_exits: body.leg_exits, leg_scope: body.leg_scope, max_loss: maxLoss, target: Number(body.target_rs || 0),
-          stop_pct: Number(body.stop_pct || 0), target_pct: Number(body.target_pct || 0), margin_pct: body.margin_pct, mode, steps: body.steps, adds: body.adds } });
+          legs: body.legs, lots: body.lots, leg_exits: body.leg_exits, leg_scope: body.leg_scope, hedge_exit: body.hedge_exit || "all", max_loss: maxLoss, target: Number(body.target_rs || 0),
+          stop_pct: Number(body.stop_pct || 0), target_pct: Number(body.target_pct || 0), rr: Number(body.rr || 0), margin_pct: body.margin_pct, mode, steps: body.steps, adds: body.adds } });
         made.push(name); await refreshFnoAlgos();
       } else if (kind === "options") {
         // Bought calls lean bullish (on while the strategy is long); bought puts bearish (on once it has turned flat),
@@ -929,8 +1005,9 @@
             // intraday trade sells everything (a positional one holds overnight).
             entry_time: intraday ? "09:15" : "09:20", exit_time: intraday ? state.app.settings.square_off : "15:15",
             min_days: body.min_days, lots: body.lots, leg_scope: "bought",
-            leg_exits: { unit: "pct", stop_loss: Number(body.stop_pct || 0), target: Number(body.target_pct || 0) }, max_loss: maxLoss,
-            target: Number(body.target_rs || 0), mode,
+            // A risk:reward becomes the target it worked out: the leg's % one, or the ₹ one (as the backtest had it).
+            leg_exits: { unit: "pct", stop_loss: Number(body.stop_pct || 0), target: body.rr > 0 ? (body.stop_pct > 0 ? body.rr * body.stop_pct : 0) : Number(body.target_pct || 0) }, max_loss: maxLoss,
+            target: body.rr > 0 ? (body.stop_pct > 0 ? 0 : body.rr * Number(body.stop_rs || 0)) : Number(body.target_rs || 0), mode,
             steps: optionSteps(body.steps, result.lot_size), adds: optionAdds(body.adds, result.lot_size) } });
           made.push(each);
         }
@@ -939,7 +1016,7 @@
         await api("/fno-algos", { method: "POST", body: { name, kind: "futures", direction: body.direction, underlying: body.underlying,
           expiry_kind: "monthly", schedule: "signal", strategy: body.strategy, strategy_params: body.strategy_params, lots: body.lots,
           max_loss: maxLoss, target: Number(body.target_rs || 0), stop_pct: Number(body.stop_pct || 0), target_pct: Number(body.target_pct || 0),
-          margin_pct: body.margin_pct, mode, steps: body.steps, adds: body.adds } });
+          rr: Number(body.rr || 0), margin_pct: body.margin_pct, mode, steps: body.steps, adds: body.adds } });
         made.push(name); await refreshFnoAlgos();
       }
       const tab = ["stock", "optimise", "aiscan"].includes(kind) ? "stocks" : "fno";
@@ -1098,15 +1175,17 @@
       ["Max drawdown", (x) => pct(x.max_drawdown_pct, false)], ["Win rate", (x) => (x.win_rate_pct == null ? "–" : x.win_rate_pct + "%")],
       ["Average win", (x) => (x.avg_win == null ? "–" : rupees(x.avg_win))], ["Average loss", (x) => (x.avg_loss == null ? "–" : rupees(x.avg_loss))],
       ["Profit factor", (x) => (x.profit_factor == null ? "–" : x.profit_factor.toFixed(2))], ["Closed trades", (x) => String(x.trades)]];
-    const verdict = c.better === "adds" ? `Adding to winners ended ${rupees(c.difference)} ahead of keeping the first size.`
-      : c.better === "without" ? `Keeping the first size ended ${rupees(-c.difference)} ahead: in this period the adds cost money. Try higher levels, smaller adds, or leave them off.`
-        : "Adding to winners ended level with keeping the first size.";
-    panel.replaceChildren(h("h3", { text: "Add to winners, against keeping the first size" }),
+    const name = c.direction === "down" ? "Averaging down" : "Adding to winners";
+    const verdict = c.better === "adds" ? `${name} ended ${rupees(c.difference)} ahead of keeping the first size.`
+      : c.better === "without" ? `Keeping the first size ended ${rupees(-c.difference)} ahead: in this period the adds cost money. Try ${c.direction === "down" ? "deeper" : "higher"} levels, smaller adds, or leave them off.`
+        : `${name} ended level with keeping the first size.`;
+    panel.replaceChildren(h("h3", { text: `${c.direction === "down" ? "Average down" : "Add to winners"}, against keeping the first size` }),
       h("p", { class: c.better === "without" ? "warnbox" : "hint", text: `${verdict} ${c.adds_made} add${c.adds_made === 1 ? "" : "s"} made` + (c.adds_skipped ? `, ${c.adds_skipped} skipped for want of money.` : ".") }),
       h("div", { class: "scroll" }, h("table", {},
         h("thead", {}, h("tr", {}, h("th", { text: "" }), h("th", { class: "num", text: "With adds" }), h("th", { class: "num", text: "Without adds" }))),
         h("tbody", {}, rows.map(([label, get]) => h("tr", {}, h("td", { text: label }), h("td", { class: "num", text: get(a) }), h("td", { class: "num", text: get(b) })))))),
-      h("p", { class: "hint", text: "Same strategy, dates and exit rules; only the adds differ. Adds raise the average entry, so a winner that reverses can end as a loss: judge them by the final value and the drawdown, not the best trade."
+      h("p", { class: "hint", text: (c.direction === "down" ? "Same strategy, dates and exit rules; only the adds differ. Averaging down lowers the average entry but makes the position bigger while it is losing: judge it by the final value, the drawdown and the average loss, not the trades it rescued."
+        : "Same strategy, dates and exit rules; only the adds differ. Adds raise the average entry, so a winner that reverses can end as a loss: judge them by the final value and the drawdown, not the best trade.")
         + (r.futures || r.structure || r.simulated ? "" : " With adds the first buy of shares is smaller (the same money pays for the adds), so part of the difference comes from that.") }));
   }
 
@@ -1660,6 +1739,7 @@
     $(kind === "stock" ? "#algo-steps" : "#fno-steps").load(null);
     $(kind === "stock" ? "#algo-adds" : "#fno-adds").load(null);
     if (kind === "fno" && fnoLegs) fnoLegs.lock(false);
+    if (form.rrSync) form.rrSync();
   }
 
   function editStockAlgo(a) {
@@ -1707,14 +1787,18 @@
     Object.entries(a.params || {}).forEach(([k, v]) => { const input = form.elements["p_" + k]; if (input) input.value = v; });
     ["entry_time", "exit_time", "exit_days_before", "min_days", "k", "w", "lots", "max_loss", "target", "stop_pct", "target_pct", "mode", "limit_buffer_pct", "margin_pct", "leg_scope"]
       .forEach((key) => { if (a[key] != null && form.elements[key]) form.elements[key].value = a[key]; });
+    form.elements.rr.value = a.rr || 0;
+    form.elements.hedge_exit.value = a.hedge_exit || "all";
     $$("input[name=fwd]", form).forEach((c) => { c.checked = (a.weekdays || []).includes(Number(c.value)); });
     $("#fno-exits").load(a.leg_exits || { unit: "pct", stop_loss: a.leg_sl_pct || 0 });
+    form.legRulesSync(a.leg_exits || { stop_loss: a.leg_sl_pct || 0 });
     $("#fno-steps").load(a.steps);
     $("#fno-adds").load(a.adds);
     ["stop_pct", "target_pct"].forEach((key) => { form.elements[key].value = a[key] || 0; });
     const note = a.book ? `“${a.name}” has open legs, so only the whole position's stoploss and target, each leg's exit rules, the profit steps, the adds and the limit buffer can change. Exit, or clear the legs, to change the rest.`
       : `Editing “${a.name}”. ${a.enabled ? "It keeps running with the new settings." : "It stays stopped."} Changing Paper/Live stops it.`;
-    beginAlgoEdit("fno", a, note, a.book ? ["max_loss", "target", "stop_pct", "target_pct", "limit_buffer_pct", "leg_scope", "exits", "steps", "adds"] : null);
+    beginAlgoEdit("fno", a, note, a.book ? ["max_loss", "target", "stop_pct", "target_pct", "rr", "hedge_exit", "leg_rules", "limit_buffer_pct", "leg_scope", "exits", "steps", "adds"] : null);
+    if (form.rrSync) form.rrSync();                    // the target boxes stay off while a risk:reward is set
     fnoLegs.lock(Boolean(a.book));                     // open legs cannot change; Add leg and Remove are off too
   }
 
@@ -1955,8 +2039,8 @@
       ...(form.kind.value === "structure" && form.schedule.value === "signal" ? { trade_type: form.trade_type.value } : {}), entry_time: form.entry_time.value, exit_time: form.exit_time.value,
       exit_days_before: num("exit_days_before"), min_days: num("min_days"), strategy: form.strategy.value, strategy_params: params,
       weekdays: $$("input[name=fwd]", form).filter((c) => c.checked).map((c) => Number(c.value)),
-      k: num("k"), w: num("w"), lots: num("lots"), leg_exits: $("#fno-exits").read(), leg_scope: form.leg_scope.value, max_loss: num("max_loss"), target: num("target"),
-      stop_pct: num("stop_pct"), target_pct: num("target_pct"), limit_buffer_pct: num("limit_buffer_pct"), margin_pct: num("margin_pct"), mode: form.mode.value, steps: $("#fno-steps").read(), adds: $("#fno-adds").read(),
+      k: num("k"), w: num("w"), lots: num("lots"), leg_exits: legExitsOf(form, "fno-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, max_loss: num("max_loss"), target: num("target"),
+      stop_pct: num("stop_pct"), target_pct: num("target_pct"), ...rrFields(form, ["target", "target_pct"]), limit_buffer_pct: num("limit_buffer_pct"), margin_pct: num("margin_pct"), mode: form.mode.value, steps: $("#fno-steps").read(), adds: $("#fno-adds").read(),
       ...(form.kind.value === "structure" && fnoLegs ? { legs: fnoLegs.own() || null } : {}),
       ...(form.kind.value === "structure" && form.structure.value === "custom" ? { bias: form.bias.value || null } : {}),
       ...(form.kind.value === "futures" ? { expiry: null, expiry_ahead: 0 } : readExpiryPick(form.expiry_pick)) };
@@ -1965,6 +2049,8 @@
   function startFnoAlgos() {
     const form = $("#form-fno"), list = state.app.structures;
     $("#fno-exits").replaceWith(Object.assign(exitRulesBox(true), { id: "fno-exits" }));
+    wireLegRules(form);
+    wireRR(form, ["stop_pct", "max_loss"], ["target", "target_pct"], { of: "the premium (a future: of its price)", rs: "maximum loss", selling: "Option selling makes at most the premium it keeps: Preview entry now tells you when a target is out of reach." });
     mountSteps("fno-steps", "structure", form);
     mountAdds("fno-adds", "structure", form, "fno-steps");
     structureOptions(form.structure, list);
@@ -2054,6 +2140,7 @@
           ...(r.margin > r.funds ? [h("div", { class: "warnbox", text: "Not enough funds: the entry would be skipped." })] : []),
           ...(r.margin_note ? [h("p", { class: "hint warn", text: r.margin_note })] : []),
           ...(r.naked ? [h("p", { class: "error", text: "Naked short: a sold option has no bought option covering it. The loss is unlimited or very large." })] : []),
+          ...(r.warnings || []).map((n) => h("p", { class: "warnbox", text: n })),
           ...r.notes.map((n) => h("p", { class: "hint", text: n })));
         box.hidden = false;
       } catch (err) { showError("#fno-algo-error", err); box.hidden = true; }
@@ -3875,6 +3962,7 @@
 
   function startFuturesBacktest() {
     const form = $("#form-fbt");
+    wireRR(form, ["stop_pct", "stop_rs"], ["target_pct", "target_rs"], { of: "the price", rs: "maximum loss" });
     strategyOptions(form.strategy); intervalOptions(form.interval); form.strategy.value = "supertrend"; watchTradeType(form);
     mountSteps("fbt-steps", "futures", form);
     mountAdds("fbt-adds", "futures", form, "fbt-steps");
@@ -3893,7 +3981,7 @@
       const body = { underlying: form.underlying.value, start: form.start.value, end: form.end.value, interval: form.interval.value, strategy: form.strategy.value,
         strategy_params: strategyParams, direction: form.direction.value, lots: Number(form.lots.value), margin_pct: Number(form.margin_pct.value),
         stop_pct: Number(form.stop_pct.value || 0), target_pct: Number(form.target_pct.value || 0), slippage_pct: Number(form.slippage_pct.value),
-        stop_rs: Number(form.stop_rs.value || 0), target_rs: Number(form.target_rs.value || 0), carry_pct: Number(form.carry_pct.value), capital: Number(form.capital.value), steps: $("#fbt-steps").read(),
+        stop_rs: Number(form.stop_rs.value || 0), target_rs: Number(form.target_rs.value || 0), ...rrFields(form, ["target_pct", "target_rs"]), carry_pct: Number(form.carry_pct.value), capital: Number(form.capital.value), steps: $("#fbt-steps").read(),
         adds: $("#fbt-adds").read(), trade_type: form.trade_type.value };
       try { const r = await api("/backtest/futures", { method: "POST", body }); $("#bt-futures").append($("#bt-result")); renderBacktest(r); offerDeploy("futures", body, r); }
       catch (err) { showError("#fbt-error", err); }
@@ -4039,6 +4127,8 @@
     startChainHistory();
     const form = $("#form-sbt");
     $("#sbt-exits").replaceWith(Object.assign(exitRulesBox(true), { id: "sbt-exits" }));
+    wireLegRules(form);
+    wireRR(form, ["stop_pct", "stop_rs"], ["target_pct", "target_rs"], { of: "the premium", rs: "stoploss in ₹", selling: "Option selling makes at most the premium it keeps, so a target above that is never reached." });
     mountSteps("sbt-steps", "structure", $("#form-sbt"));
     mountAdds("sbt-adds", "structure", $("#form-sbt"), "sbt-steps");
     const list = state.app.structures;
@@ -4083,8 +4173,8 @@
       const body = { structure: form.structure.value, underlying: form.underlying.value, mode: form.mode.value, start: form.start.value, end: form.end.value,
         expiry_kind: form.expiry_kind.value, expiry_ahead: Number(form.expiry_ahead.value || 0), interval: form.interval.value, entry_time: form.entry_time.value, exit_time: form.exit_time.value,
         min_days: num("min_days"), exit_days_before: num("exit_days_before"), strategy: form.strategy.value, weekdays,
-        k: num("k"), w: num("w"), legs: ownLegs(), leg_exits: $("#sbt-exits").read(), leg_scope: form.leg_scope.value, stop_pct: num("stop_pct"), target_pct: num("target_pct"),
-        stop_rs: num("stop_rs"), target_rs: num("target_rs"), lots: num("lots"),
+        k: num("k"), w: num("w"), legs: ownLegs(), leg_exits: legExitsOf(form, "sbt-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, stop_pct: num("stop_pct"), target_pct: num("target_pct"),
+        stop_rs: num("stop_rs"), target_rs: num("target_rs"), ...rrFields(form, ["target_pct", "target_rs"]), lots: num("lots"),
         margin_pct: num("margin_pct"), iv_scale: num("iv_scale"), skew: num("skew"), slippage_pct: num("slippage_pct"), capital: num("capital"),
         premiums: form.premiums.value, steps: $("#sbt-steps").read(), adds: $("#sbt-adds").read() };
       try { const r = await api("/backtest/structure", { method: "POST", body }); $("#bt-structures").append($("#bt-result")); renderBacktest(r); offerDeploy("structure", body, r); }
@@ -4374,6 +4464,7 @@
 
   function startOptionsBacktest() {
     const form = $("#form-obt");
+    wireRR(form, ["stop_pct", "stop_rs"], ["target_pct", "target_rs"], { of: "the premium", rs: "maximum loss" });
     strategyOptions(form.strategy); intervalOptions(form.interval); form.strategy.value = "supertrend"; watchTradeType(form);
     mountSteps("obt-steps", "option", form);
     mountAdds("obt-adds", "option", form, "obt-steps");
@@ -4394,7 +4485,7 @@
         strategy_params: strategyParams, side: form.side.value, moneyness: Number(form.moneyness.value), lots: Number(form.lots.value),
         min_days: Number(form.min_days.value), expiry_weekday: Number(form.expiry_weekday.value), stop_pct: Number(form.stop_pct.value || 0),
         target_pct: Number(form.target_pct.value || 0), iv_scale: Number(form.iv_scale.value), slippage_pct: Number(form.slippage_pct.value), capital: Number(form.capital.value),
-        stop_rs: Number(form.stop_rs.value || 0), target_rs: Number(form.target_rs.value || 0), steps: $("#obt-steps").read(), adds: $("#obt-adds").read(),
+        stop_rs: Number(form.stop_rs.value || 0), target_rs: Number(form.target_rs.value || 0), ...rrFields(form, ["target_pct", "target_rs"]), steps: $("#obt-steps").read(), adds: $("#obt-adds").read(),
         trade_type: form.trade_type.value };
       try { const r = await api("/backtest/options", { method: "POST", body }); $("#bt-options").append($("#bt-result")); renderBacktest(r); offerDeploy("options", body, r); }
       catch (err) { showError("#obt-error", err); }

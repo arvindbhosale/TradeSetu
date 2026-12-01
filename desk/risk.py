@@ -146,3 +146,25 @@ def from_payload(raw: dict | None, what: str = "", legacy: dict | None = None) -
 
 
 NONE = ExitRules()
+
+MAX_RR = 20.0
+
+
+def reward_targets(rr, stop_pct: float, stop_rs: float, target_pct: float, target_rs: float) -> tuple[float, float]:
+    """The whole position's target from a risk:reward ratio (``rr``: 2 is 1:2), as ``(target_pct, target_rs)``.
+
+    The risk is the % stoploss when one is set (the target is then ``rr`` times it, in the same %), else the
+    stoploss in rupees (maximum loss): the target is ``rr`` times that many rupees. Without ``rr`` the targets are
+    returned as given. A ratio needs a stoploss, and replaces a target: both together are refused."""
+    if rr in (None, "", 0):
+        return target_pct, target_rs
+    if isinstance(rr, bool) or not isinstance(rr, (int, float)) or not math.isfinite(rr) or not 0 < rr <= MAX_RR:
+        raise ValueError(f"Risk:reward must be above 0 and at most 1:{MAX_RR:g} (0 for none)")
+    if target_pct or target_rs:
+        raise ValueError("Set a target or a risk:reward, not both: the risk:reward works out the target for you")
+    if not (stop_pct or stop_rs):
+        raise ValueError("Risk:reward needs a stoploss (% or maximum loss in ₹): the target is that risk times the "
+                         "ratio")
+    if stop_pct:
+        return round(rr * stop_pct, 4), 0.0
+    return 0.0, round(rr * stop_rs, 2)
