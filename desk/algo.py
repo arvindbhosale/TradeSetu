@@ -34,6 +34,9 @@ cash Kite reports, or the paper cash; an add that cannot be paid for is skipped 
 first buy and every add: the first buy uses only the part that leaves room for the adds at their levels. After an
 add the stoploss of every share moves so a fall to it loses no more than the first buy's stoploss planned
 (``scalein.stop_price``), and a positional algo's GTT is placed again for all the shares. No add after a profit step.
+Average down (``adds`` with ``direction`` ``down``) buys at each loss level below the first buy instead, on the same
+terms; it needs a stoploss, each add moves the stoploss closer so the larger position still loses no more than the
+first plan, and an add at or past the stoploss is never made.
 
 A holding limit (``max_hold_days``) sells a positional position once it has been
 held that many trading days: a day-candle algo queues the sell for the open of
@@ -230,6 +233,7 @@ class AlgoEngine:
             raise AlgoError(f"{str(exc).rstrip('.')}.") from None
         try:
             adds = scalein.from_payload(raw.get("adds"), "stock")
+            scalein.needs_stop(adds, bool(exits.stop_loss))
         except ValueError as exc:
             raise AlgoError(f"{str(exc).rstrip('.')}.") from None
         if strategy.engine is not None:
@@ -596,10 +600,15 @@ class AlgoEngine:
             return None
         adds, done = scalein.of(algo["adds"]), algo.get("adds_done") or 0
         first = self._first(algo)
-        level = first + adds.distance(first, adds.levels[done])
-        if price < level:
+        level = adds.level(first, done)
+        if not adds.reached(price, level):
             return None
-        why = f"add {done + 1} at ₹{level:,.2f} (first buy ₹{first:,.2f}), price ₹{price:,.2f}"
+        if adds.down:
+            stop = self._levels(algo)[0]
+            if stop is not None and (price <= stop or level <= stop):
+                return None                       # the stoploss comes first: no average down at or past it
+        why = (f"{'average down' if adds.down else 'add'} {done + 1} at ₹{level:,.2f} (first buy ₹{first:,.2f}), "
+               f"price ₹{price:,.2f}")
         if self.desk.settings.get("kill_switch"):
             self._log(algo, f"{why[:1].upper()}{why[1:]}: held back, the kill switch is on.")
             return None

@@ -46,7 +46,8 @@ import pandas as pd
 
 from .backtest import BacktestParams, _curve_stats, _metrics, _points
 from .charges import futures_charges
-from .scalein import NONE as NO_ADDS, Adds, stop_price
+from .risk import reward_targets
+from .scalein import NONE as NO_ADDS, Adds, needs_stop, stop_price
 from .scaleout import NONE as NO_STEPS, Steps
 
 DIRECTIONS = {"long": "Long only (buy on the signal, exit when it ends)",
@@ -76,10 +77,13 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
                 intraday: bool = False, trade_start: str = "09:30", trade_end: str = "15:00", square_off: str = "15:15",
                 continuous: bool = True, carry_pct: float = 7.0, holidays=frozenset(), exchange: str = "NFO",
                 strategy_name: str = "", risk_free_rate_pct: float = 6.5, steps: Steps = NO_STEPS,
-                adds: Adds = NO_ADDS, stop_rs: float = 0.0, target_rs: float = 0.0, positional: bool = False) -> dict:
+                adds: Adds = NO_ADDS, stop_rs: float = 0.0, target_rs: float = 0.0, positional: bool = False,
+                rr: float = 0.0) -> dict:
     """``stop_rs`` / ``target_rs``: close the position when its profit or loss in rupees (with the charges paid so
     far, roll costs included, and any profit step booked) reaches this, as an F&O algo's maximum loss and target do.
-    It is a price level for the lots held, checked inside the candle like the % stoploss and target."""
+    It is a price level for the lots held, checked inside the candle like the % stoploss and target.
+
+    ``rr``: risk:reward, the target worked out from the stoploss (``risk.reward_targets``), as the F&O algo does."""
     if direction not in DIRECTIONS:
         raise ValueError(f"direction must be one of {', '.join(DIRECTIONS)}")
     if lots < 1 or lot_size < 1:
@@ -99,6 +103,8 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
         raise ValueError(f"the profit steps close {sum(steps.lots())} lots but the position has {lots}")
     if adds.active and lots + adds.total() > 50:
         raise ValueError(f"{lots} lots plus {adds.total():g} added is more than 50 lots")
+    needs_stop(adds, bool(stop_pct or stop_rs))
+    target_pct, target_rs = reward_targets(rr, stop_pct, stop_rs, target_pct, target_rs)
     params = BacktestParams(capital=capital, risk_free_rate_pct=risk_free_rate_pct, intraday=intraday,
                             positional=intraday and positional, trade_start=trade_start, trade_end=trade_end, square_off=square_off)
     params.validate()
@@ -207,8 +213,9 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
         window = not session or t_start <= stamps[i].time() < t_end
         while pos:
             step_at = first + pos * steps.distance(first, steps.levels[done]) if done < len(plan) else None
-            add_at = (first + pos * adds.distance(first, adds.levels[adds_done])
-                      if adds.active and not done and adds_done < len(adds.levels) and window else None)
+            add_at = (adds.level(first, adds_done, pos)
+                      if adds.active and not adds.down and not done and adds_done < len(adds.levels) and window
+                      else None)
             if step_at is None and add_at is None:
                 return
             adding = step_at is None or (add_at is not None and (add_at - step_at) * pos < 0)
@@ -258,6 +265,21 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
             stop, kind = add_stop, "stoploss moved after adding"
         return stop, kind
 
+    def average_down(i) -> None:
+        """Average down: the adds this candle reached on its move against the position, before the stoploss. Each
+        add moves the stoploss closer; an add at or past it (or a gap through it) is never made."""
+        if session and not t_start <= stamps[i].time() < t_end:
+            return
+        while pos and not done and adds_done < len(adds.levels):
+            stop, _ = locked_stop(*base_stop())
+            add_at = adds.level(first, adds_done, pos)
+            if stop is not None and ((opens[i] - stop) * pos <= 0 or (add_at - stop) * pos <= 0):
+                return
+            if ((lows[i] if pos > 0 else highs[i]) - add_at) * pos > 0:
+                return                                     # not reached
+            at = min(opens[i], add_at) if pos > 0 else max(opens[i], add_at)
+            add_more(i, at * (1 + slip) if pos > 0 else at * (1 - slip))
+
     fmt = "%Y-%m-%d %H:%M" if intraday else "%Y-%m-%d"
     for i in range(len(bars)):
         stamp = stamps[i]
@@ -300,6 +322,8 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
                     first, opened, adds_done, add_stop, added = price, lots, 0, None, []
                     risk0 = max(qty_per * price * stop_pct / 100, stop_rs)
         # 3. stoploss, profit steps and target inside the candle
+        if pos and adds.active and adds.down:
+            average_down(i)
         if pos and (stop_pct or target_pct or stop_rs or target_rs or steps.active or adds.active):
             stop, kind = locked_stop(*base_stop())
             goal, reached = base_goal()
@@ -357,7 +381,7 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
     return {"strategy": {"name": f"{strategy_name} → {underlying} futures, {label}"},
             "params": {**params.__dict__, "direction": direction, "lots": lots, "lot_size": lot_size, "margin_pct": margin_pct,
                        "stop_pct": stop_pct, "target_pct": target_pct, "stop_rs": stop_rs, "target_rs": target_rs,
-                       "slippage_pct": slippage_pct, "carry_pct": carry_pct,
+                       "rr": rr or 0.0, "slippage_pct": slippage_pct, "carry_pct": carry_pct,
                        "steps": steps.as_dict() if steps.active else None,
                        "adds": adds.as_dict() if adds.active else None},
             "period": {"start": curve.index[0].strftime("%Y-%m-%d"), "end": curve.index[-1].strftime("%Y-%m-%d"),

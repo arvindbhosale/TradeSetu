@@ -23,6 +23,19 @@ option strategies (presets or your own legs). Buy 2 lots, add 1 when the profit 
 - **With profit steps.** Once a profit step has booked part of the position, no more adds: the trade is being
   scaled out, not in.
 - A backtest with adds is also run without them, so the result says whether adding helped (``adds_compare``).
+
+**Average down** (``direction`` ``down``): the same adds, taken as the trade moves *against* you. A bought stock,
+future or option is added to as its price falls; a sold future as its price rises; an option strategy (sold legs
+too) as its loss per lot grows, one lot of every leg, bought legs first. It is the opposite of adding to winners and
+the riskier of the two, so it is held to these rules:
+
+- A stoploss is required (``needs_stop``): an average down without one could lose without limit.
+- The stoploss always keeps the loss of the whole, larger position within the loss the first entry's stoploss
+  planned (``stop_after`` ``risk``; ``cost`` is refused). Each add therefore moves the stoploss *closer*: the rupee
+  loss never grows with the position.
+- Option strategies add to the whole position only (``scope`` ``position``), never one leg, and never a strategy
+  with an uncovered sold leg (refused where the algo or backtest is set up).
+- An add level at or past the stoploss is never reached: the stoploss closes the trade first.
 """
 
 from __future__ import annotations
@@ -36,6 +49,7 @@ KINDS = scaleout.KINDS
 UNITS = scaleout.UNITS
 STOP_AFTER = ("risk", "cost")
 SCOPES = ("position", "leg")
+DIRECTIONS = ("up", "down")    # add to winners, or average down
 MAX_ADDS = 5
 MAX_STOCK_PCT = 300.0          # every add together: at most three times the first buy
 MAX_LOTS = 50                  # an F&O position: the first lots and every add together
@@ -49,14 +63,34 @@ class Adds:
     sizes: tuple = ()           # stock: % of the first buy's shares; futures and options: lots
     stop_after: str = "risk"
     scope: str = "position"     # option strategies: the whole position, or each bought leg on its own
+    direction: str = "up"       # up: add to winners; down: average down (add as the trade goes against you)
 
     @property
     def active(self) -> bool:
         return bool(self.levels)
 
+    @property
+    def down(self) -> bool:
+        return self.direction == "down"
+
     def distance(self, entry: float, value: float) -> float:
         """A level as a price distance from ``entry`` (``pct`` and ``points`` only)."""
         return entry * value / 100 if self.unit == "pct" else value
+
+    def level(self, entry: float, n: int, side: int = 1) -> float:
+        """The price at which add ``n`` is due, for a position entered at ``entry`` (``side`` +1 long, -1 short):
+        above a long's entry when adding to winners, below it when averaging down."""
+        sign = -1 if self.down else 1
+        return entry + side * sign * self.distance(entry, self.levels[n])
+
+    def reached(self, price: float, level: float, side: int = 1) -> bool:
+        """Whether ``price`` has reached an add's ``level`` (from ``level``)."""
+        return (price - level) * side * (-1 if self.down else 1) >= 0
+
+    def due(self, profit: float, n: int) -> bool:
+        """Whether add ``n`` is due at ``profit`` (in the adds' unit, + in your favour): a profit of at least the
+        level for adds to winners, a loss of at least the level for averaging down."""
+        return (-profit if self.down else profit) >= self.levels[n]
 
     def total(self) -> float:
         return float(sum(self.sizes))
@@ -73,7 +107,8 @@ class Adds:
         it is bought at its level (before charges and slippage)."""
         if not self.active or price <= 0:
             return budget
-        at = lambda v: price + self.distance(price, v)  # noqa: E731 - the price an add's level is reached at
+        sign = -1 if self.down else 1
+        at = lambda v: price + sign * self.distance(price, v)  # noqa: E731 - the price an add's level is reached at
         return budget / (1 + sum(s / 100 * at(v) / price for v, s in zip(self.levels, self.sizes, strict=True)))
 
     def text(self, kind: str = "futures") -> str:
@@ -81,15 +116,21 @@ class Adds:
             return ""
         unit = {"pct": "%", "points": " pts", "rs": ""}[self.unit]
         size = (lambda s: f"{s:g}% more shares") if kind == "stock" else (lambda s: f"{int(s)} lot{'s' if s != 1 else ''}")
-        level = (lambda v: f"₹{v:,.0f} profit a lot") if self.unit == "rs" else (lambda v: f"+{v:g}{unit}")
+        if self.down:
+            level = (lambda v: f"₹{v:,.0f} loss a lot") if self.unit == "rs" else (lambda v: f"−{v:g}{unit} against you")
+        else:
+            level = (lambda v: f"₹{v:,.0f} profit a lot") if self.unit == "rs" else (lambda v: f"+{v:g}{unit}")
         parts = [f"{size(s)} at {level(v)}" for v, s in zip(self.levels, self.sizes, strict=True)]
+        if self.down:
+            return ("average down: " + ", ".join(parts)
+                    + "; each add moves the stoploss closer so the whole position can lose no more than the first plan")
         whom = " of each bought leg that gains" if self.scope == "leg" else ""
         moved = {"risk": "; then the stoploss keeps the loss within the first plan",
                  "cost": "; then the stoploss moves to the average entry"}[self.stop_after]
         return "add to winners" + whom + ": " + ", ".join(parts) + moved
 
     def as_dict(self) -> dict:
-        return {"unit": self.unit, "stop_after": self.stop_after, "scope": self.scope,
+        return {"unit": self.unit, "stop_after": self.stop_after, "scope": self.scope, "direction": self.direction,
                 "adds": [{"at": v, "size": s} for v, s in zip(self.levels, self.sizes, strict=True)]}
 
 
@@ -112,10 +153,14 @@ def from_payload(raw, kind: str, lots: int | None = None, legs: list[dict] | Non
     if raw in (None, "", {}):
         return NONE
     if not isinstance(raw, dict):
-        raise ValueError("Add to winners: send an object with unit, adds and stop_after")
+        raise ValueError("Adds: send an object with unit, adds and stop_after")
+    direction = str(raw.get("direction") or "up")
+    if direction not in DIRECTIONS:
+        raise ValueError("Adds: choose add to winners (up) or average down (down)")
+    name = "Average down" if direction == "down" else "Add to winners"
     listed = raw.get("adds") or []
     if not isinstance(listed, list):
-        raise ValueError("Add to winners: adds must be a list")
+        raise ValueError(f"{name}: adds must be a list")
     blank = (None, "", 0)          # a row left empty on the form is no add
     rows = [r for r in listed if isinstance(r, dict) and (r.get("at") not in blank or r.get("size") not in blank)]
     if not rows:
@@ -123,30 +168,38 @@ def from_payload(raw, kind: str, lots: int | None = None, legs: list[dict] | Non
     unit = str(raw.get("unit") or "pct")
     if unit not in UNITS[kind]:
         names = {"pct": "%", "points": "points", "rs": "₹ a lot"}
-        raise ValueError(f"Add to winners: measure in {' or '.join(names[u] for u in UNITS[kind])}")
+        raise ValueError(f"{name}: measure in {' or '.join(names[u] for u in UNITS[kind])}")
     stop_after = str(raw.get("stop_after") or "risk")
     if stop_after not in STOP_AFTER:
-        raise ValueError("Add to winners: after an add the stoploss keeps the first plan's loss, or moves to the "
+        raise ValueError(f"{name}: after an add the stoploss keeps the first plan's loss, or moves to the "
                          "average entry")
     scope = str(raw.get("scope") or "position")
     if scope not in SCOPES:
-        raise ValueError("Add to winners: add to the whole position, or to each bought leg")
+        raise ValueError(f"{name}: add to the whole position, or to each bought leg")
     if scope == "leg":
         if kind != "structure":
-            raise ValueError("Add to winners: adding to one leg is for option strategies")
+            raise ValueError(f"{name}: adding to one leg is for option strategies")
         if legs is not None and not any(x["action"] > 0 and x["type"] != "FUT" for x in legs):
-            raise ValueError("Add to winners: only a bought option leg can be added to on its own, and this "
+            raise ValueError(f"{name}: only a bought option leg can be added to on its own, and this "
                              "strategy has none. Add to the whole position instead")
+    if direction == "down" and stop_after != "risk":
+        raise ValueError("Average down: after each add the stoploss must keep the whole position's loss within the "
+                         "first plan; moving it to the average entry would close the trade at once")
+    if direction == "down" and scope != "position":
+        raise ValueError("Average down: an option strategy averages down on the whole position (every leg, hedges "
+                         "first), never one leg on its own")
     if len(rows) > MAX_ADDS:
-        raise ValueError(f"Add to winners: at most {MAX_ADDS} adds")
+        raise ValueError(f"{name}: at most {MAX_ADDS} adds")
     levels, sizes = [], []
     for n, row in enumerate(rows, 1):
-        at = _number(row.get("at", 0) or 0, f"Add {n}: profit level")
+        at = _number(row.get("at", 0) or 0, f"Add {n}: level")
         size = _number(row.get("size", 0) or 0, f"Add {n}: size")
         if not 0 < at <= _TOP[unit]:
-            raise ValueError(f"Add {n}: the profit level must be above 0 and at most {_TOP[unit]:g}")
+            raise ValueError(f"Add {n}: the {'loss' if direction == 'down' else 'profit'} level must be above 0 and at most {_TOP[unit]:g}")
+        if direction == "down" and unit == "pct" and kind != "structure" and at >= 100:
+            raise ValueError(f"Add {n}: a price cannot fall 100% or more; set a loss level under 100%")
         if levels and at <= levels[-1]:
-            raise ValueError(f"Add {n}: each add's profit level must be higher than the one before")
+            raise ValueError(f"Add {n}: each add's {'loss' if direction == 'down' else 'profit'} level must be higher than the one before")
         if kind == "stock":
             if not 0 < size <= 100:
                 raise ValueError(f"Add {n}: buy between 0 and 100% of the first buy's shares")
@@ -159,10 +212,11 @@ def from_payload(raw, kind: str, lots: int | None = None, legs: list[dict] | Non
         sizes.append(size)
     total = sum(sizes)
     if kind == "stock" and total > MAX_STOCK_PCT + 1e-9:
-        raise ValueError(f"Add to winners: the adds buy {total:g}% of the first buy; at most {MAX_STOCK_PCT:g}%")
+        raise ValueError(f"{name}: the adds buy {total:g}% of the first buy; at most {MAX_STOCK_PCT:g}%")
     if kind != "stock" and lots is not None and lots + total > MAX_LOTS:
-        raise ValueError(f"Add to winners: {lots} lots plus {total} added is more than {MAX_LOTS} lots")
-    return Adds(unit=unit, levels=tuple(levels), sizes=tuple(sizes), stop_after=stop_after, scope=scope)
+        raise ValueError(f"{name}: {lots} lots plus {total} added is more than {MAX_LOTS} lots")
+    return Adds(unit=unit, levels=tuple(levels), sizes=tuple(sizes), stop_after=stop_after, scope=scope,
+                direction=direction)
 
 
 def of(saved: dict | None) -> Adds:
@@ -171,7 +225,7 @@ def of(saved: dict | None) -> Adds:
         return NONE
     return Adds(unit=saved.get("unit", "pct"), levels=tuple(float(r["at"]) for r in saved["adds"]),
                 sizes=tuple(r["size"] for r in saved["adds"]), stop_after=saved.get("stop_after", "risk"),
-                scope=saved.get("scope", "position"))
+                scope=saved.get("scope", "position"), direction=saved.get("direction", "up"))
 
 
 def stop_price(side: int, average: float, quantity: float, risk: float, stop_after: str) -> float:
@@ -189,6 +243,16 @@ def floor_after(risk: float, stop_after: str) -> float:
     return 0.0 if stop_after == "cost" or risk <= 0 else -risk
 
 
+NEEDS_STOP = ("Average down needs a stoploss: without one the larger position could lose without limit. Set a "
+              "stoploss (or a maximum loss) first")
+
+
+def needs_stop(adds: Adds, has_stop: bool) -> None:
+    """Refuse an average down without a stoploss to cap it."""
+    if adds.active and adds.down and not has_stop:
+        raise ValueError(NEEDS_STOP)
+
+
 COMPARED = scaleout.COMPARED
 
 
@@ -199,6 +263,7 @@ def compare(with_adds: dict, without: dict) -> dict:
     verdict = "adds" if gain > 0 else "without" if gain < 0 else "same"
     return {"with_adds": {k: a.get(k) for k in COMPARED}, "without_adds": {k: b.get(k) for k in COMPARED},
             "difference": gain, "better": verdict, "adds_made": a.get("adds_made", 0),
+            "direction": ((with_adds.get("params") or {}).get("adds") or {}).get("direction", "up"),
             "adds_skipped": a.get("adds_skipped", 0)}
 
 

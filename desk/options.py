@@ -41,7 +41,8 @@ from . import market
 from .backtest import BacktestParams, _curve_stats, _metrics, _points
 from .charges import order_charges
 from .fno import exchange_of
-from .scalein import NONE as NO_ADDS, Adds, stop_price
+from .risk import reward_targets
+from .scalein import NONE as NO_ADDS, Adds, needs_stop, stop_price
 from .scaleout import NONE as NO_STEPS, Steps
 
 RATE = 0.065            # risk-free rate for option pricing, about the 91-day T-bill
@@ -209,7 +210,7 @@ def run_options(underlying: str, bars: pd.DataFrame, positions: pd.Series, vix: 
                 expiry_weekday: int = 1, stop_pct: float = 0, target_pct: float = 0, iv_scale: float = 1.0,
                 slippage_pct: float = 1.0, intraday: bool = False, square_off: str = "15:00", strategy_name: str = "",
                 steps: Steps = NO_STEPS, adds: Adds = NO_ADDS, stop_rs: float = 0.0, target_rs: float = 0.0,
-                entry_window: tuple[str, str] | None = None, positional: bool = False) -> dict:
+                entry_window: tuple[str, str] | None = None, positional: bool = False, rr: float = 0.0) -> dict:
     """Buy options on the underlying strategy's signals, priced with Black-Scholes. See the module note.
 
     ``stop_rs`` / ``target_rs``: close the position when its profit or loss in rupees (with the charges paid so far,
@@ -217,6 +218,8 @@ def run_options(underlying: str, bars: pd.DataFrame, positions: pd.Series, vix: 
 
     ``entry_window`` (intraday): ("09:30", "15:00") buys only on candles that start inside it, as an algo enforcing the
     trade window in Settings does.
+
+    ``rr``: risk:reward, the target worked out from the stoploss (``risk.reward_targets``), as the F&O algo does.
 
     ``positional`` (intraday candles): held overnight, with no square-off, until the signal turns, a stoploss or
     target, or expiry, as a positional F&O algo on intraday candles (NRML). Entries keep the intraday rules: inside the
@@ -238,6 +241,8 @@ def run_options(underlying: str, bars: pd.DataFrame, positions: pd.Series, vix: 
         raise ValueError(f"the profit steps close {sum(steps.lots())} lots but the position has {lots}")
     if adds.active and lots + adds.total() > 50:
         raise ValueError(f"{lots} lots plus {adds.total():g} added is more than 50 lots")
+    needs_stop(adds, bool(stop_pct or stop_rs))
+    target_pct, target_rs = reward_targets(rr, stop_pct, stop_rs, target_pct, target_rs)
     exchange = exchange_of(underlying)
     step = STRIKE_STEP.get(underlying, 50)
     vol_by_day = (vix / 100).reindex(bars.index.normalize().unique()).ffill().bfill()
@@ -348,6 +353,19 @@ def run_options(underlying: str, bars: pd.DataFrame, positions: pd.Series, vix: 
         held["adds"].append({"date": stamp_text, "lots": n, "quantity": qty, "price": round(fill, 2),
                              "why": f"add {held['adds_done']}", "stop": round(held["add_stop"], 2)})
 
+    def stop_now() -> tuple[float | None, str]:
+        """The held option's stoploss now (the highest of them) and its name: the % one, the rupee one, one moved
+        by a profit step, one moved by an add."""
+        moved = steps.lock(held["done"]) if steps.active else None
+        locked = (held["avg"] if not moved else held["premium"] + steps.distance(held["premium"], moved)) \
+            if moved is not None else None
+        stops = [(level, why) for level, why in (
+            (held["premium"] * (1 - stop_pct / 100) if stop_pct else None, "stoploss"),
+            (rupee_level(-stop_rs) if stop_rs else None, "maximum loss in ₹"),
+            (locked, steps.lock_name(held["done"]) if moved is not None else ""),
+            (held["add_stop"], "stoploss moved after adding")) if level is not None and level > 0]
+        return max(stops) if stops else (None, "")
+
     for i in range(len(stamps)):
         stamp, spot_open = stamps[i], opens[i]
         signal = want[i - 1] if i else 0
@@ -395,15 +413,18 @@ def run_options(underlying: str, bars: pd.DataFrame, positions: pd.Series, vix: 
             first_premium = price(held, stamp, opens[i])
             path = [price(held, stamp, x) for x in (opens[i], lows[i], highs[i])]
             low_premium, high_premium = min(path), max(path)
-            moved = steps.lock(held["done"]) if steps.active else None
-            locked = (held["avg"] if not moved else held["premium"] + steps.distance(held["premium"], moved)) \
-                if moved is not None else None
-            stops = [(level, why) for level, why in (
-                (held["premium"] * (1 - stop_pct / 100) if stop_pct else None, "stoploss"),
-                (rupee_level(-stop_rs) if stop_rs else None, "maximum loss in ₹"),
-                (locked, steps.lock_name(held["done"]) if moved is not None else ""),
-                (held["add_stop"], "stoploss moved after adding")) if level is not None and level > 0]
-            stop, why = max(stops) if stops else (None, "")
+            stop, why = stop_now()
+            if adds.active and adds.down:
+                # Average down: the adds on the premium's fall inside the candle, before the stoploss. Each add
+                # moves the stoploss closer; an add at or past it (or a gap through it) is never made.
+                while (not held["done"] and held["adds_done"] < len(adds.levels)
+                       and not (intraday and stamp.time() >= cutoff)):
+                    add_at = adds.level(held["premium"], held["adds_done"])
+                    if add_at <= 0 or low_premium > add_at or (stop is not None and (first_premium <= stop
+                                                                                     or add_at <= stop)):
+                        break
+                    add_more(i, min(first_premium, add_at))
+                    stop, why = stop_now()
             goals = [(level, what) for level, what in (
                 (held["premium"] * (1 + target_pct / 100) if target_pct else None, "target"),
                 (rupee_level(target_rs) if target_rs else None, "target in ₹")) if level is not None]
@@ -414,8 +435,9 @@ def run_options(underlying: str, bars: pd.DataFrame, positions: pd.Series, vix: 
                 close(i, max(first_premium, goal), what)         # no profit step left to take on the way up
             else:
                 take_steps(i, now_premium)
-                while (held is not None and adds.active and not held["done"] and held["adds_done"] < len(adds.levels)
-                       and now_premium >= held["premium"] + adds.distance(held["premium"], adds.levels[held["adds_done"]])
+                while (held is not None and adds.active and not adds.down and not held["done"]
+                       and held["adds_done"] < len(adds.levels)
+                       and now_premium >= adds.level(held["premium"], held["adds_done"])
                        and not (intraday and stamp.time() >= cutoff)
                        and not (goal is not None and now_premium >= goal)):
                     add_more(i, now_premium)
@@ -453,7 +475,7 @@ def run_options(underlying: str, bars: pd.DataFrame, positions: pd.Series, vix: 
         plural = "s" if abs(moneyness) > 1 else ""
         where = f"{abs(moneyness)} strike{plural} {'ITM' if moneyness > 0 else 'OTM'}"
     return {"strategy": {"name": f"{strategy_name} → {side} ({where})"},
-            "params": {**params.__dict__, "stop_rs": stop_rs, "target_rs": target_rs}, "simulated": True,
+            "params": {**params.__dict__, "stop_rs": stop_rs, "target_rs": target_rs, "rr": rr or 0.0}, "simulated": True,
             "trade_type": params.trade_type, "lot_size": lot_size,
             "period": {"start": curve.index[0].strftime("%Y-%m-%d"), "end": curve.index[-1].strftime("%Y-%m-%d"), "bars": len(bars), "days": len(curve)},
             "metrics": {**_metrics(curve, trades, params, total_charges, in_market), "steps_booked": steps_booked,

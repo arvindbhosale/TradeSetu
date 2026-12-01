@@ -69,8 +69,8 @@ from .charges import futures_charges
 from .fno import BSE_INDICES, exchange_of
 from .futures import monthly_expiries
 from .options import RATE, STRIKE_STEP, bs_greeks, bs_price, implied_vol, option_charges
-from .risk import ExitRules
-from .scalein import NONE as NO_ADDS, Adds, floor_after
+from .risk import ExitRules, reward_targets
+from .scalein import NONE as NO_ADDS, Adds, floor_after, needs_stop
 from .scaleout import NONE as NO_STEPS, Steps
 
 # (action, type, offset[, ratio[, series]]): action +1 buy / -1 sell; offset in strikes from the money, k = short
@@ -178,6 +178,34 @@ STRUCTURES = {
 }
 MODES = ("intraday", "positional", "signal")
 LEG_SCOPES = ("sold", "bought", "all")
+# When a bought leg's own exit rule is hit while it covers a sold leg: close every leg (``all``), close it with the
+# sold legs of its type it covers, sold legs first (``side``), or leave it open while it covers one (``hold``).
+HEDGE_EXITS = ("all", "side", "hold")
+
+
+def expiry_max_profit(legs: list[dict]) -> float | None:
+    """The most option ``legs`` can make at expiry, in rupees: each leg ``{"type", "strike", "action", "price",
+    "quantity"}``. None when it has no ceiling (more calls bought than sold), or for futures or legs on two expiries,
+    whose payoff this does not work out."""
+    if not legs or any(g["type"] not in ("CE", "PE") for g in legs) or len({g.get("expiry") for g in legs}) > 1:
+        return None
+    if sum(g["action"] * g["quantity"] for g in legs if g["type"] == "CE") > 0:
+        return None
+
+    def payoff(spot: float) -> float:
+        return sum(g["action"] * g["quantity"] * ((max(spot - g["strike"], 0.0) if g["type"] == "CE"
+                                                   else max(g["strike"] - spot, 0.0)) - g["price"]) for g in legs)
+
+    return max(payoff(x) for x in [0.0, *(float(g["strike"]) for g in legs)])
+
+
+def uncovered(specs: list[dict]) -> bool:
+    """Whether legs (``legs_for``) sell more options of a type than they buy (a call sold against long futures is
+    covered)."""
+    count = {"CE": 0, "PE": 0}
+    for leg in specs:
+        count["CE" if leg["type"] == "FUT" else leg["type"]] += leg["action"] * leg["ratio"]
+    return any(v < 0 for v in count.values())
 FUT_SLIP = 0.0002          # futures fill about 0.02% from the last price; option slippage is the user's setting
 NSE_TUESDAY_FROM = date(2025, 9, 1)
 
@@ -500,7 +528,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                   slippage_pct: float = 1.0, holidays=frozenset(), risk_free_rate_pct: float = 6.5,
                   leg_exits: ExitRules | None = None, leg_scope: str = "sold", history=None, legs=None,
                   stop_rs: float = 0.0, target_rs: float = 0.0, expiry_ahead: int = 0, steps: Steps = NO_STEPS,
-                  adds: Adds = NO_ADDS) -> dict:
+                  adds: Adds = NO_ADDS, rr: float = 0.0, hedge_exit: str = "all") -> dict:
     """Backtest one structure. ``leg_exits`` are each option leg's own exit rules (stoploss, target, trailing,
     stoploss to cost, re-entry; ``risk.ExitRules``, distances on the leg's premium) for the legs ``leg_scope``
     names: ``sold``, ``bought`` or ``all``. Without them ``leg_sl_pct`` is a % stoploss on each sold leg.
@@ -513,7 +541,11 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
     strikes you changed, or ``custom``). ``stop_rs`` / ``target_rs``: close the whole position when its profit or
     loss (closed legs plus open ones at the candle's close, before charges) reaches this many rupees.
     ``expiry_ahead``: trade the expiry this many after the nearest one that suits (0 the nearest); a far leg is on
-    the expiry after that."""
+    the expiry after that.
+
+    ``rr``: risk:reward, the whole position's target worked out from its stoploss (``risk.reward_targets``).
+    ``hedge_exit``: what a bought leg's own exit rule does while it covers a sold leg (``HEDGE_EXITS``).
+    Averaging down (``adds`` with ``direction`` ``down``) needs a whole-position stoploss and covered sold legs."""
     legs, ahead = expiry_shift(legs, expiry_ahead)
     specs = legs_for(structure, k, w, legs)
     if mode not in MODES:
@@ -552,6 +584,12 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
         raise ValueError(f"{lots} lots plus {adds.total():g} added is more than 50 lots")
     if adds.active and adds.scope == "leg" and not any(x["action"] > 0 and x["type"] != "FUT" for x in specs):
         raise ValueError("only a bought option leg can be added to on its own, and this strategy has none")
+    if hedge_exit not in HEDGE_EXITS:
+        raise ValueError(f"hedge_exit must be one of {', '.join(HEDGE_EXITS)}")
+    needs_stop(adds, bool(stop_pct or stop_rs))
+    if adds.active and adds.down and uncovered(specs):
+        raise ValueError("Average down is for hedged strategies only: this one has a sold leg with no bought leg "
+                         "covering it, and selling more of it as the loss grows could lose without limit")
     if leg_exits is None:
         leg_exits = ExitRules(unit="pct", stop_loss=leg_sl_pct)
     leg_exits.validate("Each leg")
@@ -561,6 +599,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
             raise ValueError(f"{label} must be between 0 and {top}%")
     if len(bars) < 20:
         raise ValueError("not enough candles")
+    target_pct, target_rs = reward_targets(rr, stop_pct, stop_rs, target_pct, target_rs)
     exchange = exchange_of(underlying)
     if expiry_kind == "weekly" and underlying not in ("NIFTY", "SENSEX") and bars.index[-1] > pd.Timestamp("2024-11-20"):
         raise ValueError(f"{underlying} has had only monthly options since November 2024. Choose monthly expiry.")
@@ -789,7 +828,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
         if adds.scope == "position":
             while book["adds_done"] < len(adds.levels):
                 profit = per_lot(spot, stamp, adds.unit)
-                if profit is None or profit < adds.levels[book["adds_done"]]:
+                if profit is None or not adds.due(profit, book["adds_done"]):
                     return
                 add_position(i, spot, stamp)
             return
@@ -946,6 +985,31 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
             return why
         return None
 
+    def leg_price(g, i, x, stamp) -> float:
+        """A leg's premium with the index at ``x`` inside candle ``i``: the model's move from the close, anchored to
+        the leg's price at the close (as ``path_exit``)."""
+        anchor = pricer.price(g, closes[i], stamp, g["expiry"])
+        moved = _Pricer.price(pricer, g, x, stamp, g["expiry"]) - _Pricer.price(pricer, g, closes[i], stamp, g["expiry"])
+        return max(anchor + moved, 0.0) if g["type"] != "FUT" else anchor + moved
+
+    def index_where(g, i, stamp, level) -> float:
+        """The index level inside candle ``i`` where leg ``g``'s premium reaches ``level`` (the candle's close when
+        the model does not cross it)."""
+        start = opens[i]
+        for end in (lows[i], highs[i]):
+            a, b = leg_price(g, i, start, stamp) - level, leg_price(g, i, end, stamp) - level
+            if a * b > 0:
+                continue
+            lo, hi = start, end
+            for _ in range(40):
+                mid = (lo + hi) / 2
+                if (leg_price(g, i, lo, stamp) - level) * (leg_price(g, i, mid, stamp) - level) <= 0:
+                    hi = mid
+                else:
+                    lo = mid
+            return hi
+        return closes[i]
+
     def check_stops(i, stamp):
         """Each leg's own exit rules (at the candle's worst point), then the whole position's stop and target."""
         if leg_exits.active:
@@ -958,17 +1022,35 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                 worst, best_now = (low, high) if side > 0 else (high, low)
                 stop_hit = stop is not None and (worst - stop) * side <= 0
                 goal_hit = not stop_hit and goal is not None and (best_now - goal) * side >= 0
-                if side > 0 and (stop_hit or goal_hit) and any(x["open"] and x["action"] < 0 and x["type"] != "FUT"
-                                                               for x in book["legs"]):
-                    # A bought leg covers a sold one: never closed alone (as the live algo does), so all legs go.
-                    return f"{kind if stop_hit else 'target'} on a bought leg"
+                paired = False                   # closed together with the sold legs it covers (``side``)
+                if side > 0 and (stop_hit or goal_hit):
+                    if hedge_exit == "all":
+                        if any(x["open"] and x["action"] < 0 and x["type"] != "FUT" for x in book["legs"]):
+                            # A bought leg covers a sold one: never closed alone (as the live algo does), so all go.
+                            return f"{kind if stop_hit else 'target'} on a bought leg"
+                    else:
+                        covered = [x for x in book["legs"] if x["open"] and x["action"] < 0 and x["type"] == g["type"]]
+                        if covered and hedge_exit == "hold":
+                            # It covers a sold leg: its own rule waits until it no longer does (as the live algo).
+                            g["best"] = max(g["best"], high)
+                            continue
+                        if covered:
+                            # Its side closes: the sold legs of its type first, at the index level where its own
+                            # level was reached, then the bought leg itself.
+                            level = stop if stop_hit else goal
+                            gapped = ((first - stop) * side <= 0) if stop_hit else ((first - goal) * side >= 0)
+                            x_at = opens[i] if gapped else index_where(g, i, stamp, level)
+                            for x in covered:
+                                close_leg(x, leg_price(x, i, x_at, stamp))
+                                pricer.count()
+                            paired = True
                 if stop_hit or goal_hit:
                     pricer.count()
                 if stop_hit:
                     gapped = (first - stop) * side <= 0
                     close_leg(g, first if gapped else stop)
                     book["stopped"] += 1
-                    if kind == "stoploss" and g["reentries_left"] > 0:
+                    if kind == "stoploss" and g["reentries_left"] > 0 and not paired:
                         g["rearm"] = {"price": g["mid"], "left": g["reentries_left"], "after": i}
                 elif goal_hit:
                     gapped = (first - goal) * side >= 0
@@ -1092,7 +1174,8 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                        "expiry_ahead": ahead, "leg_sl_pct": leg_sl_pct, "stop_pct": stop_pct, "target_pct": target_pct, "iv_scale": iv_scale,
                        "stop_rs": stop_rs, "target_rs": target_rs, "steps": steps.as_dict() if steps.active else None,
                        "adds": adds.as_dict() if adds.active else None,
-                       "leg_exits": leg_exits.as_dict(), "leg_scope": leg_scope},
+                       "leg_exits": leg_exits.as_dict(), "leg_scope": leg_scope, "rr": rr or 0.0,
+                       "hedge_exit": hedge_exit},
             "simulated": pricer.used is None or pricer.used["model"] > 0, "pricing": pricer.used,
             "symbol": underlying, "skipped_entries": skipped,
             "period": {"start": curve.index[0].strftime("%Y-%m-%d"), "end": curve.index[-1].strftime("%Y-%m-%d"),

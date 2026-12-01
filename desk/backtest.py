@@ -60,7 +60,7 @@ import pandas as pd
 
 from .charges import DEFAULT_SCHEDULE, ChargeSchedule, order_charges
 from .risk import ExitRules
-from .scalein import Adds, stop_price
+from .scalein import Adds, needs_stop, stop_price
 from .scaleout import NONE as NO_STEPS, Steps
 from .strategies import (
     MAX_LATE_CANDLES,
@@ -119,6 +119,8 @@ class BacktestParams:
 
     def validate(self) -> None:
         self.rules().validate("Stock")
+        if self.adds is not None:
+            needs_stop(self.adds, bool(self.rules().stop_loss))
         if not self.capital > 0 or not math.isfinite(self.capital):
             raise ValueError("Capital must be a positive amount")
         if not 0 < self.allocation_pct <= 100:
@@ -429,6 +431,16 @@ def run_strategy(bars: pd.DataFrame, strategy, strategy_params: dict | None = No
             stop, kind, goal = exit_levels()
             gapped = held_before      # an entry made at this open cannot gap past its own levels
             low, high = (closes[i], closes[i]) if close_only else (lows[i], highs[i])
+            if adds and adds.down:
+                # Average down: the adds on the way down, before the stoploss. Each add moves the stoploss closer
+                # (the loss of the larger position stays within the first plan); an add at or past it never comes.
+                while (not done and adds_done < len(adds.levels) and may_enter
+                       and not (gapped and stop is not None and opens[i] <= stop)):
+                    add_at = adds.level(entry_price, adds_done)
+                    if low > add_at or (stop is not None and add_at <= stop):
+                        break
+                    add_more(i, (min(add_at, opens[i]) if gapped else add_at) * (1 + slip))
+                    stop, kind, goal = exit_levels()
             if stop is not None and low <= stop:
                 fill = min(stop, opens[i]) if gapped else stop
                 close_trade(i, fill * (1 - slip), kind)
@@ -439,8 +451,9 @@ def run_strategy(bars: pd.DataFrame, strategy, strategy_params: dict | None = No
                 while qty > 0:
                     step_at = (entry_price + steps.distance(entry_price, steps.levels[done])
                                if steps and done < len(plan) else math.inf)
-                    add_at = (entry_price + adds.distance(entry_price, adds.levels[adds_done])
-                              if adds and not done and adds_done < len(adds.levels) and may_enter else math.inf)
+                    add_at = (adds.level(entry_price, adds_done)
+                              if adds and not adds.down and not done and adds_done < len(adds.levels) and may_enter
+                              else math.inf)
                     level = min(step_at, add_at)
                     if high < level or (goal is not None and level >= goal):
                         break                              # not reached, or the target comes first

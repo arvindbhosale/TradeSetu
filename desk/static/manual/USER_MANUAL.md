@@ -32,6 +32,8 @@ The screenshots use sample data, not real prices.
    - [Exit rules: stoploss, target, trailing, re-entry](#exit-rules-stoploss-target-trailing-re-entry)
    - [Book profit in steps](#book-profit-in-steps)
    - [Add to winners](#add-to-winners)
+   - [Average down](#average-down)
+   - [Risk:reward](#riskreward)
   - [Create an algo from the result](#create-an-algo-from-the-result)
    - [Positional (swing) backtests](#positional-swing-backtests)
    - [Optimise a strategy (walk-forward)](#optimise-a-strategy-walk-forward)
@@ -1173,6 +1175,31 @@ Rules every add follows:
 
 The backtest result shows **With adds** and **Without adds** side by side, and the trades table lists each add (**Added**) with the **Average entry**. In the trade journal, a trade with adds shows **Each buy (IST)**; the algo's log and an F&O algo's closed trades list every add with its time.
 
+### Average down
+
+The same box, set to **Add more: When the trade is in loss (average down)**, adds as the trade moves **against** you: a bought stock, future or option as its price falls, a sold future as its price rises, an option strategy (option selling too) as its loss for each lot grows. It is in every backtest and every algo.
+
+**Read this first.** Averaging down rescues trades that bounce and doubles the loss on the ones that keep going. On bought options time decay works against every add; on sold options the loss and the margin grow with the move. Check the backtest comparison (**Average down, against keeping the first size**) before using it live.
+
+| Box | What it does |
+|---|---|
+| **When the loss reaches** | How far the trade has moved against you from the **first** entry: % or points (stocks, futures, options buying), or ₹ loss for each lot or % of the premium (option strategies). Each level deeper than the one before. Up to 5 adds. |
+| **Add** | As for adds to winners: % of the first buy's shares, or whole lots. |
+
+Guard rails, always on:
+
+- **A stoploss is required** (a % stoploss, or a maximum loss in ₹). Without one, the desk refuses it.
+- **The rupee loss never grows.** After every add the stoploss of the whole position moves **closer**, so the bigger position can lose no more than your first stoploss planned. Example: 100 shares at ₹100, stoploss ₹95 (₹500 at risk). Average down 100 more at ₹98.50: 200 shares at an average of ₹99.25 now stop at ₹96.75, which still loses ₹500. F&O algos close every leg at minus the **Maximum loss (₹)** as before. Before charges; a gap past the stoploss can still lose more.
+- **Never at or past the stoploss.** A level the stoploss reaches first never adds, and a candle that opens through the stoploss closes the trade without adding.
+- **Option strategies add whole hedged lots only**, bought legs first, never one leg on its own, and only strategies whose sold options are all covered by bought ones. A short straddle or strangle cannot average down.
+- Money, the kill switch, the trade window and "no adds after a profit step" apply as for adds to winners.
+
+### Risk:reward
+
+Index futures, buy index options, option strategy backtests and every F&O algo have **Or risk:reward, 1 :** next to the target. Type a ratio (2 means 1:2) and the target is worked out from your stoploss: **the % stoploss when you set one** (target = ratio × that %, of the same premium or price), **otherwise the maximum loss in ₹** (target = ratio × that many rupees). While a ratio is set the target boxes are off; set a target or a ratio, not both. 0 is off, and everything works as before.
+
+Option selling makes at most the premium it keeps. **Preview entry now** on an F&O algo, and the algo's log at entry, warn when a ratio's target is more than the strategy can make at today's prices, with the best ratio it can reach. Example: an iron fly that collects ₹8,125 with a ₹5,000 maximum loss can reach 1:1.62 at most, so 1:3 would never fill.
+
 ### Create an algo from the result
 
 Under every stock, option strategy, buy-index-options, index futures, **Find the best settings** and **AI scan** result there is a **Create algo** panel. Give it a name, a **Budget** (stocks) or **Maximum loss a day** (options and futures), choose **Paper** or **Live**, and press **Create algo**. It copies the stock, candle, rules and exit rules you just tested. With **My own rules**, the rules are saved as a strategy under the algo's name. The algo is created stopped; start it on the Algos tab.
@@ -1796,9 +1823,12 @@ Strikes are counted from the at-the-money strike when the algo enters: **k** for
 | Setting | What it does |
 |---|---|
 | **Maximum loss (₹)** | Required for live. When the position's P&L, with charges, reaches minus this amount, every leg is closed and the algo takes no new entry that day. |
-| **Target (₹)** | Closes everything at this profit. |
+| **Target (₹)** | Closes everything at this profit. Or set **risk:reward** to work it out from the stoploss: see [Risk:reward](#riskreward). |
 | **Stoploss / Target, %** | The backtests' whole-position % exits. An option strategy's are a % of the premium received or paid at entry (its profit and loss before charges, legs closed plus open, as the backtest counts it); a future's are a % move of its price from the entry. 0 is off. After an add, the whole position closes at the larger of the maximum loss and the loss the % stoploss planned. |
-| **Exit rules for each leg** | The same box as the backtest, on each leg's premium, for *Sold legs*, *Bought legs* or *Every leg*. Example: sold at ₹100 with a 30% stoploss, the leg is bought back at ₹130 and the other legs stay. With re-entry, it is sold again when the premium comes back to ₹100. A bought hedge whose exit fires while a sold leg is open closes the whole position. When every leg has exited on its own rules, the algo is done for the day. |
+| **Exit rules for each leg** | Off by default (**Use exit rules for each leg: No**): only the whole position's rules close the trade. Set to Yes, the same box as the backtest works on each leg's premium, for *Sold legs*, *Bought legs* or *Every leg*. Example: sold at ₹100 with a 30% stoploss, the leg is bought back at ₹130 and the other legs stay. With re-entry, it is sold again when the premium comes back to ₹100. When every leg has exited on its own rules, the algo is done for the day. |
+| **When a bought leg's own rule is hit while it covers a sold leg** | Shown for *Bought legs* and *Every leg*. **Close every leg** (the default, as before). **Close that leg and the sold legs of its type**: a call wing closes with the sold calls (bought back first), the put side stays open. **Keep it open while it covers a sold leg**: its rule waits until the sold leg it covers has closed; the maximum loss and the whole position's rules still close everything. The option strategy backtest has the same choice. |
+
+Which exit comes first? Every rule is checked on every price, and whichever level is reached first acts. The **Maximum loss** always uses the whole position: all legs' P&L together (closed and open), with charges, never one leg on its own. A leg's own stoploss is about that leg alone, so it can fire while the trade as a whole is in profit. **Preview entry now** warns when a leg's stoploss would lose less than your maximum loss (so it comes first), and says what a bought leg's own rule will do.
 | **Exit** button | The algo's own kill switch: closes every leg now and stops. Works with the global kill switch on. |
 | **Kill switch** (Settings) | Blocks new entries; exits still go through. |
 | **Daily loss limit** (Settings) | Now counts sold options and short futures too. When it trips, F&O algos close their positions. |
