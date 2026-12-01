@@ -628,6 +628,7 @@
           <option value="aiscan">AI scan: find a winning strategy across an index</option>
           <option value="structures">Option strategy: straddle, strangle, iron condor…</option>
           <option value="options">Buy index options: calls or puts</option>
+          <option value="prevday">Previous Day Breakout: NIFTY option buying</option>
           <option value="futures">Index futures</option>
         </optgroup>
         <optgroup label="More tools">
@@ -1006,6 +1007,55 @@
       <div id="obt-error" class="error" hidden></div>
     </div>
   </div>
+  <div id="bt-prevday" hidden>
+    <div class="panel">
+      <h2>Previous Day Breakout (NIFTY option buying, simulated)</h2>
+      <p class="hint">On the 5-minute NIFTY chart: yesterday's high and low from the candle bodies. <strong>Breakout</strong>: two candles close beyond a level (one very big candle is enough), the second a good candle; buy a CE above the high, a PE below the low. <strong>Gap fill</strong>: the day opens outside yesterday's levels and, before 11:00, a good candle closes beyond the first candle's body towards yesterday's close with at least 30 points left. <strong>Trap</strong>: the index breaks a level and a good candle closes back inside within 3 candles; buy the other way. A good candle to buy a CE is green with almost no top wick; for a PE, red with almost no bottom wick. Stoploss past the last three candles' swing plus 15% (15 to 50 points); target 2× the stoploss; one trade a day. The same rules run in Pro Scalper.</p>
+      <form id="form-pdbt">
+        <div class="row inline">
+          <label class="bt-own" hidden>From <input name="start" type="date" required></label>
+          <label class="bt-own" hidden>To <input name="end" type="date" required></label>
+          <span class="hint">Setups to take</span>
+          <label class="check"><input type="checkbox" name="setup_breakout" checked> Breakout</label>
+          <label class="check"><input type="checkbox" name="setup_gap" checked> Gap fill</label>
+          <label class="check"><input type="checkbox" name="setup_trap"> Trap</label>
+        </div>
+        <div class="row" id="pdbt-table"></div>
+        <p class="hint">Strike by trading days left to the weekly expiry, so a holiday week still gets the expiry-day row on expiry day. NIFTY's weekly expiry was Thursday until August 2025 and Tuesday since; the day names are for the Tuesday expiry.</p>
+        <div class="row">
+          <label>Target (times the stoploss) <input name="rr" type="number" min="0.5" max="10" step="0.5" value="2" required></label>
+          <label>Lots <input name="lots" type="number" min="1" max="50" value="1" required></label>
+          <label class="bt-own" hidden>Capital (₹) <input name="capital" type="number" min="10000" step="10000" value="200000" required></label>
+        </div>
+        <details class="advanced"><summary>Advanced strategy settings</summary>
+          <div class="row">
+            <label>Yesterday's high and low from <select name="levels"><option value="body">Candle bodies</option><option value="wick">Full candles (with wicks)</option></select></label>
+            <label>Wick on the wrong side, at most % of the candle <input name="wick" type="number" min="0" max="100" step="5" value="25"></label>
+            <label>Body, at least % of the candle <input name="min_body" type="number" min="0" max="100" step="5" value="35"></label>
+            <label>Big candle (body, points) <input name="big" type="number" min="5" max="1000" step="5" value="50"></label>
+            <label>Trap: candles to come back inside <input name="trap_window" type="number" min="1" max="20" value="3"></label>
+          </div>
+          <div class="row">
+            <label>Gap fill: points left to yesterday's close, at least <input name="min_gap" type="number" min="0" max="1000" step="5" value="30"></label>
+            <label>Gap fill only before <input name="gap_until" type="time" value="11:00" min="09:15" max="15:30"></label>
+            <label>No new trade after <input name="last_entry" type="time" value="14:30" min="09:15" max="15:30"></label>
+          </div>
+          <div class="row">
+            <label>Stoploss room beyond the swing, % <input name="buffer" type="number" min="0" max="100" step="5" value="15"></label>
+            <label>Smallest stoploss (points) <input name="min_risk" type="number" min="1" max="500" value="15"></label>
+            <label>Largest stoploss (points) <input name="max_risk" type="number" min="1" max="1000" value="50"></label>
+            <label>Move stoploss to cost at % of the way to the target (0 = off) <input name="be_at" type="number" min="0" max="100" step="5" value="0"></label>
+          </div>
+          <div class="row">
+            <label>Slippage each way (premium points) <input name="slippage" type="number" min="0" max="20" step="0.25" value="0.5"></label>
+            <label>Volatility: India VIX × <input name="iv_scale" type="number" min="0.3" max="3" step="0.01" value="0.93"></label>
+          </div>
+        </details>
+        <div class="row"><button class="primary" type="submit">Run backtest</button></div>
+      </form>
+      <div id="pdbt-error" class="error" hidden></div>
+    </div>
+  </div>
   <div id="bt-strategy">
     <div class="panel">
       <h2>Stocks</h2>
@@ -1066,6 +1116,7 @@
       <div id="bt-export-error" class="error" hidden></div>
       <div class="tiles" id="bt-tiles"></div>
       <div class="panel" id="bt-mother" hidden></div>
+      <div class="panel" id="bt-prevday-sum" hidden></div>
       <div class="panel" id="bt-steps-compare" hidden></div>
       <div class="panel" id="bt-adds-compare" hidden></div>
       <div class="panel" id="bt-checks"></div>

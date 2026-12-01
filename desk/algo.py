@@ -99,6 +99,7 @@ JOB_NAMES = {                               # the engines the server drives from
     "ChartOrders.tick": "Chart orders (stoploss and target)",
     "StructureWatch.tick": "Market structure scanner",
     "OrderFlow.tick": "Order flow recorder",
+    "PrevDayWatch.tick": "Previous Day Breakout (Pro Scalper)",
 }
 
 

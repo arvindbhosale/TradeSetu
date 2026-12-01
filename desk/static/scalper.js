@@ -82,6 +82,7 @@ const S = {
   stream: currentStatus(), unsubs: /** @type {(() => void)[]} */ ([]), subKeys: "",
   chart: /** @type {any} */ (null), series: /** @type {any} */ (null), bars: /** @type {any[]} */ ([]), barInfo: /** @type {any} */ (null),
   lines: /** @type {any[]} */ ([]), drag: /** @type {any} */ (null), pickLevel: false,
+  pdb: /** @type {any} */ (null), pdbSeen: "", pdbBusy: false,
   timers: /** @type {any[]} */ ([]), dirty: false, paintedAtm: /** @type {number|null} */ (null), lastX: 0, busy: false, chainAt: 0,
 };
 
@@ -92,6 +93,9 @@ function build(host) {
     h("div", { class: "ps-top" },
       h("div", { class: "ps-chips", id: "ps-unders" }),
       h("span", { class: "grow" }),
+      h("span", { class: "lbl", text: "Strategy" }),
+      h("div", { class: "seg small", id: "ps-strat" },
+        h("button", { type: "button", "data-strat": "none", text: "None" }), h("button", { type: "button", "data-strat": "pdb", text: "Previous Day Breakout" })),
       h("span", { class: "pill", id: "ps-stream", text: "Connecting…" }),
       h("span", { class: "pill ps-desk-only", id: "ps-clock" }),
       h("button", { type: "button", id: "ps-arm", class: "primary" }),
@@ -109,6 +113,7 @@ function build(host) {
         h("div", { class: "ps-chartbox", id: "ps-chart" }),
         h("div", { class: "ps-chartnote", id: "ps-chartnote" })),
       h("aside", { class: "ps-panel" },
+        h("div", { class: "ps-box ps-pdb", id: "ps-pdb", hidden: true }),
         h("div", { class: "ps-box" },
           h("div", { class: "row between" }, h("span", { class: "lbl", text: "Expiry" }), h("select", { id: "ps-expiry", "aria-label": "Expiry" })),
           leg("ce"), leg("pe"),
@@ -186,7 +191,9 @@ function wire() {
     const t = /** @type {HTMLElement} */ (e.target).closest("button,td[data-pick]");
     if (!t) return;
     const d = /** @type {HTMLElement} */ (t).dataset;
-    if (d.under) setUnder(d.under);
+    if (d.strat) setStrategy(d.strat === "pdb");
+    else if (d.pdb) pdbAction(d.pdb);
+    else if (d.under) setUnder(d.under);
     else if (d.tf) { S.tf = d.tf; store("tf", S.tf); loadChart(); paintSegs(); }
     else if (d.on) { S.chartOn = d.on; loadChart(); paintSegs(); }
     else if (d.unit) { S.unit = d.unit; store("unit", S.unit); paintSegs(); paintInputs(); ticket(); }
@@ -389,6 +396,22 @@ function paintLines() {
   for (const t of S.view.triggers) {
     if (t.state !== "waiting" || t.spot_key !== key) continue;
     add(t.level, css("--s4"), `${t.action === "buy" ? "Buy" : "Sell"} ${t.kind.toUpperCase()} ${t.direction} ${f2(t.level)}`, LWC.LineStyle.Dotted, { trig: t.id });
+  }
+  const pdb = S.pdb, today = pdb && pdb.settings.enabled && pdb.today;
+  if (today && S.chain.spot_key === key && S.under === "NIFTY") {
+    const amber = css("--s4") || "#d39b26";
+    const word = pdb.settings.rules.levels === "wick" ? "" : " (bodies)";
+    add(today.high, amber, "Yesterday high" + word, LWC.LineStyle.Solid, null);
+    add(today.low, amber, "Yesterday low" + word, LWC.LineStyle.Solid, null);
+    if (today.first_body) {
+      add(today.first_body.high, css("--muted"), "First candle body", LWC.LineStyle.Dotted, null);
+      add(today.first_body.low, css("--muted"), "First candle body", LWC.LineStyle.Dotted, null);
+    }
+    const setup = today.setup;
+    if (setup && !pdb.done && !S.view.positions.some((p) => p.state === "open" && (p.note || "").startsWith("Previous Day Breakout"))) {
+      add(setup.stop, css("--bad"), "Setup stoploss", LWC.LineStyle.Dashed, null);
+      add(setup.target, css("--good"), `Setup target 1:${pdb.settings.rules.rr}`, LWC.LineStyle.Dashed, null);
+    }
   }
   if (S.chartOn === "future" && S.view.positions.some((p) => p.stop && p.stop.unit === "points")) notes.push("Index-point stoplosses are drawn on the Spot chart.");
   if (S.barInfo) $("#ps-chartnote").textContent = notes.join(" · ");
@@ -759,7 +782,7 @@ function onKey(e) {
 export function modeChanged(mode) {
   if (mode === S.mode) return;
   S.mode = mode; S.view = null; positionsSig = ""; /** @type {any} */ (paintView).sig = "";
-  if (S.host) { paintSegs(); loadView(); ticket(); }
+  if (S.host) { paintSegs(); loadView(); ticket(); loadPdb(); }
 }
 function setUnder(name) {
   S.under = name; store("under", name); S.expiry = ""; S.chain = null; S.spot = null;
@@ -772,6 +795,8 @@ function paintSegs() {
   S.host.querySelectorAll("[data-under]").forEach((b) => b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.under === S.under)));
   S.host.querySelectorAll("[data-tf]").forEach((b) => b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.tf === S.tf)));
   S.host.querySelectorAll("[data-on]").forEach((b) => b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.on === S.chartOn)));
+  const on = !!(S.pdb && S.pdb.settings.enabled);
+  S.host.querySelectorAll("[data-strat]").forEach((b) => b.setAttribute("aria-pressed", String((/** @type {HTMLElement} */ (b).dataset.strat === "pdb") === on)));
   S.host.querySelectorAll("[data-unit]").forEach((b) => b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.unit === S.unit)));
   ["ce", "pe"].forEach((k) => S.host && S.host.querySelectorAll(`[data-follow="${k}"] button`).forEach((b) =>
     b.setAttribute("aria-pressed", String((/** @type {HTMLElement} */ (b).dataset.v === "1") === S.legs[k].follow))));
@@ -981,7 +1006,7 @@ function paintView() {
     h("span", { class: "ps-desk-only" }, "Open lots ", h("strong", { class: "num", text: `${v.stats.open_lots} / ${v.prefs.max_open_lots}` })),
     h("span", { class: "grow" }),
     h("span", { class: "ps-desk-only" }, "Ask before each order: ", h("strong", { text: v.prefs.confirm_orders ? "On" : "Off" })),
-    v.armed ? h("span", { class: "ps-armed" + (S.mode === "paper" ? " paper" : ""), text: S.mode === "live" ? "LIVE · HOTKEYS ARMED" : "PAPER · HOTKEYS ARMED" }) : null);
+    ...(v.armed ? [h("span", { class: "ps-armed" + (S.mode === "paper" ? " paper" : ""), text: S.mode === "live" ? "LIVE · HOTKEYS ARMED" : "PAPER · HOTKEYS ARMED" })] : []));
   const notes = [];
   if (v.locked) notes.push(["bad", v.locked]);
   if (v.paused_for) notes.push(["warn", `Paused after losing trades in a row: new trades in ${Math.ceil(v.paused_for / 60)} min.`]);
@@ -1050,6 +1075,156 @@ function ticket() {
   }, 250);
 }
 
+// -- Previous Day Breakout: yesterday's levels, today's setup, one trade a day (desk/prevday.py) ------------------------
+
+const PDB_WHEN = [["show", "Only show"], ["ask", "Ask me"], ["auto", "Place by itself (paper only)"]];
+
+async function loadPdb() {
+  if (!S.shown || S.pdbBusy) return;
+  S.pdbBusy = true;
+  try { S.pdb = await api("/scalper/prevday?mode=" + S.mode); } catch (err) { S.pdb = { error: err.message, settings: (S.pdb && S.pdb.settings) || { enabled: false } }; }
+  S.pdbBusy = false;
+  const setup = S.pdb.today && S.pdb.today.setup;
+  if (setup && !S.pdb.done && S.pdb.settings.enabled && S.pdb.settings.when !== "show" && S.pdbSeen !== S.pdb.today.prev_day + setup.at) {
+    if (S.pdbSeen) toast(`Previous Day Breakout: ${setup.name}, buy ${setup.option} (${setup.at}). See the card on the right.`, "good");
+    S.pdbSeen = S.pdb.today.prev_day + setup.at;
+  } else if (setup && !S.pdbSeen) S.pdbSeen = S.pdb.today.prev_day + setup.at;
+  if (!setup && !S.pdbSeen) S.pdbSeen = "none";
+  paintPdb(); paintSegs(); paintLines();
+}
+
+async function setStrategy(on) {
+  try { await api("/scalper/prevday", { method: "PUT", body: { enabled: on } }); } catch (err) { toast(err.message, "bad"); }
+  if (on && S.under !== "NIFTY") setUnder("NIFTY");
+  await loadPdb();
+}
+
+async function savePdb(body, done) {
+  try { await api("/scalper/prevday", { method: "PUT", body }); if (done) toast(done, "good"); } catch (err) { toast(err.message, "bad"); }
+  loadPdb();
+}
+
+async function pdbAction(what) {
+  const v = S.pdb;
+  if (!v) return;
+  const rules = v.settings.rules;
+  if (what === "skip") { await act("/scalper/prevday/skip", {}, "Skipped: no more trades from this strategy today."); loadPdb(); return; }
+  if (what === "advanced") { pdbAdvanced(); return; }
+  if (what.startsWith("when:")) { savePdb({ when: what.slice(5) }); return; }
+  if (what.startsWith("setup:")) {
+    const key = what.slice(6), list = rules.setups.includes(key) ? rules.setups.filter((x) => x !== key) : [...rules.setups, key];
+    if (!list.length) { toast("Keep at least one setup ticked.", "bad"); return; }
+    savePdb({ rules: { setups: list } }); return;
+  }
+  if (what.startsWith("lots:")) { savePdb({ lots: Math.max(1, Math.min(50, v.settings.lots + Number(what.slice(5)))) }); return; }
+  if (what !== "buy") return;
+  const plan = v.plan, setup = v.today && v.today.setup;
+  if (!plan || !setup) { toast("There is no setup to buy now.", "bad"); return; }
+  if (!S.view || !S.view.armed) { toast(`Arm Pro Scalper for ${S.mode} trading first (the button at the top).`, "bad"); return; }
+  if (S.view.prefs.confirm_orders) {
+    const ok = await confirmOrder({ mode: S.mode, kind: plan.option.toLowerCase(), key: plan.key, action: "buy", lots: v.settings.lots, spot_key: plan.spot_key });
+    if (!ok) return;
+  }
+  try {
+    const out = await api("/scalper/prevday/take", { method: "POST", body: { mode: S.mode, at: setup.at, lots: v.settings.lots } });
+    if (out.position) toast(`Bought ${out.position.quantity} ${out.position.tradingsymbol} at ${f2(out.position.avg)}.`, "good");
+    else if (out.working) toast(`Buying ${out.working.quantity} ${out.working.tradingsymbol} at ${f2(out.working.price)}…`);
+  } catch (err) { toast(err.message, "bad"); }
+  loadView(); loadPdb();
+}
+
+function paintPdb() {
+  const box = $("#ps-pdb"), v = S.pdb;
+  if (!box) return;
+  box.hidden = !(v && v.settings && v.settings.enabled);
+  if (box.hidden) { box.replaceChildren(); return; }
+  const rules = v.settings.rules, today = v.today, setup = today && today.setup, plan = v.plan;
+  const parts = [];
+  if (S.under !== "NIFTY") parts.push(h("div", { class: "ps-banner warn", text: "Previous Day Breakout works on NIFTY. Pick NIFTY above to see its levels and setups." }));
+  if (v.error) parts.push(h("div", { class: "ps-banner bad", text: v.error }));
+  if (v.done) {
+    const d = v.done;
+    parts.push(h("div", { class: "ps-pdb-head" }, h("b", { text: "Today's trade" }),
+      h("span", { class: "ps-tag " + (d.what === "bought" ? "up" : ""), text: d.what === "bought" ? "TAKEN" : d.what === "skipped" ? "SKIPPED" : "NOT PLACED" })),
+      h("p", { class: "muted", text: d.what === "bought" ? `${d.setup} at ${d.at}: bought ${d.contract || ""} (${d.mode}, ${d.by}). One trade a day: nothing more today.`
+        : d.what === "skipped" ? "You skipped today's setup. One trade a day: nothing more today." : `${d.setup} at ${d.at} was not placed: ${d.why}` }));
+  } else if (setup && plan) {
+    const pts = (a, b) => `${Math.abs(a - b).toFixed(0)} pts`;
+    parts.push(h("div", { class: "ps-pdb-head" }, h("b", { text: "Setup ready" }), h("span", { class: "ps-tag up", text: `${setup.name.toUpperCase()} · BUY ${setup.option}` })),
+      h("p", { class: "muted", text: setup.why }),
+      h("div", { class: "ps-pdb-kv num" },
+        h("div", {}, h("span", { text: `Strike (${plan.row_name}: ${plan.rule})` }), h("b", { text: `NIFTY ${nf0.format(plan.strike)} ${plan.option}` })),
+        h("div", {}, h("span", { text: "Premium · bid / ask" }), h("b", { text: `${f2(plan.ltp)} · ${f2(plan.bid)} / ${f2(plan.ask)}` })),
+        h("div", {}, h("span", { text: "Stoploss on NIFTY" }), h("b", { class: "down" }, f2(setup.stop), h("small", { text: ` (${pts(setup.stop, plan.spot)} from now)` }))),
+        h("div", {}, h("span", { text: `Target on NIFTY (1:${rules.rr})` }), h("b", { class: "up" }, f2(setup.target), h("small", { text: ` (${pts(setup.target, plan.spot)} from now)` }))),
+        h("div", {}, h("span", { text: "Lots" }), h("div", { class: "ps-step" }, h("button", { type: "button", "data-pdb": "lots:-1", text: "−" }),
+          h("span", { class: "num", text: `${v.settings.lots} lot${v.settings.lots === 1 ? "" : "s"}` }), h("button", { type: "button", "data-pdb": "lots:1", text: "+" })))),
+      plan.note ? h("p", { class: "hint", text: plan.note }) : null,
+      h("div", { class: "ps-act" }, h("button", { type: "button", class: "ps-buy", "data-pdb": "buy", text: `Buy ${nf0.format(plan.strike)} ${plan.option}` }),
+        h("button", { type: "button", "data-pdb": "skip", style: "flex:0 0 auto", text: "Skip" })),
+      h("p", { class: "hint", text: `Bought at the ask with the stoploss and target above in index points. One trade a day; no new setups after ${rules.last_entry}; gap fill only before ${rules.gap_until}.` +
+        (v.settings.when === "auto" && S.mode === "live" ? " Place by itself works on paper only: press Buy for a live trade." : "") }));
+  } else if (setup && v.plan_error) {
+    parts.push(h("div", { class: "ps-pdb-head" }, h("b", { text: "Setup ready" }), h("span", { class: "ps-tag up", text: `${setup.name.toUpperCase()} · BUY ${setup.option}` })),
+      h("p", { class: "muted", text: setup.why }), h("div", { class: "ps-banner bad", text: v.plan_error }));
+  } else if (today) {
+    parts.push(h("div", { class: "ps-pdb-head" }, h("b", { text: "Previous Day Breakout" }), h("span", { class: "ps-tag", text: "WATCHING" })), h("p", { class: "muted", text: today.status }));
+  }
+  if (today) {
+    const inside = ["breakout", "trap"].filter((k) => rules.setups.includes(k)).map((k) => (k === "trap" ? "trap" : "breakout")).join(" and ");
+    const opened = { inside: `Inside yesterday's levels${inside ? `: ${inside} setups` : ""}`, gap_up: "Above yesterday's high: gap-fill setups", gap_down: "Below yesterday's low: gap-fill setups" }[today.opened] || "Not yet";
+    parts.push(h("table", { class: "ps-pdb-levels num" }, h("tbody", {},
+      h("tr", {}, h("td", { text: `Yesterday high${rules.levels === "wick" ? "" : " (bodies)"}` }), h("td", { text: f2(today.high) })),
+      h("tr", {}, h("td", { text: `Yesterday low${rules.levels === "wick" ? "" : " (bodies)"}` }), h("td", { text: f2(today.low) })),
+      h("tr", {}, h("td", { text: "Yesterday's close" }), h("td", { text: f2(today.prev_close) })),
+      today.first_body ? h("tr", {}, h("td", { text: "First candle body" }), h("td", { text: `${f2(today.first_body.low)} – ${f2(today.first_body.high)}` })) : null,
+      h("tr", {}, h("td", { text: "Opened" }), h("td", { text: opened })))));
+  }
+  parts.push(h("div", { class: "ps-pdb-how" },
+    h("div", { class: "row between" }, h("span", { class: "lbl", text: "How it trades" }), h("button", { type: "button", class: "link", "data-pdb": "advanced", text: "Advanced…" })),
+    h("div", { class: "row" }, ...Object.entries(v.setups || { breakout: "Breakout", gap: "Gap fill", trap: "Trap" }).map(([k, t]) =>
+      h("button", { type: "button", class: "ps-chk", "data-pdb": "setup:" + k, "aria-pressed": String(rules.setups.includes(k)), text: t }))),
+    h("div", { class: "row between", style: "margin-top:6px" }, h("span", { class: "muted", text: "When a setup appears" }),
+      h("div", { class: "seg small" }, ...PDB_WHEN.map(([k, t]) => h("button", { type: "button", "data-pdb": "when:" + k, "aria-pressed": String(v.settings.when === k), text: t })))),
+    h("p", { class: "hint", text: "Trap is off by default: on its own it lost money over 2017–2026. Test any change on Backtest → Previous Day Breakout first." })));
+  box.replaceChildren(...parts.filter(Boolean));
+}
+
+function pdbAdvanced() {
+  const v = S.pdb;
+  if (!v) return;
+  const r = v.settings.rules;
+  const num = (name, label, value, attrs = {}) => h("label", {}, label, h("input", { type: "number", name, value: String(value), step: "any", ...attrs }));
+  const time = (name, label) => h("label", {}, label, h("input", { type: "time", name, value: r[name], min: "09:15", max: "15:30" }));
+  const table = Object.keys(v.rows).sort().map((k) => h("label", {}, v.rows[k],
+    h("select", { name: "row_" + k }, Object.entries(v.strikes).map(([key, t]) => h("option", { value: key, text: t, selected: r.table[k] === key })))));
+  const form = h("form", { method: "dialog" },
+    h("p", { class: "hint", text: "Strike by trading days left to the weekly expiry (a holiday week still gets the expiry-day row on expiry day)." }),
+    h("div", { class: "grid2" }, ...table),
+    h("div", { class: "grid2", style: "margin-top:10px" },
+      num("rr", "Target (times the stoploss)", r.rr, { min: "0.5", max: "10" }),
+      h("label", {}, "Yesterday's high and low from", h("select", { name: "levels" },
+        h("option", { value: "body", text: "Candle bodies", selected: r.levels === "body" }), h("option", { value: "wick", text: "Full candles (with wicks)", selected: r.levels === "wick" }))),
+      num("wick", "Wick on the wrong side, at most % of the candle", Math.round(r.wick * 100), { min: "0", max: "100" }),
+      num("min_body", "Body, at least % of the candle", Math.round(r.min_body * 100), { min: "0", max: "100" }),
+      num("big", "Big candle (body, points)", r.big, { min: "5" }),
+      num("trap_window", "Trap: candles to come back inside", r.trap_window, { min: "1", max: "20", step: "1" }),
+      num("min_gap", "Gap fill: points left to yesterday's close, at least", r.min_gap, { min: "0" }),
+      time("gap_until", "Gap fill only before"), time("last_entry", "No new trade after"),
+      num("buffer", "Stoploss room beyond the swing (%)", Math.round(r.buffer * 100), { min: "0", max: "100" }),
+      num("min_risk", "Smallest stoploss (points)", r.min_risk, { min: "1" }),
+      num("max_risk", "Largest stoploss (points)", r.max_risk, { min: "1" }),
+      num("be_at", "Move stoploss to cost at % of the way to the target (0 = off)", Math.round(r.be_at * 100), { min: "0", max: "100" })));
+  dialog("Previous Day Breakout settings", [form], "Save", true).then((ok) => {
+    if (!ok) return;
+    const f = /** @type {any} */ (form), n = (k) => parseFloat(f[k].value), tableOut = {};
+    Object.keys(v.rows).forEach((k) => { tableOut[k] = f["row_" + k].value; });
+    savePdb({ rules: { table: tableOut, rr: n("rr"), levels: f.levels.value, wick: n("wick") / 100, min_body: n("min_body") / 100, big: n("big"),
+      trap_window: n("trap_window"), min_gap: n("min_gap"), gap_until: f.gap_until.value, last_entry: f.last_entry.value, buffer: n("buffer") / 100,
+      min_risk: n("min_risk"), max_risk: n("max_risk"), be_at: n("be_at") / 100 } }, "Saved.");
+  });
+}
+
 // -- the tab's life -------------------------------------------------------------------------------------------------------
 
 /** First open: build the screen and load it. */
@@ -1063,7 +1238,7 @@ export async function mount(host, mode = "paper") {
   paintSegs(); paintInputs();
   show();
   await loadUnderlyings();
-  await Promise.all([loadView(), loadChain(true)]);
+  await Promise.all([loadView(), loadChain(true), loadPdb()]);
 }
 
 export function show() {
@@ -1072,6 +1247,7 @@ export function show() {
   follow();
   S.timers.push(setInterval(() => { if (!document.hidden) loadView(); }, 1500));
   S.timers.push(setInterval(pollPrices, 3000));
+  S.timers.push(setInterval(() => { if (!document.hidden) loadPdb(); }, 15000));
   if (S.chain) loadChart();
   loadView();
 }

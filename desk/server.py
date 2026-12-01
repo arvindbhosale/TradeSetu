@@ -110,6 +110,7 @@ from .optimiser import OBJECTIVES, optimise
 from .orderflow import OrderFlow
 from .orderwins import OrderWins
 from .passkeys import PasskeyError, Passkeys, relying_party
+from .prevday import PrevDayWatch
 from .scalper import Scalper
 from .scanner import Scanner
 from .sectors import Sectors
@@ -223,6 +224,18 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     algos.extra_live.append(lambda: [f"Pro Scalper {p['tradingsymbol']}" for p in scalper.state["positions"]
                                      if p["mode"] == "live"])
     chart_orders.attach_stream(stream)
+
+    def nifty_5m(instrument: str, start: str, end: str):
+        """5-minute index candles for Previous Day Breakout: Kite first (today's included), else Yahoo."""
+        if kite.connected:
+            with contextlib.suppress(KiteError, data.NoData):
+                frame = _kite_range_raw(kite, instrument, "5m", start, end)
+                if len(frame):
+                    return frame
+        return data.bars_for("^NSEI", "5m", start, end, fetch=fetch)
+
+    prevday_watch = PrevDayWatch(scalper, nifty_5m, path=desk.ledger.path.parent / "prevday.json")
+    algos.extra_ticks.append(prevday_watch.tick)
     # Order flow (estimate): records the futures in its list from the stream while the market is open.
     order_flow = OrderFlow(stream, derivatives, desk.ledger.path.parent / "orderflow")
     algos.extra_ticks.append(order_flow.tick)
@@ -1555,6 +1568,25 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     @app.post("/api/scalper/order")
     def scalper_order(payload: dict):
         return scalper.order(body_of(payload))
+
+    @app.get("/api/scalper/prevday")
+    def scalper_prevday(mode: str = "paper"):
+        return prevday_watch.view(scalp_mode(mode))
+
+    @app.put("/api/scalper/prevday")
+    def scalper_prevday_settings(payload: dict):
+        return {"settings": prevday_watch.set_settings(body_of(payload))}
+
+    @app.post("/api/scalper/prevday/take")
+    def scalper_prevday_take(payload: dict):
+        payload = body_of(payload)
+        lots = payload.get("lots")
+        return prevday_watch.take(scalp_mode(str(payload.get("mode"))), str(payload.get("at") or ""),
+                                  int(lots) if lots else None)
+
+    @app.post("/api/scalper/prevday/skip")
+    def scalper_prevday_skip(payload: dict | None = None):
+        return prevday_watch.skip()
 
     @app.post("/api/scalper/arm")
     def scalper_arm(payload: dict):
@@ -3320,6 +3352,43 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                       + (f" Positional: buys before {cfg['square_off']} on intraday candles and holds overnight (NRML) "
                          f"until the signal turns, a stoploss or target, or expiry." if interval != "1d" and positional else ""),
                       benchmark_name=None, benchmark_note=None)
+        return result
+
+    @app.post("/api/backtest/prevday")
+    def backtest_prevday(payload: dict):
+        from . import options as opt, prevday
+
+        payload = body_of(payload)
+        start, end = date_of(payload.get("start"), "Start date"), date_of(payload.get("end"), "End date")
+        rules = prevday.Rules.of(payload.get("rules") or {})
+        # The day before the start is needed for the first day's levels.
+        first = (pd_ts(start) - pd.Timedelta(days=7)).strftime("%Y-%m-%d")
+        bars, source = None, ""
+        if kite.connected:
+            with contextlib.suppress(KiteError, data.NoData):
+                bars, source = _kite_range_raw(kite, opt.SPOT["NIFTY"], "5m", first, end), "Kite"
+        if bars is None or bars.empty:
+            with contextlib.suppress(data.NoData):
+                bars, source = data.bars_for("^NSEI", "5m", first, end, fetch=fetch), "Yahoo (last 60 days only)"
+        if bars is None or bars.empty:
+            raise ValueError("No 5-minute NIFTY candles for this period. Log in to Kite (it keeps them from 2015).")
+        vix = data.history("^INDIAVIX", fetch=fetch)["Close"]
+        cfg = settings.all()
+        contracts = derivatives.contracts("NIFTY")
+        lot = int(_number(payload, "lot_size", contracts[0]["lot_size"] if contracts else opt.LOT_DEFAULT["NIFTY"]))
+        result = prevday.run(bars, vix, rules, lots=int(_number(payload, "lots", 1)), lot_size=lot,
+                             capital=_number(payload, "capital", cfg["paper_capital"]),
+                             slippage=_number(payload, "slippage", 0.5), iv_scale=_number(payload, "iv_scale", 0.93),
+                             square_off=cfg["square_off"], first_day=start)
+        ambiguous = result["prevday"]["ambiguous"]
+        result.update(data_note=(
+            f"NIFTY 5-minute candles from {source}. Option premiums are modelled with Black-Scholes on India VIX × "
+            f"{_number(payload, 'iv_scale', 0.93):g} on a trading-day clock, at the strike your table names, plus "
+            f"{_number(payload, 'slippage', 0.5):g} points of slippage each way and the full charges: Kite keeps no "
+            f"candles for expired contracts. Real premiums differ, most on expiry day. Expiry is taken as Thursday "
+            f"before September 2025 and Tuesday after (a holiday in Settings moves it a day earlier). One trade a day, "
+            f"sold at {cfg['square_off']} at the latest. Stoploss and target are checked on 5-minute candles"
+            + (f"; {ambiguous} candle{'s' if ambiguous != 1 else ''} reached both and counted as the stoploss." if ambiguous else ".")))
         return result
 
     @app.post("/api/backtest/futures")
