@@ -107,6 +107,7 @@ from .nse import NseClient, exchange_proxy as nse_proxy
 from .oimap import OIMap
 from .openpeaks import OpenPeaks
 from .optimiser import OBJECTIVES, optimise
+from .orderflow import OrderFlow
 from .orderwins import OrderWins
 from .passkeys import PasskeyError, Passkeys, relying_party
 from .scalper import Scalper
@@ -222,6 +223,9 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     algos.extra_live.append(lambda: [f"Pro Scalper {p['tradingsymbol']}" for p in scalper.state["positions"]
                                      if p["mode"] == "live"])
     chart_orders.attach_stream(stream)
+    # Order flow (estimate): records the futures in its list from the stream while the market is open.
+    order_flow = OrderFlow(stream, derivatives, desk.ledger.path.parent / "orderflow")
+    algos.extra_ticks.append(order_flow.tick)
 
     def supervisor_ask(prompt: str) -> str:
         from tradingagents.llm_clients import create_tier_client
@@ -291,6 +295,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     app.state.derivatives = derivatives
     app.state.oi_map = app_oi_map
     app.state.liq_map = app_liq_map
+    app.state.order_flow = order_flow
     app.state.tools = tools
     app.state.financials = financials
     app.state.fno_algos = fno_algos
@@ -2771,6 +2776,28 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     def oimap(name: str = "NIFTY", expiry: str | None = None, step: str = "15m", width: int = 10, days: int = 10,
               day: str | None = None):
         return finite(app.state.oi_map.build(name, expiry, step, width, days, day))
+
+    @app.get("/api/tools/orderflow")
+    def orderflow(name: str = "NIFTY", tf: int = 5, step: float = 0, ratio: float = 3.0, stack: int = 3,
+                  min_size: float = 0, end: str = "touch", method: str = "quote", unit: str = "lots",
+                  day: str | None = None):
+        return finite(app.state.order_flow.build(name, tf, step, ratio, stack, min_size, end, method, unit, day))
+
+    @app.get("/api/tools/orderflow/status")
+    def orderflow_status():
+        return finite(app.state.order_flow.status())
+
+    @app.put("/api/tools/orderflow/prefs")
+    def orderflow_prefs(payload: dict):
+        body = body_of(payload)
+        flow = app.state.order_flow
+        if "roll_days" in body:
+            flow.set_roll_days(int(body["roll_days"]))
+        if body.get("stop"):
+            flow.unwatch(str(body["stop"]))
+        if body.get("record"):
+            flow.watch(str(body["record"]))
+        return finite(flow.status())
 
     @app.get("/api/tools/liqmap")
     def liqmap(symbol: str = "BTCUSDT", span: str = "2d"):

@@ -451,3 +451,43 @@ tr.st-sub td:first-child { padding-left: 1.5rem; color: var(--text2); }
 .oim-tip .hint { margin: 0; font-size: 11.5px; }
 .oim-warn { background: var(--warn-bg); color: var(--warn-ink); border-color: transparent; box-shadow: none; font-size: 13px; }
 @media (max-width: 860px) { .oim-side { flex-basis: 100%; } .oim-heat { flex-basis: 100%; } }
+
+/* Market tools → Order flow (estimate) (static/orderflow.js) */
+.of-warn { background: var(--warn-bg); color: var(--text); border-radius: 10px; padding: 9px 12px; margin: 6px 0 4px; font-size: 13px; line-height: 1.5; }
+.of-warn b { color: var(--warn-ink); }
+.of-status { margin: 0; }
+#tool-orderflow .seg { flex-wrap: wrap; }
+.of-up .v { color: var(--good); } .of-down .v { color: var(--bad); }
+.of-rec { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 2px 0 6px; }
+.of-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; margin-right: 4px; }
+.of-dot.on { background: var(--bad); box-shadow: 0 0 0 3px var(--bad-bg); }
+.of-caveat { color: var(--warn-ink); }
+.of-nav { display: flex; gap: 6px; margin: 4px 0 8px; }
+.of-nav button { padding: 4px 10px; font-size: 12.5px; }
+.of-wrap { overflow-x: auto; }
+.of-svg { display: block; font-family: inherit; font-variant-numeric: tabular-nums; }
+.of-grid { stroke: var(--line); stroke-width: 1; opacity: .6; }
+.of-cell.buy, .of-tag.buyers { fill: var(--good); } .of-cell.sell, .of-tag.sellers { fill: var(--bad); }
+.of-num { fill: var(--text); } .of-num.strong { font-weight: 700; } .of-num.strong.buy { fill: var(--good); } .of-num.strong.sell { fill: var(--bad); }
+.of-x { fill: var(--muted); }
+.of-axisline { stroke: var(--muted); opacity: .5; }
+.of-dotbuy { fill: var(--good); } .of-dotsell { fill: var(--bad); }
+.of-wick { stroke-width: 1.3; } .of-wick.up { stroke: var(--good); } .of-wick.down { stroke: var(--bad); }
+.of-body.up { fill: var(--good); } .of-body.down { fill: var(--bad); }
+.of-poc { fill: none; stroke: var(--s4); stroke-width: 1.5; pointer-events: none; }
+.of-zone { pointer-events: none; } .of-zone.buyers { fill: var(--good); fill-opacity: .11; } .of-zone.sellers { fill: var(--bad); fill-opacity: .11; }
+.of-zone.ended { fill-opacity: .07; }
+.of-zone.edge { fill: none; stroke-dasharray: 5 4; stroke-width: 1; } .of-zone.edge.buyers { stroke: var(--good); } .of-zone.edge.sellers { stroke: var(--bad); }
+.of-zone.edge.ended { stroke-opacity: .45; }
+.of-tagtext { fill: #fff; font-size: 10.5px; font-weight: 600; }
+.of-k { font-size: 10.5px; fill: var(--text2); }
+.of-t { font-size: 10.5px; fill: var(--muted); }
+.of-foot { fill: var(--text); } .of-foot.up { fill: var(--good); font-weight: 600; } .of-foot.down { fill: var(--bad); font-weight: 600; }
+.of-priceline { stroke: var(--accent); stroke-dasharray: 2 3; }
+.of-pricetag { fill: var(--accent); } .of-pricetext { fill: var(--accent-ink); font-size: 10.5px; font-weight: 700; }
+:root[data-theme="light"] .of-pricetext { fill: #fff; }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .of-pricetext { fill: #fff; } }
+.of-sw { display: inline-block; width: 14px; height: 10px; border-radius: 2px; vertical-align: middle; margin-right: 5px; }
+.of-sw.buy { background: var(--good); } .of-sw.sell { background: var(--bad); }
+.of-sw.edge { width: 4px; background: var(--good); } .of-sw.poc { border: 1.5px solid var(--s4); }
+.of-sw.zone { background: var(--good-bg); border-top: 1.5px dashed var(--good); }
