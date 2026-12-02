@@ -1393,6 +1393,24 @@ The stoploss, target, maximum loss and target profit are checked on the premium 
 
 **It is simulated, not replayed.** Kite keeps no candles for expired option contracts, so each premium is priced with Black-Scholes from the index level and India VIX (× your multiplier), with time decay to expiry. Real premiums differ: skew (OTM puts are dearer), sudden IV crush after events, wide spreads in far strikes. Positions left at expiry settle at intrinsic value. Entries the capital cannot afford are skipped and counted in the note. Use it to compare ideas, not to forecast profit. For real premiums, paper trade from the option chain.
 
+### Previous Day Breakout (NIFTY, option buying)
+
+**Backtest → What to test → Previous Day Breakout**, and the same rules live in **Pro Scalper → Strategy → Previous Day Breakout**.
+
+On the 5-minute NIFTY chart it takes yesterday's high and low from the candle bodies. One trade a day:
+
+- **Breakout**: two candles close above yesterday's high (buy a CE) or below its low (buy a PE), the second a good candle. One very big candle (body of 50 points or more) is enough.
+- **Gap fill**: the day opens outside yesterday's levels and, before 11:00, a good candle closes beyond the first candle's body towards yesterday's close, with at least 30 points still to go.
+- **Trap** (off by default): the index breaks a level and a good candle closes back inside within 3 candles; buy the other way. On its own it lost money over 2017 to 2026.
+
+A good candle to buy a CE is green with almost no top wick; for a PE, red with almost no bottom wick. Stoploss past the last three candles' swing plus 15% (15 to 50 NIFTY points), target 2× the stoploss, both on the index. No new setups after 14:30.
+
+**Strike by days left to the weekly expiry**: expiry day 150 ITM, 1 day before 100 ITM, 2 days before ATM (ITM side), 3 days before ATM (OTM side), 4 or more days before 100 OTM. Change any row on the backtest form or under **Advanced…** in Pro Scalper.
+
+**In Pro Scalper** the levels, the setup's stoploss and target are drawn on the chart, and a **Setup ready** card names the contract, its premium and the lots. **When a setup appears**: *Only show*, *Ask me* (you press Buy or Skip), or *Place by itself* (paper only, and only while paper is armed). Buy is refused if the index is already past the stoploss or target.
+
+The backtest is simulated the same way as the options buying backtest (Black-Scholes on India VIX, slippage and full charges). It also shows results by year, by strike row and by setup. Positive NIFTY points with a negative P&L mean time decay and costs ate the move.
+
 ### Index futures backtest
 
 **Backtest → What to test → Index futures.** Trades index futures in lots on any strategy's signals.

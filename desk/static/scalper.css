@@ -115,3 +115,23 @@
   .ps-chainwrap { max-height: 320px; }
   .ps-chips input { width: 120px; }
 }
+/* Previous Day Breakout card */
+.ps-pdb { border-color: var(--line-strong); }
+.ps-pdb p { margin: 6px 0; font-size: 12.5px; }
+.ps-pdb-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.ps-pdb-head b { font-size: 14px; }
+.ps-tag { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 6px; background: var(--surface-2); color: var(--text2); white-space: nowrap; }
+.ps-tag.up { background: var(--good-bg, rgba(34, 197, 94, .14)); color: var(--good); }
+.ps-pdb-kv { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; margin: 8px 0; }
+.ps-pdb-kv span { display: block; color: var(--muted); font-size: 11.5px; }
+.ps-pdb-kv b { font-size: 14px; } .ps-pdb-kv b small { font-weight: 500; color: var(--muted); }
+.ps-pdb-levels { width: 100%; table-layout: fixed; border-collapse: collapse; margin-top: 8px; font-size: 12.5px; }
+.ps-pdb-levels td { white-space: normal; overflow-wrap: anywhere; padding: 4px 2px; border-top: 1px solid var(--line); } .ps-pdb-levels td:last-child { text-align: right; font-weight: 600; }
+.ps-pdb-how { margin-top: 10px; border-top: 1px dashed var(--line-strong); padding-top: 8px; }
+.ps-chk { padding: 3px 10px; font-size: 12px; border-radius: 7px; }
+.ps-chk[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.ps-chk[aria-pressed="true"]::before { content: "✓ "; }
+.ps-chk[aria-pressed="false"] { color: var(--muted); }
+.ps button.link { background: none; border: 0; color: var(--accent); padding: 0; font-size: 12px; cursor: pointer; }
+.ps-top .lbl { margin-right: -2px; }
+.ps-pdb-levels td:first-child { width: 48%; }

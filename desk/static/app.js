@@ -433,9 +433,9 @@
 
   // -- one Backtest screen: what to test, then one set of dates and capital ----------------
 
-  const BT_PANES = { strategy: "#bt-strategy", aiscan: "#bt-aiscan", structures: "#bt-structures", options: "#bt-options", futures: "#bt-futures",
+  const BT_PANES = { strategy: "#bt-strategy", aiscan: "#bt-aiscan", structures: "#bt-structures", options: "#bt-options", prevday: "#bt-prevday", futures: "#bt-futures",
     optimise: "#bt-optimise", portfolio: "#bt-portfolio", agents: "#bt-agents", pairs: "#bt-pairs", signal: "#bt-signal" };
-  const BT_SHARED = ["#form-bt", "#form-sbt", "#form-obt", "#form-fbt"];     // these take From, To and Capital from the top
+  const BT_SHARED = ["#form-bt", "#form-sbt", "#form-obt", "#form-pdbt", "#form-fbt"];     // these take From, To and Capital from the top
 
   function syncSharedDates() {
     const from = $("#bt-from").value, to = $("#bt-to").value, capital = $("#bt-capital").value;
@@ -444,7 +444,7 @@
 
   function showBacktestPane(kind) {
     Object.entries(BT_PANES).forEach(([key, id]) => { $(id).hidden = key !== kind; });
-    $$(".bt-shared").forEach((el) => { el.hidden = !BT_SHARED.includes({ strategy: "#form-bt", structures: "#form-sbt", options: "#form-obt", futures: "#form-fbt" }[kind]); });
+    $$(".bt-shared").forEach((el) => { el.hidden = !BT_SHARED.includes({ strategy: "#form-bt", structures: "#form-sbt", options: "#form-obt", prevday: "#form-pdbt", futures: "#form-fbt" }[kind]); });
     const result = $("#bt-result");
     if ($(BT_PANES[kind]).contains(result) === false) result.hidden = true;
   }
@@ -1050,6 +1050,7 @@
       r.data_source ? tile("Prices from", r.data_source.name, `${r.data_source.first} to ${r.data_source.last}`) : null].filter(Boolean));
     renderChecks(r);
     renderMother(r);
+    renderPrevday(r);
     renderStepsCompare(r);
     renderAddsCompare(r);
     $("#bt-chart-title").textContent = `Portfolio value · ${r.symbol} · ${r.strategy.name} · ${state.app.intervals[r.interval]} candles · ${r.trade_type === "intraday" ? "Intraday" : "Positional"} · ${r.period.start} to ${r.period.end}`;
@@ -1078,6 +1079,10 @@
       ...(r.structure ? [{ label: "Legs stopped out", num: true, get: (t) => t.legs_stopped }, { label: "Re-entries", num: true, get: (t) => t.reentries || 0 },
         { label: "Margin", num: true, get: (t) => rupees(t.margin) }] : []),
       ...(r.futures ? [{ label: "Side", get: (t) => t.side }, { label: "Rolls", num: true, get: (t) => t.rolls }] : []),
+      ...(r.prevday ? [{ label: "Setup", get: (t) => `${t.setup} · ${t.option}` }, { label: "Strike rule", get: (t) => t.strike_rule },
+        { label: "NIFTY in", num: true, get: (t) => inr2.format(t.spot_entry) }, { label: "Stoploss", num: true, get: (t) => inr2.format(t.stop) },
+        { label: "Target", num: true, get: (t) => inr2.format(t.target) }, { label: "NIFTY out", num: true, get: (t) => inr2.format(t.spot_exit) },
+        { label: "Result in R", num: true, get: (t) => (t.r_multiple == null ? "–" : (t.r_multiple > 0 ? "+" : "") + t.r_multiple.toFixed(2) + "R"), tone: (t) => tone(t.pnl) }] : []),
       ...(r.mother ? [{ label: "Buy / Sell", get: (t) => (t.side === "SHORT" ? "Sell" : "Buy"), tone: (t) => (t.side === "SHORT" ? -1 : 1) },
         { label: "Mother candle", get: (t) => `${t.mother} (₹${inr2.format(t.mother_low)}–₹${inr2.format(t.mother_high)})` }] : []),
       { label: "Entry", get: (t) => t.entry_date + (t.reentry ? " (re-entry)" : "") }, { label: "Exit", get: (t) => t.exit_date || "open" },
@@ -1142,6 +1147,23 @@
     ].filter(Boolean);
     panel.replaceChildren(h("h3", { text: "Mother candle breakouts" }), h("p", { class: "hint", text: x.rules + "." }),
       h("ul", {}, lines.map((t) => h("li", { text: t }))));
+  }
+
+  // Previous Day Breakout: the result by year, by setup and by strike row.
+  function renderPrevday(r) {
+    const panel = $("#bt-prevday-sum"), x = r.prevday;
+    panel.hidden = !x;
+    if (!x) { panel.replaceChildren(); return; }
+    const cols = (first) => [{ label: first, get: (g) => g.name }, { label: "Trades", num: true, get: (g) => g.trades },
+      { label: "Winners", num: true, get: (g) => (g.trades ? Math.round(g.wins / g.trades * 100) + "%" : "–") },
+      { label: "Net P&L", num: true, get: (g) => rupees(g.pnl), tone: (g) => tone(g.pnl) },
+      { label: "NIFTY points", num: true, get: (g) => (g.points > 0 ? "+" : "") + inr.format(Math.round(g.points)) }];
+    panel.replaceChildren(h("h3", { text: "Previous Day Breakout" }),
+      h("p", { class: "hint", text: "Net P&L is after slippage and charges, on modelled option prices. NIFTY points are what the index moved for each trade, before any option pricing: positive points with a negative P&L mean the option's time decay and costs ate the move." }),
+      h("div", { class: "grid2" },
+        h("div", {}, h("h4", { text: "By year" }), table(cols("Year"), x.by_year, "No trades.")),
+        h("div", {}, h("h4", { text: "By strike row (days left to expiry)" }), table(cols("Row"), x.by_row, "No trades."),
+          h("h4", { text: "By setup" }), table(cols("Setup"), x.by_setup, "No trades."))));
   }
 
   // With profit steps the same backtest is also run with one exit: did the steps help?
@@ -4493,6 +4515,36 @@
     });
   }
 
+  // -- Previous Day Breakout backtest (NIFTY option buying) ------------------------------------------
+
+  async function startPrevdayBacktest() {
+    const form = $("#form-pdbt");
+    const today = state.app.today, from = new Date(today); from.setFullYear(from.getFullYear() - 2);
+    form.start.value = from.toISOString().slice(0, 10); form.end.value = today;
+    let meta = null;
+    try { meta = await api("/scalper/prevday"); } catch (err) { /* the table falls back to the defaults below */ }
+    const strikes = (meta && meta.strikes) || { itm200: "200 ITM", itm150: "150 ITM", itm100: "100 ITM", itm50: "50 ITM", atm_itm: "ATM, ITM side",
+      atm: "ATM (nearest)", atm_otm: "ATM, OTM side", otm50: "50 OTM", otm100: "100 OTM", otm150: "150 OTM", otm200: "200 OTM" };
+    const rows = (meta && meta.rows) || { 0: "Expiry day (Tuesday)", 1: "1 day before (Monday)", 2: "2 days before (Friday)", 3: "3 days before (Thursday)", 4: "4 or more days before (Wednesday)" };
+    const table0 = (meta && meta.settings.rules.table) || { 0: "itm150", 1: "itm100", 2: "atm_itm", 3: "atm_otm", 4: "otm100" };
+    $("#pdbt-table").replaceChildren(...Object.keys(rows).sort().map((k) => h("label", {}, rows[k],
+      h("select", { name: "row_" + k }, Object.entries(strikes).map(([v, t]) => h("option", { value: v, text: t, selected: table0[k] === v }))))));
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = $("button[type=submit]", form); showError("#pdbt-error", null); syncSharedDates(); busy(button, true, "Running…");
+      const setups = ["breakout", "gap", "trap"].filter((k) => form["setup_" + k].checked);
+      const table = {}; Object.keys(rows).forEach((k) => { table[k] = form["row_" + k].value; });
+      const n = (name) => Number(form[name].value);
+      const rules = { setups, table, rr: n("rr"), levels: form.levels.value, wick: n("wick") / 100, min_body: n("min_body") / 100, big: n("big"),
+        trap_window: n("trap_window"), min_gap: n("min_gap"), gap_until: form.gap_until.value, last_entry: form.last_entry.value,
+        buffer: n("buffer") / 100, min_risk: n("min_risk"), max_risk: n("max_risk"), be_at: n("be_at") / 100 };
+      const body = { start: form.start.value, end: form.end.value, capital: n("capital"), lots: n("lots"), slippage: n("slippage"), iv_scale: n("iv_scale"), rules };
+      try { const r = await api("/backtest/prevday", { method: "POST", body }); $("#bt-prevday").append($("#bt-result")); renderBacktest(r); }
+      catch (err) { showError("#pdbt-error", err); }
+      busy(button, false);
+    });
+  }
+
   // -- margin calculator: Zerodha's margin for a set of legs ------------------------------------------
 
   const mc = { underlyings: [], contracts: [], legs: [], loaded: "" };
@@ -5814,7 +5866,7 @@
     bta.start.value = iso(month); bta.end.value = today; bta.end.max = today;
     $("#form-order").product.value = state.app.settings.product;
     $("#form-order").risk_pct.value = state.app.settings.risk_per_trade_pct;
-    fillSettings(); setMode("paper"); startSectors(); startCharts(); startSecurity(); startOptimiser(); startPairs(); startSignalTest(); startPriceAlerts(); startAiScan(); startOptionsBacktest(); startFuturesBacktest(); startStructures(); startPortfolios(); startScreens(); startOptionChain(); startMarginCalc(); startAlgos(); startFnoAlgos(); startBuilder(); startScanner(); startGtt(); startMarketTools(); renderTheme(); startTicker();
+    fillSettings(); setMode("paper"); startSectors(); startCharts(); startSecurity(); startOptimiser(); startPairs(); startSignalTest(); startPriceAlerts(); startAiScan(); startOptionsBacktest(); startPrevdayBacktest(); startFuturesBacktest(); startStructures(); startPortfolios(); startScreens(); startOptionChain(); startMarginCalc(); startAlgos(); startFnoAlgos(); startBuilder(); startScanner(); startGtt(); startMarketTools(); renderTheme(); startTicker();
     syncSharedDates(); showBacktestPane($("#bt-what").value);
     if (state.app.hosted) { $("#logout").hidden = false; $("#logout-2").hidden = false; $("#logout").title = "Signed in as " + state.app.user; }
     const wanted = location.hash.slice(1);        // an app shortcut or a reload opens the same section
