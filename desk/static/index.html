@@ -1613,6 +1613,44 @@
         <textarea name="mcx_holidays" rows="5" spellcheck="false" placeholder="2026-12-25"></textarea>
       </div>
     </div>
+    <div class="panel" id="tgc-panel">
+      <h2>Control from Telegram</h2>
+      <p class="hint">Uses the bot and chat linked above. In the bot chat: 📋 Positions (each with a Close button, and Stoploss to cost where Pro Scalper or a chart order holds a stoploss), 📊 P&amp;L, 🛒 Presets and 🛑 Close all. Every order asks "Sure?" first and works once. Only your linked chat is answered. Holdings from earlier days are never touched.</p>
+      <div class="row">
+        <label class="check"><input type="checkbox" id="tgc-enabled"> Control my trades from Telegram</label>
+        <label>Account <select id="tgc-mode"><option value="paper">Paper</option><option value="live">Live</option></select></label>
+      </div>
+      <p class="hint" id="tgc-status"></p>
+      <fieldset><legend>PIN (recommended for live)</legend>
+        <div class="row">
+          <label>New PIN <input id="tgc-pin" type="password" inputmode="numeric" autocomplete="new-password" placeholder="4 to 8 digits" maxlength="8"></label>
+          <label>Stays unlocked for (min) <input id="tgc-unlock" type="number" min="1" max="240" step="1"></label>
+          <label class="check"><input type="checkbox" id="tgc-pin-clear"> Remove the PIN</label>
+        </div>
+        <p class="hint" id="tgc-pin-note">With a PIN, orders from Telegram wait until you send the PIN in the chat (it is deleted there at once). Five wrong PINs lock the bot for 30 minutes.</p>
+      </fieldset>
+      <fieldset><legend>P&amp;L alerts and day summary</legend>
+        <div class="row">
+          <label>Tell me at a profit of ₹ <input id="tgc-profit" type="number" min="0" step="100" placeholder="0 = off"></label>
+          <label>Tell me at a loss of ₹ <input id="tgc-loss" type="number" min="0" step="100" placeholder="0 = off"></label>
+        </div>
+        <div class="row">
+          <label class="check"><input type="checkbox" id="tgc-summary"> Send a day summary (P&amp;L, trades, charges)</label>
+          <label>At (IST) <input id="tgc-summary-time" type="time" min="15:30" max="23:30"></label>
+        </div>
+        <p class="hint">Each alert is sent once a day, with a Close all button. The summary goes on trading days only.</p>
+      </fieldset>
+      <fieldset><legend>Order presets</legend>
+        <p class="hint">Index option buys you can place from Telegram. Pro Scalper places them (arm it for that account first) and watches the stoploss and target. Strikes from ATM: 0 is ATM, 1 is one strike out of the money, −1 one strike in the money.</p>
+        <div id="tgc-presets"></div>
+        <div class="row"><button type="button" id="tgc-add">Add preset</button></div>
+      </fieldset>
+      <div class="row">
+        <button type="button" id="tgc-save" class="primary">Save Telegram control</button>
+        <button type="button" id="tgc-hello">Send the menu to my Telegram</button>
+      </div>
+      <div id="tgc-out"></div>
+    </div>
     <div class="panel" id="security-panel" hidden>
       <h2>Two-factor sign-in</h2>
       <div id="twofa"></div>

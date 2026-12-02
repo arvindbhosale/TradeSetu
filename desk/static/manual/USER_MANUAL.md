@@ -614,6 +614,32 @@ Instead of steps 3 and the chat id: save the bot token, press **Link my Telegram
 
 **Morning Kite login reminder.** Kite logins end at 6 AM each day. At 08:30 IST (change the time under the box) on NSE trading days, if the desk is not logged in to Kite yet, the bot sends "Log in to Kite for today" with a link. The link opens the Kite login for your desk (sign in to the desk first if it asks). No message on weekends, on holidays in your list below or on NSE's own holiday list, or when you have already logged in. It uses the same bot and chat, even with **Send alerts** off. The desk must be running at that time: a server always is; the desktop app must be open. Every person who runs their own desk links their own Telegram and gets their own reminder.
 
+### Control from Telegram
+
+![Control from Telegram in Settings](img/tg-control-settings.png)
+
+The same bot can close positions, show P&L and place your saved orders. Turn it on under **Settings → Control from Telegram**, pick the **Account** (Paper or Live) the bot works on, and Save. Then press **Send the menu to my Telegram**: four buttons appear under the chat box.
+
+- **📋 Positions**: each open position with its quantity, average, last price and P&L, and a **Close** button. A position with a stoploss the desk manages (a Pro Scalper trade or a chart order) also gets **Stoploss to cost**.
+- **📊 P&L**: the running P&L of each open position and the total, taken when you ask. On Live it also shows your broker's own day M2M (closed positions included).
+- **🛒 Presets**: the order presets you saved (index option buys with a stoploss, and a target if you like). Tapping one shows the exact contract, the ask and the cost first. Pro Scalper places the order and watches the stoploss and target, so arm Pro Scalper for that account first. It never pays more than 5% above the ask you were shown.
+- **🛑 Close all**: closes every open position of the account and turns the kill switch on (both accounts), so no algo opens anything new. Turn the kill switch off in Settings when you want to trade again.
+- `/alerts 5000 3000`: a message when today's P&L reaches +₹5,000 or −₹3,000 (0 switches one off), once a day each, with a Close all button. `/summary` sends today's summary now; `/status` shows your broker login, the account, live trading and the kill switch; `/lock` locks orders until the PIN is sent again.
+
+**Every order asks first.** Each button only asks: "close NIFTY…, SELL 75 at about ₹…, sure?". Only **Yes** sends, within 60 seconds and only once. A second tap, or Telegram delivering the tap twice, sends nothing. A message the desk reads late (it was off or offline) is not acted on: the bot tells you to send it again.
+
+**Only your chat.** The bot answers only the private chat linked above. Anyone else who writes to it is ignored, and you get an alert that someone tried.
+
+**PIN.** With a PIN set, orders from Telegram wait until you send the PIN in the chat (digits only). It unlocks orders for the minutes you choose, and the message with the PIN is deleted at once. Five wrong PINs lock orders for 30 minutes. Set one for the Live account.
+
+**Who closes what.** If an algo holds the position, the algo closes it and **stops**, so it cannot buy again at once. An F&O algo closes **all** its legs, not only the one you tapped; the confirmation says so. A Pro Scalper trade exits through Pro Scalper. A chart order's stoploss and target are removed before the position is sold, so they cannot fire on a closed position. Whatever no one in the desk holds is closed by a limit order that crosses the spread (about 1% past the best price). On Live the bot looks again every few seconds and moves the price up to 3 times; if it is still open after that, it says so. Holdings (shares bought on earlier days) are never touched.
+
+**Stoploss to cost** moves the stoploss to your buy price plus the charges of both sides, so a hit closes the trade about flat. It is refused when the price is not yet past that level (it would close at once).
+
+**Day summary.** On trading days at 15:45 IST (change it in Settings) the bot sends what was booked today, the number of trades won and lost, the charges, what is still open, and the best and worst trade, for each account that traded. Booked figures are after charges, for orders this desk placed; on Live, your broker's own day M2M is added for the whole account.
+
+**When it cannot act** it always says why: your broker login has expired (with the login link), your broker refused the order, there is no price, or the order is still open at your broker. Each command takes a few seconds, so use it for exits, not in place of stoplosses. The desk must be running: a server always is; the desktop app must be open. Only one copy of the desk can read a bot: if the desktop app and the server both have Telegram control on, the status line in Settings says so.
+
 ### Exchange holidays
 
 List the days NSE is closed, one per line as `YYYY-MM-DD`. On those days the top bar shows **Holiday**, orders are refused and algos do not run.

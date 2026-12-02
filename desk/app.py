@@ -59,6 +59,7 @@ def main(argv: list[str] | None = None) -> None:
     app.state.scalper.start()
     app.state.sectors.start()
     app.state.price_alerts.start()
+    app.state.telegram_control.start()
     _start_indices(app)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     url = f"http://127.0.0.1:{port}/"
@@ -210,6 +211,7 @@ def serve_hosted(host: str, port: int) -> None:
     app.state.scalper.start()
     app.state.sectors.start()
     app.state.price_alerts.start()
+    app.state.telegram_control.start()
     _start_indices(app)
     public_url = (os.environ.get("DESK_PUBLIC_URL") or "").strip().rstrip("/")
     if _resume_kite(app, f"{public_url}/broker/callback" if public_url else ""):

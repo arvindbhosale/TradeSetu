@@ -491,3 +491,4 @@ tr.st-sub td:first-child { padding-left: 1.5rem; color: var(--text2); }
 .of-sw.buy { background: var(--good); } .of-sw.sell { background: var(--bad); }
 .of-sw.edge { width: 4px; background: var(--good); } .of-sw.poc { border: 1.5px solid var(--s4); }
 .of-sw.zone { background: var(--good-bg); border-top: 1.5px dashed var(--good); }
+.tgc-preset { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 6px; }

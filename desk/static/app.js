@@ -1554,7 +1554,7 @@
     form.ticker_show.checked = s.ticker_show; fillTickerPicker();
     form.chart_yahoo.checked = s.chart_source === "kite_then_yahoo";
     form.alerts_enabled.checked = s.alerts_enabled; form.telegram_chat_id.value = s.telegram_chat_id; form.telegram_token.value = "";
-    form.kite_reminder.checked = s.kite_reminder; form.kite_reminder_time.value = s.kite_reminder_time; loadReminderStatus();
+    form.kite_reminder.checked = s.kite_reminder; form.kite_reminder_time.value = s.kite_reminder_time; loadReminderStatus(); loadTgControl();
     $("#tg-saved").textContent = s.api_keys.TELEGRAM_BOT_TOKEN ? `(saved ${s.api_keys.TELEGRAM_BOT_TOKEN})` : "(not set)";
     form.holidays.value = s.holidays.join("\n");
     form.mcx_holidays.value = s.mcx_holidays.join("\n");
@@ -2670,6 +2670,90 @@
     const nse = r.nse_holidays ? ` NSE's holiday list is loaded (${r.nse_holidays} days).` : " NSE's holiday list could not be loaded, so only your holiday list below is used.";
     $("#kr-status").textContent = r.enabled ? (missing + last + nse).trim() : "Off.";
   }
+
+  // -- Telegram control: close positions, presets, P&L alerts and the day summary from the bot chat --------------
+  const TGC_INDICES = ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX"];
+  const TGC_UNITS = [["premium", "premium points"], ["points", "index points"], ["rupees", "₹ on the trade"]];
+  let tgcHasPin = false;
+
+  function tgcPresetRow(p = {}) {
+    const select = (cls, options, value) => h("select", { class: cls }, ...options.map(([v, t]) => {
+      const o = h("option", { value: v, text: t }); if (String(v) === String(value)) o.selected = true; return o; }));
+    const num = (cls, value, attrs = {}) => h("input", { class: cls, type: "number", value: value ?? "", ...attrs });
+    const row = h("div", { class: "row tgc-preset", "data-id": p.id || "" },
+      h("label", {}, "Name ", h("input", { class: "p-name", value: p.name || "", maxlength: "40", placeholder: "Nifty ATM CE" })),
+      h("label", {}, "Index ", select("p-und", TGC_INDICES.map((n) => [n, n]), p.underlying || "NIFTY")),
+      h("label", {}, "Option ", select("p-kind", [["ce", "CE"], ["pe", "PE"]], p.kind || "ce")),
+      h("label", {}, "Strikes from ATM ", num("p-off", p.offset ?? 0, { min: "-10", max: "10", step: "1" })),
+      h("label", {}, "Expiry ", select("p-exp", [["nearest", "Nearest"], ["next", "Next"]], p.expiry || "nearest")),
+      h("label", {}, "Lots ", num("p-lots", p.lots ?? 1, { min: "1", max: "50", step: "1" })),
+      h("label", {}, "Stoploss ", num("p-stop", p.stop?.value, { min: "0", step: "0.5" }), select("p-stop-unit", TGC_UNITS, p.stop?.unit || "premium")),
+      h("label", {}, "Target ", num("p-target", p.target?.value, { min: "0", step: "0.5", placeholder: "none" }), select("p-target-unit", TGC_UNITS, p.target?.unit || "premium")));
+    const drop = h("button", { type: "button", text: "Delete" });
+    drop.addEventListener("click", () => row.parentNode.removeChild(row));
+    row.append(drop);
+    return row;
+  }
+
+  async function loadTgControl() {
+    let c;
+    try { c = await api("/telegram/control"); } catch (err) { $("#tgc-status").textContent = err.message; return; }
+    tgcHasPin = c.has_pin;
+    $("#tgc-enabled").checked = c.enabled; $("#tgc-mode").value = c.mode;
+    $("#tgc-unlock").value = c.unlock_minutes; $("#tgc-pin").value = ""; $("#tgc-pin-clear").checked = false;
+    $("#tgc-pin-clear").closest("label").hidden = !c.has_pin;
+    $("#tgc-pin").placeholder = c.has_pin ? "set (type to change)" : "4 to 8 digits";
+    $("#tgc-profit").value = c.alert_profit || ""; $("#tgc-loss").value = c.alert_loss || "";
+    $("#tgc-summary").checked = c.summary; $("#tgc-summary-time").value = c.summary_time;
+    $("#tgc-presets").replaceChildren(...c.presets.map(tgcPresetRow));
+    const st = c.status || {};
+    $("#tgc-status").textContent = !c.token_ok ? "Save the bot token above first." :
+      !c.chat_ok ? "Link your Telegram above first (a private chat with the bot)." :
+      !c.enabled ? "Off." : st.error ? "Not working: " + st.error :
+      st.running ? `Reading the bot chat.${st.last_message ? " Last message " + st.last_message + "." : ""}` : "Starting… (open Settings again in a few seconds)";
+  }
+
+  function tgcCollect() {
+    const body = {
+      enabled: $("#tgc-enabled").checked, mode: $("#tgc-mode").value,
+      unlock_minutes: Number($("#tgc-unlock").value || 15),
+      alert_profit: Number($("#tgc-profit").value || 0), alert_loss: Number($("#tgc-loss").value || 0),
+      summary: $("#tgc-summary").checked, summary_time: $("#tgc-summary-time").value,
+      presets: $$(".tgc-preset", $("#tgc-presets")).map((row) => {
+        const v = (cls) => $(cls, row).value;
+        const level = (cls) => Number(v(cls)) > 0 ? { unit: v(cls + "-unit"), value: Number(v(cls)) } : null;
+        const out = { name: v(".p-name"), underlying: v(".p-und"), kind: v(".p-kind"), offset: Number(v(".p-off")),
+          expiry: v(".p-exp"), lots: Number(v(".p-lots")), stop: level(".p-stop"), target: level(".p-target") };
+        if (row.dataset.id) out.id = row.dataset.id;
+        return out;
+      }),
+    };
+    if ($("#tgc-pin-clear").checked) body.pin = "";
+    else if ($("#tgc-pin").value) body.pin = $("#tgc-pin").value.trim();
+    return body;
+  }
+
+  $("#tgc-panel").addEventListener("keydown", (event) => { if (event.key === "Enter") event.preventDefault(); });
+  $("#tgc-add").addEventListener("click", () => {
+    if ($$(".tgc-preset").length >= 10) return;
+    $("#tgc-presets").append(tgcPresetRow({ stop: { unit: "premium", value: 20 } }));
+  });
+  $("#tgc-save").addEventListener("click", async (event) => {
+    const out = $("#tgc-out"), body = tgcCollect();
+    const pinAfter = body.pin === undefined ? tgcHasPin : Boolean(body.pin);
+    if (body.enabled && body.mode === "live" && !pinAfter
+        && !window.confirm("Live account without a PIN: anyone with your unlocked phone could close positions or buy presets. Save anyway?")) return;
+    busy(event.target, true, "Saving…");
+    try { await api("/telegram/control", { method: "PUT", body }); await loadTgControl(); out.replaceChildren(h("div", { class: "okbox", text: "Saved." })); }
+    catch (err) { out.replaceChildren(h("div", { class: "error", text: err.message })); }
+    busy(event.target, false);
+  });
+  $("#tgc-hello").addEventListener("click", async (event) => {
+    const out = $("#tgc-out"); busy(event.target, true, "Sending…");
+    try { const r = await api("/telegram/control/hello", { method: "POST" }); out.replaceChildren(h("div", { class: r.ok ? "okbox" : "error", text: r.ok ? "Sent. The buttons are under the chat box in Telegram." : r.error })); }
+    catch (err) { out.replaceChildren(h("div", { class: "error", text: err.message })); }
+    busy(event.target, false);
+  });
 
   $("#tg-link").addEventListener("click", async (event) => {
     const out = $("#tg-link-out"), button = event.target;

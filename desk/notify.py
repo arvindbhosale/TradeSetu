@@ -156,6 +156,10 @@ class TelegramLink:
     def __init__(self, call=None, wall=time.time):
         self._call, self._wall = call, wall
         self._pending: dict | None = None
+        self._found: dict | None = None
+        # () -> True while Telegram control reads the bot's messages: then it hands "/start <code>" here (offer),
+        # since two readers of one bot make Telegram refuse both.
+        self.busy = None
 
     def _api(self, token: str, method: str, params: dict | None = None):
         if self._call is not None:
@@ -196,6 +200,12 @@ class TelegramLink:
         if not pending or self._wall() > pending["until"]:
             self._pending = None
             raise ValueError("The link has expired. Press “Link my Telegram” again.")
+        if self._found is not None:
+            found, self._found = self._found, None
+            self._pending = None
+            return found
+        if self.busy is not None and self.busy():
+            return {"linked": False}
         updates = self._api(token, "getUpdates", {"allowed_updates": ["message"], "limit": 100}) or []
         for update in reversed(updates):
             message = update.get("message") or {}
@@ -207,7 +217,22 @@ class TelegramLink:
                 # Mark these updates read, so the code is not found again.
                 with contextlib.suppress(Exception):
                     self._api(token, "getUpdates", {"offset": int(update["update_id"]) + 1, "limit": 1})
-                name = " ".join(x for x in (chat.get("first_name"), chat.get("last_name")) if x) \
-                    or chat.get("title") or chat.get("username") or ""
-                return {"linked": True, "chat_id": str(chat["id"]), "name": name}
+                return self._linked(chat)
         return {"linked": False}
+
+    @staticmethod
+    def _linked(chat: dict) -> dict:
+        name = " ".join(x for x in (chat.get("first_name"), chat.get("last_name")) if x) \
+            or chat.get("title") or chat.get("username") or ""
+        return {"linked": True, "chat_id": str(chat["id"]), "name": name}
+
+    def offer(self, message: dict) -> bool:
+        """A message Telegram control read: True when it is the Start of the link in progress (taken here)."""
+        pending = self._pending
+        chat = message.get("chat") or {}
+        if not pending or self._wall() > pending["until"] or chat.get("id") is None:
+            return False
+        if str(message.get("text") or "").strip() != f"/start {pending['code']}":
+            return False
+        self._found = self._linked(chat)
+        return True

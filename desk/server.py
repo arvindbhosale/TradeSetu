@@ -118,6 +118,7 @@ from .settings import Settings, home
 from .stockinfo import stock_view
 from .structwatch import StructureWatch
 from .supervisor import Supervisor
+from .telegramcontrol import TelegramControl
 from .ticker import Ticker
 from .tradenotes import MISTAKES, TradeNotes
 
@@ -265,6 +266,14 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     reminder = KiteReminder(settings, kite, desk.notifier, nse=financials.client,
                             link=lambda: (public_base() + "/broker/login") if public_base() else "")
     algos.extra_ticks.append(reminder.tick)
+    # Telegram control: positions, P&L, Close / Close all, Stoploss to cost and order presets from the bot chat.
+    telegram_control = TelegramControl(settings, desk, algos=algos, fno_algos=fno_algos, scalper=scalper,
+                                       chart_orders=chart_orders, link=telegram_link,
+                                       path=desk.ledger.path.parent / "telegram-control.json",
+                                       login_link=lambda: (public_base() + "/broker/login") if public_base() else "",
+                                       is_trading_day=reminder.is_trading_day)
+    telegram_link.busy = telegram_control.polling
+    algos.extra_ticks.append(telegram_control.tick)
 
     def order_revenue(symbol: str) -> float | None:
         """Yearly revenue in ₹ crore when the desk has it (fetched in the background otherwise)."""
@@ -314,6 +323,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     app.state.fno_algos = fno_algos
     app.state.supervisor = supervisor
     app.state.reminder, app.state.remembered = reminder, remembered
+    app.state.telegram_control = telegram_control
     app.state.order_wins = order_wins
     app.state.stream, app.state.scalper = stream, scalper
     app.state.structure_watch = structure_watch
@@ -801,6 +811,23 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             desk.notifier.deliver((bot_token(), found["chat_id"]),
                                   f"✅ Linked to your {APP_NAME}. Alerts and the morning Kite login reminder come here.")
         return found
+
+    @app.get("/api/telegram/control")
+    def telegram_control_view():
+        return telegram_control.view()
+
+    @app.put("/api/telegram/control")
+    def telegram_control_update(payload: dict):
+        return telegram_control.update(body_of(payload))
+
+    @app.post("/api/telegram/control/hello")
+    def telegram_control_hello():
+        """Send the bot's menu to the linked chat, to check that control works end to end."""
+        if not (bot_token() and settings.get("telegram_chat_id")):
+            raise ValueError("Save the bot token and link your Telegram chat first.")
+        telegram_control.cmd_help()
+        error = telegram_control.status.get("error")
+        return {"ok": not error, "error": error}
 
     @app.get("/api/order-wins")
     def order_wins_view(days: int = 7, all: bool = False):  # noqa: A002 - the query word the screen sends
