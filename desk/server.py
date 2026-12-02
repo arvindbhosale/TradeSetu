@@ -80,6 +80,7 @@ from .chartorders import ChartOrders
 from .chartstore import ChartStore
 from .cryptopaper import CryptoPaper
 from .custom import OPS as RULE_OPS, TIME_OPS as RULE_TIME_OPS, CustomStrategies
+from .emaretest import EmaRetestWatch
 from .financials import Financials, peer_rows
 from .fno import BSE_INDICES, Derivatives, exchange_of
 from .fnoalgo import FnoAlgoEngine, arm_phrase as fno_arm_phrase
@@ -236,6 +237,22 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
 
     prevday_watch = PrevDayWatch(scalper, nifty_5m, path=desk.ledger.path.parent / "prevday.json")
     algos.extra_ticks.append(prevday_watch.tick)
+
+    def index_candles(instrument: str, interval: str, start: str, end: str):
+        """Index candles for EMA Retest: Kite first (today's included), else Yahoo."""
+        from .options import SPOT, YAHOO_SPOT
+        if kite.connected:
+            with contextlib.suppress(KiteError, data.NoData):
+                frame = _kite_range_raw(kite, instrument, interval, start, end)
+                if len(frame):
+                    return frame
+        name = next((k for k, v in SPOT.items() if v == instrument), "")
+        if name not in YAHOO_SPOT:
+            raise ValueError(f"No candles for {instrument}: log in to Kite.")
+        return data.bars_for(YAHOO_SPOT[name], interval, start, end, fetch=fetch)
+
+    emaretest_watch = EmaRetestWatch(scalper, index_candles, path=desk.ledger.path.parent / "emaretest.json")
+    algos.extra_ticks.append(emaretest_watch.tick)
     # Order flow (estimate): records the futures in its list from the stream while the market is open.
     order_flow = OrderFlow(stream, derivatives, desk.ledger.path.parent / "orderflow")
     algos.extra_ticks.append(order_flow.tick)
@@ -1587,6 +1604,25 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     @app.post("/api/scalper/prevday/skip")
     def scalper_prevday_skip(payload: dict | None = None):
         return prevday_watch.skip()
+
+    @app.get("/api/scalper/emaretest")
+    def scalper_emaretest(mode: str = "paper"):
+        return emaretest_watch.view(scalp_mode(mode))
+
+    @app.put("/api/scalper/emaretest")
+    def scalper_emaretest_settings(payload: dict):
+        return {"settings": emaretest_watch.set_settings(body_of(payload))}
+
+    @app.post("/api/scalper/emaretest/take")
+    def scalper_emaretest_take(payload: dict):
+        payload = body_of(payload)
+        lots = payload.get("lots")
+        return emaretest_watch.take(scalp_mode(str(payload.get("mode"))), str(payload.get("id") or ""),
+                                    int(lots) if lots else None)
+
+    @app.post("/api/scalper/emaretest/skip")
+    def scalper_emaretest_skip(payload: dict | None = None):
+        return emaretest_watch.skip(str((body_of(payload) if payload else {}).get("id") or ""))
 
     @app.post("/api/scalper/arm")
     def scalper_arm(payload: dict):
@@ -3389,6 +3425,58 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             f"before September 2025 and Tuesday after (a holiday in Settings moves it a day earlier). One trade a day, "
             f"sold at {cfg['square_off']} at the latest. Stoploss and target are checked on 5-minute candles"
             + (f"; {ambiguous} candle{'s' if ambiguous != 1 else ''} reached both and counted as the stoploss." if ambiguous else ".")))
+        return result
+
+    @app.post("/api/backtest/emaretest")
+    def backtest_emaretest(payload: dict):
+        from . import emaretest as er, options as opt
+
+        payload = body_of(payload)
+        start, end = date_of(payload.get("start"), "Start date"), date_of(payload.get("end"), "End date")
+        rules = er.Rules.of(payload.get("rules") or {})
+        underlying = str(payload.get("underlying") or "NIFTY").upper()
+        if underlying not in er.UNDERLYINGS:
+            raise ValueError(f"{er.NAME} works on {' and '.join(er.UNDERLYINGS)}.")
+        trade_on = str(payload.get("trade_on") or "options")
+        # Ten days before the start warm up the EMA.
+        first = (pd_ts(start) - pd.Timedelta(days=14)).strftime("%Y-%m-%d")
+        bars, source = None, ""
+        if kite.connected:
+            with contextlib.suppress(KiteError, data.NoData):
+                bars, source = _kite_range_raw(kite, er.UNDERLYINGS[underlying], rules.timeframe, first, end), "Kite"
+        if (bars is None or bars.empty) and underlying in opt.YAHOO_SPOT:
+            with contextlib.suppress(data.NoData):
+                bars, source = data.bars_for(opt.YAHOO_SPOT[underlying], rules.timeframe, first, end, fetch=fetch), \
+                    "Yahoo (last 60 days only)"
+        if bars is None or bars.empty:
+            raise ValueError(f"No {rules.timeframe} {underlying} candles for this period. Log in to Kite (it keeps "
+                             f"them from 2015).")
+        vix = data.history("^INDIAVIX", fetch=fetch)["Close"] if trade_on == "options" else None
+        cfg = settings.all()
+        contracts = derivatives.contracts(underlying)
+        lot = int(_number(payload, "lot_size", contracts[0]["lot_size"] if contracts else opt.LOT_DEFAULT[underlying]))
+        offset = int(_number(payload, "offset", 0))
+        result = er.run(bars, rules, underlying=underlying, trade_on=trade_on, vix=vix, offset=offset,
+                        lots=int(_number(payload, "lots", 1)), lot_size=lot,
+                        capital=_number(payload, "capital", cfg["paper_capital"]),
+                        slippage=_number(payload, "slippage", 0.5), iv_scale=_number(payload, "iv_scale", 0.93),
+                        square_off=cfg["square_off"], first_day=start)
+        x = result["emaretest"]
+        where = ("ATM" if offset == 0 else f"{abs(offset)} strike{'s' if abs(offset) != 1 else ''} "
+                 f"{'out of' if offset > 0 else 'in'} the money")
+        result.update(data_note=(
+            f"{underlying} {rules.timeframe} candles from {source}. Rules: {x['words']}. "
+            + (f"Each trade is the index move × {lot} × lots, before any costs: it shows whether the rules have an "
+               f"edge, not what an option would have made. "
+               if trade_on == "index" else
+               f"Options: the {where} CE (Buy) or PE (Sell) of the "
+               f"{'monthly' if underlying in er.MONTHLY else 'weekly'} expiry, priced with Black-Scholes on India VIX × "
+               f"{_number(payload, 'iv_scale', 0.93):g} on a trading-day clock, plus "
+               f"{_number(payload, 'slippage', 0.5):g} points of slippage each way and the full charges: Kite keeps no "
+               f"candles for expired contracts, so real premiums differ. ")
+            + f"Sold at {cfg['square_off']} at the latest. Stoploss and target are checked on {rules.timeframe} candles"
+            + (f"; {x['ambiguous']} trade{'s' if x['ambiguous'] != 1 else ''} touched the stoploss and the target (or the "
+               f"stoploss in the entry candle) inside one candle and counted as the stoploss." if x["ambiguous"] else ".")))
         return result
 
     @app.post("/api/backtest/futures")

@@ -629,6 +629,7 @@
           <option value="structures">Option strategy: straddle, strangle, iron condor…</option>
           <option value="options">Buy index options: calls or puts</option>
           <option value="prevday">Previous Day Breakout: NIFTY option buying</option>
+          <option value="emaretest">EMA Retest: 20 EMA breakout and retest scalping</option>
           <option value="futures">Index futures</option>
         </optgroup>
         <optgroup label="More tools">
@@ -1056,6 +1057,55 @@
       <div id="pdbt-error" class="error" hidden></div>
     </div>
   </div>
+  <div id="bt-emaretest" hidden>
+    <div class="panel">
+      <h2>EMA Retest (index option buying, 5-minute scalping)</h2>
+      <p class="hint"><strong>Buy</strong>: a candle opens below the 20 EMA and closes above it; within the next 2 candles one is red but still closes above the EMA; buy a CE when a later candle breaks that red candle's high. <strong>Sell</strong> is the mirror image (buy a PE). A close beyond the EMA before the entry cancels the setup. <strong>Stoploss</strong>: a 5-minute close beyond the EMA (an emergency stoploss sits 2× the planned risk away). <strong>Target</strong>: 3× the planned risk, measured from the entry to the EMA at entry. No new setup or entry from 13:30; one trade a day. The same rules run in Pro Scalper.</p>
+      <form id="form-erbt">
+        <div class="row">
+          <label class="bt-own" hidden>From <input name="start" type="date" required></label>
+          <label class="bt-own" hidden>To <input name="end" type="date" required></label>
+          <label>Index <select name="underlying"><option value="NIFTY">NIFTY</option><option value="BANKNIFTY">BANKNIFTY</option></select></label>
+          <label>Trade on <select name="trade_on"><option value="options">Options (CE for Buy, PE for Sell)</option><option value="index">The index itself (points, no costs)</option></select></label>
+          <label>Strike <select name="offset"><option value="-2">2 in the money</option><option value="-1">1 in the money</option><option value="0" selected>ATM</option><option value="1">1 out of the money</option><option value="2">2 out of the money</option></select></label>
+        </div>
+        <div class="row">
+          <label>Target (times the stoploss) <input name="rr" type="number" min="0.5" max="10" step="0.5" value="3" required></label>
+          <label>Stoploss <select name="stop"><option value="close">A candle closes beyond the EMA</option><option value="ema">The EMA's price at entry</option><option value="candle">The pullback candle's low / high</option></select></label>
+          <label>Trades a day <input name="max_trades" type="number" min="1" max="10" value="1" required></label>
+          <label>Lots <input name="lots" type="number" min="1" max="50" value="1" required></label>
+          <label class="bt-own" hidden>Capital (₹) <input name="capital" type="number" min="10000" step="10000" value="200000" required></label>
+        </div>
+        <p class="hint">Options are the weekly NIFTY expiry and the monthly BANKNIFTY expiry. Where the videos were unclear, these are the choices made: the risk is measured to the EMA as it was at entry; a waiting entry stays valid until 13:30 or until a candle closes beyond the EMA; a candle that only touches the EMA without closing beyond it changes nothing.</p>
+        <details class="advanced"><summary>Advanced strategy settings</summary>
+          <div class="row">
+            <label>EMA length <input name="ema" type="number" min="2" max="200" value="20"></label>
+            <label>Candle size <select name="timeframe"><option value="3m">3 minutes</option><option value="5m" selected>5 minutes</option><option value="15m">15 minutes</option></select></label>
+            <label>The cross <select name="cross"><option value="open">Opens below the EMA, closes above it</option><option value="close">Closes above it after a close below</option></select></label>
+            <label>Candles to wait for the pullback <input name="pullback" type="number" min="1" max="10" value="2"></label>
+          </div>
+          <div class="row">
+            <label>Enter when <select name="entry"><option value="touch">The price breaks the pullback candle</option><option value="close">A candle closes beyond it</option></select></label>
+            <label>Entry stays valid for (candles, 0 = until the no-new-trade time) <input name="valid" type="number" min="0" max="75" value="0"></label>
+            <label>Buy or Sell <select name="sides"><option value="both">Both</option><option value="buy">Buy only (CE)</option><option value="sell">Sell only (PE)</option></select></label>
+          </div>
+          <div class="row">
+            <label>First setup from <input name="start_time" type="time" value="09:15" min="09:15" max="15:30"></label>
+            <label>No new trade from <input name="last_entry" type="time" value="13:30" min="09:15" max="15:30"></label>
+            <label>Emergency stoploss (times the planned risk) <input name="hard_stop" type="number" min="1" max="5" step="0.5" value="2"></label>
+          </div>
+          <div class="row">
+            <label>Smallest stoploss (points, 0 = none) <input name="min_risk" type="number" min="0" max="1000" value="0"></label>
+            <label>Skip if the stoploss is more than (points, 0 = never) <input name="max_risk" type="number" min="0" max="5000" value="0"></label>
+            <label>Slippage each way (premium points) <input name="slippage" type="number" min="0" max="20" step="0.25" value="0.5"></label>
+            <label>Volatility: India VIX × <input name="iv_scale" type="number" min="0.3" max="3" step="0.01" value="0.93"></label>
+          </div>
+        </details>
+        <div class="row"><button class="primary" type="submit">Run backtest</button></div>
+      </form>
+      <div id="erbt-error" class="error" hidden></div>
+    </div>
+  </div>
   <div id="bt-strategy">
     <div class="panel">
       <h2>Stocks</h2>
@@ -1117,6 +1167,7 @@
       <div class="tiles" id="bt-tiles"></div>
       <div class="panel" id="bt-mother" hidden></div>
       <div class="panel" id="bt-prevday-sum" hidden></div>
+      <div class="panel" id="bt-emaretest-sum" hidden></div>
       <div class="panel" id="bt-steps-compare" hidden></div>
       <div class="panel" id="bt-adds-compare" hidden></div>
       <div class="panel" id="bt-checks"></div>

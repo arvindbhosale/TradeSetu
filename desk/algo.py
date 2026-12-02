@@ -100,6 +100,7 @@ JOB_NAMES = {                               # the engines the server drives from
     "StructureWatch.tick": "Market structure scanner",
     "OrderFlow.tick": "Order flow recorder",
     "PrevDayWatch.tick": "Previous Day Breakout (Pro Scalper)",
+    "EmaRetestWatch.tick": "EMA Retest (Pro Scalper)",
 }
 
 
