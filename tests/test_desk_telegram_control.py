@@ -422,3 +422,97 @@ def test_link_start_is_handed_over_while_control_reads(tmp_path):
     found = link.check("1:abc")
     assert found["linked"] and found["chat_id"] == "555"
     assert bot.desk.notifier.sent == []                                       # not taken for a stranger
+
+
+# -- buying any strike from the chat ------------------------------------------------------------------------------
+
+def test_buy_step_by_step_with_stoploss_target_and_to_cost(tmp_path):
+    bot = Bot(tmp_path)
+    bot.scalper.arm("paper")
+    bot.say("🟢 Buy")
+    bot.tap("NIFTY")
+    bot.tap("CE")
+    bot.tap("08 Dec")
+    assert "24500 ATM · ₹120.1" in [b["text"] for b in bot.tg.buttons()]
+    bot.tap("24500 ATM")
+    bot.tap("2")
+    bot.tap("20 pts")
+    bot.tap("60 pts")
+    bot.tap("+20")
+    text = bot.tg.last()
+    assert "BUY 2 lots (130) NIFTY26D0824500CE" in text and "when up 20 pts" in text
+    assert bot.scalper.view("paper")["positions"] == []                        # only asked
+    bot.tap("Yes, buy")
+    position = bot.scalper.view("paper")["positions"][0]
+    assert position["quantity"] == 130 and position["to_cost"] == 20
+    assert position["stop_level"] == pytest.approx(100.1) and position["target_level"] == pytest.approx(180.1)
+    assert "Stoploss moves to cost at +20" in bot.tg.last()
+
+
+def test_typed_strike_is_not_taken_as_the_pin(tmp_path):
+    bot = Bot(tmp_path)
+    bot.control.update({"pin": "4321"})
+    bot.scalper.arm("paper")
+    bot.say("/buy nifty pe")
+    bot.tap("08 Dec")
+    bot.say("24500")                                                          # five digits: a strike here
+    assert not any(m == "deleteMessage" for m, _ in bot.tg.calls)
+    assert "How many lots" in bot.tg.last()
+    bot.say("2")
+    bot.say("₹1500")
+    bot.say("none")
+    bot.say("off")
+    assert "BUY 2 lots (130) NIFTY26D0824500PE" in bot.tg.last() and "₹1,500 on the trade" in bot.tg.last()
+    bot.tap("Yes, buy")
+    assert "Orders are locked" in bot.tg.last()
+    bot.say("4321")                                                           # now it is the PIN
+    assert "Unlocked" in bot.tg.last()
+
+
+def test_one_line_buy_and_bad_strike(tmp_path):
+    bot = Bot(tmp_path)
+    bot.scalper.arm("paper")
+    bot.say("/buy nifty 26000 ce 1 sl 20")
+    assert "has no 26000 CE" in bot.tg.last()
+    bot.say("/buy nifty 24500 ce 1 sl 20 tgt 60 cost 15")
+    assert "BUY 1 lot (65) NIFTY26D0824500CE" in bot.tg.last()
+    bot.tap("Yes, buy")
+    assert bot.scalper.view("paper")["positions"][0]["to_cost"] == 15
+
+
+def test_stoploss_moves_to_cost_by_itself_once(tmp_path):
+    bot = Bot(tmp_path)
+    bot.scalper.arm("paper")
+    bot.scalper.order(buy_ce(stop={"unit": "points", "value": 20}, to_cost=20))
+    bot.stream.set(CE, 135.0, 134.9, 135.1)
+    bot.scalper._check_positions()
+    assert bot.scalper.view("paper")["positions"][0]["stop"]["unit"] == "points"   # +15: not yet
+    bot.stream.set(CE, 141.0, 140.9, 141.1)
+    bot.scalper._check_positions()
+    position = bot.scalper.view("paper")["positions"][0]
+    assert position["stop"]["unit"] == "premium" and 120.1 < position["stop_level"] < 121.5
+    assert position["to_cost_done"]
+    assert any("moved to cost" in title for title, _, _ in bot.desk.notifier.sent)
+    bot.stream.set(CE, 121.0, 120.9, 121.1)
+    bot.scalper._check_positions()
+    assert bot.scalper.view("paper")["positions"] == []                       # the cost stop closed it
+
+
+def test_change_stoploss_and_target_from_positions(tmp_path):
+    bot = Bot(tmp_path)
+    bot.scalper.arm("paper")
+    bot.scalper.order(buy_ce(stop={"unit": "premium", "value": 20}, target={"unit": "premium", "value": 60}))
+    bot.say("/positions")
+    assert "Pro Scalper: stoploss ₹100.10 · target ₹180.10" in bot.tg.last()
+    bot.tap("Change stoploss")
+    bot.say("125")
+    assert "would be hit at once" in bot.tg.last()
+    bot.say("/positions")
+    bot.tap("Change stoploss")
+    bot.say("110.5")
+    assert "stoploss now ₹110.50" in bot.tg.last()
+    bot.say("/positions")
+    bot.tap("Change target")
+    bot.say("none")
+    position = bot.scalper.view("paper")["positions"][0]
+    assert position["stop_level"] == 110.5 and position["target"] is None
