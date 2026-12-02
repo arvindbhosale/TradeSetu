@@ -550,6 +550,7 @@ class Scalper:
             raise ScalperError("action must be buy or sell")
         stop = self._level_spec(raw.get("stop"), "Stoploss")
         target = self._level_spec(raw.get("target"), "Target")
+        to_cost = self._to_cost_spec(raw.get("to_cost"))
         with self._lock:
             self._roll_day()
             blocks = self._entry_blocks(mode, leg["kind"], lots)
@@ -561,7 +562,7 @@ class Scalper:
             if cap and side == "BUY" and price > float(cap):
                 raise OrderRejected([f"The ask {price:,.2f} is above your most-I'll-pay {float(cap):,.2f}. Not bought."])
             spec = {**leg, "mode": mode, "side": "long" if side == "BUY" else "short", "lots": lots,
-                    "quantity": quantity, "stop": stop, "target": target, "note": source_note,
+                    "quantity": quantity, "stop": stop, "target": target, "note": source_note, "to_cost": to_cost,
                     "spot_at_order": self.price(leg["spot_key"]),
                     # An order you press is a manual order (a share short sale needs one); a trigger's is not.
                     "manual": not source_note.startswith("trigger")}
@@ -631,7 +632,8 @@ class Scalper:
         lots = quantity // spec["lot_size"] if spec["kind"] != "stock" else quantity
         position = {**{k: spec.get(k) for k in ("id", "mode", "kind", "key", "exchange", "tradingsymbol", "lot_size",
                                                 "tick", "underlying", "spot_key", "strike", "expiry", "side", "stop",
-                                                "target", "freeze", "note")},
+                                                "target", "freeze", "note", "to_cost")},
+                    "to_cost_done": False,
                     "lots": lots, "quantity": quantity, "avg": round(average, 2), "entry_spot": spot,
                     "opened": self._stamp(), "state": "open", "bias": bias_of(spec["kind"], spec["side"]),
                     "safety": None, "log": []}
@@ -1021,6 +1023,90 @@ class Scalper:
             self._save()
             return {"ok": True, "position": self._position_view(position)}
 
+    @staticmethod
+    def _to_cost_spec(raw) -> float | None:
+        """Premium points of profit at which the stoploss moves to cost (None: off)."""
+        if raw in (None, "", 0, {}):
+            return None
+        value = raw.get("value") if isinstance(raw, dict) else raw
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            raise ScalperError("Stoploss to cost must be premium points of profit.") from None
+        if not math.isfinite(value) or value <= 0:
+            return None
+        return round(value, 2)
+
+    def breakeven(self, position: dict) -> float:
+        """The premium where the trade nets zero after the charges of both sides."""
+        entry_side, exit_side = ("BUY", "SELL") if position["side"] == "long" else ("SELL", "BUY")
+        qty, avg = position["quantity"], position["avg"]
+        charges = fees(entry_side, qty, avg, "MIS", position["exchange"], position["tradingsymbol"]).total + \
+            fees(exit_side, qty, avg, "MIS", position["exchange"], position["tradingsymbol"]).total
+        per = charges / qty if qty else 0
+        tick = position.get("tick") or 0.05
+        return _tick_round(avg + per, tick, "up") if position["side"] == "long" else _tick_round(avg - per, tick, "down")
+
+    def _auto_cost(self, position: dict) -> None:
+        """Move the stoploss to cost once the premium has gone the set points your way (once per trade)."""
+        points = position.get("to_cost")
+        if not points or position.get("to_cost_done"):
+            return
+        ltp = self.price(position["key"])
+        if not ltp:
+            return
+        long = position["side"] == "long"
+        if (long and ltp < position["avg"] + points) or (not long and ltp > position["avg"] - points):
+            return
+        level = self.breakeven(position)
+        position["to_cost_done"] = True
+        current = position.get("stop_level") if (position.get("stop") or {}).get("unit") == "premium" else None
+        if current is not None and ((long and current >= level) or (not long and current <= level)):
+            self._log(position, f"Profit reached +{points:g}: the stoploss {current:,.2f} is already at or past cost.")
+            self._save()
+            return
+        if (long and level >= ltp) or (not long and level <= ltp):
+            self._log(position, "Profit reached the to-cost level but the price is back at cost: stoploss left as it was.")
+            self._save()
+            return
+        position["stop"] = {"unit": "premium", "value": round(abs(level - position["avg"]), 2)}
+        position["stop_level"] = level
+        self._log(position, f"Profit reached +{points:g}: stoploss moved to cost {level:,.2f} (buy price plus charges).")
+        self._save()
+        self.desk.notifier.notify(f"Pro Scalper: {position['tradingsymbol']} stoploss moved to cost",
+                                  f"Now {level:,.2f} (bought at {position['avg']:,.2f}, price {ltp:,.2f}).", "good",
+                                  key=f"tocost:{position['id']}")
+
+    def set_target_price(self, position_id: str, level: float | None) -> dict:
+        """Put a trade's target on the contract's own price (premium); None removes it."""
+        with self._lock:
+            position = self._position(position_id)
+            if position["state"] != "open":
+                raise ScalperError("This trade is being closed.")
+            if level is None:
+                position["target"], position["target_level"] = None, None
+                self._log(position, "Target removed.")
+            else:
+                level = float(level)
+                ltp = self.price(position["key"])
+                long = position["side"] == "long"
+                if not ltp or (long and level <= ltp) or (not long and level >= ltp):
+                    raise ScalperError(f"A target at {level:,.2f} would be hit at once (last price {ltp or 0:,.2f}).")
+                position["target"] = {"unit": "premium", "value": round(abs(level - position["avg"]), 2)}
+                position["target_level"] = round(level, 2)
+                self._log(position, f"Target moved to {level:,.2f} on the premium.")
+            self._save()
+            return {"ok": True, "position": self._position_view(position)}
+
+    def set_to_cost(self, position_id: str, points) -> dict:
+        with self._lock:
+            position = self._position(position_id)
+            position["to_cost"], position["to_cost_done"] = self._to_cost_spec(points), False
+            self._log(position, f"Stoploss to cost at +{position['to_cost']:g}." if position["to_cost"]
+                      else "Automatic stoploss to cost off.")
+            self._save()
+            return {"ok": True, "position": self._position_view(position)}
+
     def _check_levels_sane(self, position: dict) -> None:
         stop, target = position.get("stop"), position.get("target")
         if not stop or not target or stop["unit"] != "points" or target["unit"] != "points":
@@ -1237,6 +1323,8 @@ class Scalper:
         for position in list(self.state["positions"]):
             if position["state"] != "open":
                 continue
+            with contextlib.suppress(Exception):
+                self._auto_cost(position)
             reason = self._hit(position)
             if reason:
                 try:
@@ -1535,7 +1623,8 @@ class Scalper:
         ltp = self.price(p["key"])
         out = {k: p.get(k) for k in ("id", "mode", "kind", "key", "tradingsymbol", "strike", "expiry", "side", "lots",
                                      "quantity", "avg", "entry_spot", "spot_key", "stop", "target", "stop_level",
-                                     "target_level", "state", "opened", "bias", "log", "exit_reason", "note")}
+                                     "target_level", "state", "opened", "bias", "log", "exit_reason", "note",
+                                     "to_cost", "to_cost_done")}
         out["ltp"] = ltp
         out["safety"] = (p.get("safety") or {}).get("trigger")
         if ltp:

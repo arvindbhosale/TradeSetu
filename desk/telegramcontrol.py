@@ -41,6 +41,7 @@ from . import market
 from .broker import DERIVATIVES, OrderRejected, fees, multiplier
 from .kite import KiteError
 from .settings import home
+from .telegrambuy import BuyBuilder
 
 logger = logging.getLogger(__name__)
 
@@ -58,11 +59,12 @@ INDEX_NAMES = ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX")
 
 # The keyboard under the chat box: one tap for the usual things.
 KEYBOARD = {"keyboard": [[{"text": "📋 Positions"}, {"text": "📊 P&L"}],
-                         [{"text": "🛒 Presets"}, {"text": "🛑 Close all"}]],
+                         [{"text": "🟢 Buy"}, {"text": "🛒 Presets"}, {"text": "🛑 Close all"}]],
             "resize_keyboard": True, "is_persistent": True}
-WORDS = {"📋 positions": "/positions", "📊 p&l": "/pnl", "🛒 presets": "/presets", "🛑 close all": "/closeall",
+WORDS = {"🟢 buy": "/buy", "buy": "/buy", "📋 positions": "/positions", "📊 p&l": "/pnl", "🛒 presets": "/presets", "🛑 close all": "/closeall",
          "positions": "/positions", "p&l": "/pnl", "pnl": "/pnl", "presets": "/presets", "close all": "/closeall"}
-COMMANDS = [("positions", "Open positions with Close buttons"), ("pnl", "Running P&L"),
+COMMANDS = [("buy", "Buy a CE/PE: /buy nifty 24500 ce 2 sl 20 tgt 60 cost 20"),
+            ("positions", "Open positions with Close buttons"), ("pnl", "Running P&L"),
             ("presets", "Place one of your saved orders"), ("closeall", "Close every open position"),
             ("alerts", "P&L alerts: /alerts 5000 3000"), ("summary", "Today's summary now"),
             ("status", "Broker login, account, kill switch"), ("lock", "Lock orders until the PIN is sent"),
@@ -138,7 +140,7 @@ def check_preset(raw: dict) -> dict:
             "underlying": underlying, "kind": kind, "offset": offset, "expiry": expiry, "lots": lots, **levels}
 
 
-class TelegramControl:
+class TelegramControl(BuyBuilder):
     def __init__(self, settings, desk, algos=None, fno_algos=None, scalper=None, chart_orders=None, link=None,
                  call=None, path: Path | None = None, now=market.now_ist, wall=time.time, sleep=time.sleep,
                  login_link=None, is_trading_day=None, background: bool = True):
@@ -390,12 +392,17 @@ class TelegramControl:
                 self._stranger(chat, sender)
             return
         self.status["last_message"] = self._now().strftime("%Y-%m-%d %H:%M:%S")
+        stale = self._wall() - float(message.get("date") or 0) > STALE_SECONDS
+        if self._waiting and not text.startswith("/") and text.lower() not in WORDS and not stale:
+            self._typed(text)                        # the strike, lots or level the bot asked for
+            return
+        self._waiting = None
         if re.fullmatch(r"\d{4,8}", text):
             with contextlib.suppress(ControlError):
                 self.api("deleteMessage", {"chat_id": chat["id"], "message_id": message.get("message_id")})
             self._pin(text)
             return
-        if self._wall() - float(message.get("date") or 0) > STALE_SECONDS:
+        if stale:
             sent = datetime.fromtimestamp(float(message.get("date") or 0), market.IST).strftime("%H:%M")
             self.send(f"Your message “{text[:40]}” from {sent} reached the desk late (it was not running or "
                       f"offline), so nothing was done. Send it again if you still want it.")
@@ -404,10 +411,12 @@ class TelegramControl:
         command = command.split("@", 1)[0].lower()
         handlers = {"/start": self.cmd_help, "/help": self.cmd_help, "/menu": self.cmd_help,
                     "/positions": self.cmd_positions, "/close": self.cmd_positions, "/pnl": self.cmd_pnl,
-                    "/closeall": self.cmd_close_all, "/presets": self.cmd_presets, "/buy": self.cmd_presets,
+                    "/closeall": self.cmd_close_all, "/presets": self.cmd_presets,
                     "/status": self.cmd_status, "/lock": self.cmd_lock, "/summary": self.cmd_summary}
         if command == "/alerts":
             self.cmd_alerts(rest)
+        elif command == "/buy":
+            self.cmd_buy(rest)
         elif command in handlers:
             handlers[command]()
         else:
@@ -563,11 +572,28 @@ class TelegramControl:
                 row.append(self._button("Stoploss to cost", {"kind": "tocost", "instrument": r["instrument"],
                                                              "mode": self.mode}))
             buttons.append(row)
+            for trade in self._scalp_trades(r["instrument"]):
+                level = lambda name, t=trade: _rs(t.get(f"{name}_level")) if (t.get(name) or {}).get("unit") == "premium" \
+                    else (f"{t[name]['value']:g} {t[name]['unit']}" if t.get(name) else "none")  # noqa: E731
+                cost = (" · to cost done" if trade.get("to_cost_done") else f" · to cost at +{trade['to_cost']:g}") \
+                    if trade.get("to_cost") else ""
+                lines.append(f"   Pro Scalper: stoploss {level('stop')} · target {level('target')}{cost}")
+                buttons.append([self._button("Change stoploss", {"kind": "edit", "field": "stop", "id": trade["id"],
+                                                                 "mode": self.mode}),
+                                self._button("Change target", {"kind": "edit", "field": "target", "id": trade["id"],
+                                                               "mode": self.mode})])
         total = sum(r["pnl"] or 0 for r in rows)
         lines.append(f"Open P&L {_rs(total, True)}")
         buttons.append([self._button("🛑 Close all", {"kind": "closeall", "mode": self.mode}),
                         self._button("🔄 Refresh", {"kind": "positions"})])
         self.send("\n".join(lines), buttons)
+
+    def _scalp_trades(self, instrument: str) -> list[dict]:
+        if self.scalper is None:
+            return []
+        with contextlib.suppress(Exception):
+            return [p for p in self.scalper.view(self.mode)["positions"] if p["key"] == instrument and p["state"] == "open"]
+        return []
 
     def pnl_text(self, mode: str | None = None) -> str:
         mode = mode or self.mode
@@ -622,6 +648,8 @@ class TelegramControl:
         self.send(f"{self._head()} account. What I can do:\n"
                   "📋 Positions: each open position with a Close button (and Stoploss to cost where it has a stoploss)\n"
                   "📊 P&L: running P&L now\n"
+                  "🟢 Buy: any NIFTY / SENSEX / BANKNIFTY CE or PE, step by step, or in one line: "
+                  "/buy nifty 24500 ce 2 sl 20 tgt 60 cost 20\n"
                   "🛒 Presets: place one of the orders you saved in the app (always with its stoploss)\n"
                   "🛑 Close all: close every open position and turn the kill switch on\n"
                   "/alerts 5000 3000: tell me when today's P&L reaches +₹5,000 or −₹3,000 (0 for off)\n"
@@ -678,18 +706,24 @@ class TelegramControl:
             self.cmd_positions()
         elif kind == "pnl":
             self.cmd_pnl()
+        elif kind == "b":
+            self._builder_tap(action)
+        elif kind == "edit":
+            self._ask_edit(action)
         elif kind == "cancel":
             self._drop_group(action.get("group"))          # its Yes no longer works
             self._edit(message, "Cancelled. Nothing was sent.")
         elif kind in ("close", "closeall", "tocost", "preset"):
             locked = self._locked_reason()
             if locked:
+                self._waiting = None
                 self.send(locked)
                 return
             self._ask(message, action)
         elif kind == "yes":
             locked = self._locked_reason()
             if locked:
+                self._waiting = None
                 self._edit(message, locked + " Nothing was sent.")
                 return
             self._drop_group(action.get("group"))          # and Cancel no longer applies
@@ -1103,12 +1137,15 @@ class TelegramControl:
     def place_preset(self, do: dict) -> str:
         answer = self.scalper.order({"mode": self.mode, "kind": do["type"], "key": do["key"], "lots": do["lots"],
                                      "action": "buy", "stop": do["stop"], "target": do["target"],
-                                     "max_premium": do["cap"]}, source_note=f"Telegram preset {do['name']}")
+                                     "max_premium": do["cap"], "to_cost": do.get("to_cost")},
+                                    source_note=f"Telegram {do['name']}" if do["name"] == "Telegram buy"
+                                    else f"Telegram preset {do['name']}")
         symbol = do["key"].split(":", 1)[1]
         if answer.get("position"):
             p = answer["position"]
+            cost = f" Stoploss moves to cost at +{p['to_cost']:g}." if p.get("to_cost") else ""
             return (f"✅ Bought {p['quantity']} {symbol} at {_rs(p['avg'])}. Stoploss {_rs(p.get('stop_level'))}, "
-                    f"target {_rs(p.get('target_level'))}.")
+                    f"target {_rs(p.get('target_level'))}.{cost} Change them from 📋 Positions.")
         return f"📨 Buy {symbol} sent to your broker. Pro Scalper follows it; you get an alert when it fills."
 
     # -- P&L alerts and the day's summary (run on the desk's clock) ------------------------------------------------
