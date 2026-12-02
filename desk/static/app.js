@@ -27,17 +27,39 @@
     return el;
   }
 
-  async function api(path, { method = "GET", body } = {}) {
-    let response;
-    try {
-      response = await fetch("/api" + path, {
-        method,
-        headers: { "X-Desk-Token": TOKEN, ...(body ? { "Content-Type": "application/json" } : {}) },
-        body: body ? JSON.stringify(body) : undefined,
-      });
-    } catch (err) {
-      throw new Error("The desk's local service is not answering. Restart the app.");
+  // No answer at all (not even an error) means the desk could not be reached. On this computer that is the local
+  // service, which the desktop app restarts by itself within seconds if it stops; anywhere else it is the network.
+  const LOCAL_DESK = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+  const NO_ANSWER_WAIT_MS = 60000;
+  function noAnswer(sending) {
+    if (!LOCAL_DESK) return new Error("The desk is not answering. Check your internet connection and try again.");
+    return new Error(sending
+      ? "Lost contact with the desk's local service while sending this. It restarts by itself: wait a few seconds, check whether it went through, then try again."
+      : "The desk's local service is not answering. If this stays, close and reopen the app; Desk > Show backend log says why.");
+  }
+
+  // GET (reading) is safe to repeat, so it waits for the service to come back. Anything that changes something
+  // (an order, a save) is never sent twice: it fails at once and says so.
+  async function deskFetch(url, options) {
+    const reading = !options.method || options.method === "GET";
+    const until = Date.now() + (reading ? NO_ANSWER_WAIT_MS : 0);
+    for (;;) {
+      try { return await fetch(url, options); }
+      catch (err) {
+        if (Date.now() >= until) throw noAnswer(!reading);
+        await new Promise((done) => setTimeout(done, 2000));
+      }
     }
+  }
+
+  window.deskFetch = deskFetch;       // the Tools modules (open interest, order flow, Pro Scalper) use it too
+
+  async function api(path, { method = "GET", body } = {}) {
+    const response = await deskFetch("/api" + path, {
+      method,
+      headers: { "X-Desk-Token": TOKEN, ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
     let payload = null;
     try { payload = await response.json(); } catch (err) { /* empty body */ }
     if (!response.ok) {
@@ -53,9 +75,7 @@
   // A file from the API. A plain link cannot send the request token the API needs, so the file is fetched with
   // it and handed to the browser from memory.
   async function download(path, fallbackName) {
-    let response;
-    try { response = await fetch("/api" + path, { headers: { "X-Desk-Token": TOKEN } }); }
-    catch (err) { throw new Error("The desk's local service is not answering. Restart the app."); }
+    const response = await deskFetch("/api" + path, { headers: { "X-Desk-Token": TOKEN } });
     if (!response.ok) {
       let payload = {};
       try { payload = await response.json(); } catch (err) { /* not JSON */ }
