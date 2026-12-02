@@ -1003,6 +1003,24 @@ class Scalper:
             self._save()
             return {"ok": True, "position": self._position_view(position)}
 
+    def set_stop_price(self, position_id: str, level: float) -> dict:
+        """Put a trade's stoploss on the contract's own price (premium), whatever unit it had: Stoploss to cost."""
+        with self._lock:
+            position = self._position(position_id)
+            if position["state"] != "open":
+                raise ScalperError("This trade is being closed.")
+            level = float(level)
+            ltp = self.price(position["key"])
+            long = position["side"] == "long"
+            if not ltp or (long and level >= ltp) or (not long and level <= ltp):
+                raise ScalperError(f"A stoploss at {level:,.2f} would be hit at once (last price {ltp or 0:,.2f}).")
+            before = position.get("stop_level")
+            position["stop"] = {"unit": "premium", "value": round(abs(level - position["avg"]), 2)}
+            position["stop_level"] = round(level, 2)
+            self._log(position, f"Stoploss moved to {level:,.2f} on the premium (was {before}).")
+            self._save()
+            return {"ok": True, "position": self._position_view(position)}
+
     def _check_levels_sane(self, position: dict) -> None:
         stop, target = position.get("stop"), position.get("target")
         if not stop or not target or stop["unit"] != "points" or target["unit"] != "points":
