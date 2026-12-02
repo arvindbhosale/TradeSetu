@@ -35,8 +35,8 @@ function s(tag, attrs = {}, text) {
 async function api(path, options = {}) {
   let response;
   const headers = { "X-Desk-Token": TOKEN, ...(options.body ? { "Content-Type": "application/json" } : {}) };
-  try { response = await fetch("/api" + path, { ...options, headers }); }
-  catch (err) { throw new Error("The desk's local service is not answering. Restart the app."); }
+  try { response = await (window.deskFetch || fetch)("/api" + path, { ...options, headers }); }
+  catch (err) { throw window.deskFetch ? err : new Error("The desk is not answering."); }
   let payload = null;
   try { payload = await response.json(); } catch (err) { /* empty */ }
   if (!response.ok) {

@@ -49,7 +49,11 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     port = args.port or _free_port()
-    app = create_app()
+    if args.desktop:
+        _desktop_diagnostics()
+    # The desktop app hands every backend it starts the same page token, so a page that is already open keeps
+    # working after the app restarts a backend that stopped.
+    app = create_app(token=os.environ.get("DESK_PAGE_TOKEN") or None) if args.desktop else create_app()
     _resume_kite(app, f"http://127.0.0.1:{port}/broker/callback")
     app.state.algos.start()
     app.state.scalper.start()
@@ -65,6 +69,8 @@ def main(argv: list[str] | None = None) -> None:
         print(f"{APP_NAME} is serving at {url}", flush=True)
         server.run()
         app.state.kite.disconnect()
+        if args.desktop:
+            logging.getLogger("desk.desktop").info("Backend stopped.")
         return
 
     thread = threading.Thread(target=server.run, name="desk-server", daemon=True)
@@ -106,6 +112,29 @@ def _resume_kite(app, redirect_uri: str) -> bool:
         return False
 
 
+def _desktop_diagnostics() -> None:
+    """Leave a trace in the backend log of why the backend stopped, whatever stopped it.
+
+    The desktop app writes our output to its backend log. A crash inside native code (a C library) gets no Python
+    traceback without faulthandler, and an error in a background thread would otherwise only end that thread.
+    """
+    import faulthandler
+    import sys
+
+    log = logging.getLogger("desk.desktop")
+    with contextlib.suppress(Exception):
+        faulthandler.enable(file=sys.stderr, all_threads=True)
+
+    def thread_failed(args) -> None:
+        if args.exc_type is SystemExit:
+            return
+        log.error("Background task %s failed", getattr(args.thread, "name", "?"),
+                  exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+
+    threading.excepthook = thread_failed
+    log.info("Backend started (process %s).", os.getpid())
+
+
 def _quit_when_stdin_closes(server: uvicorn.Server) -> None:
     """The desktop app holds our stdin open; when it exits or crashes the pipe closes and we stop."""
     import sys
@@ -118,8 +147,10 @@ def _quit_when_stdin_closes(server: uvicorn.Server) -> None:
         try:
             while stream.buffer.read(4096):
                 pass
-        except (OSError, ValueError):
-            pass
+            why = "the desktop app closed"
+        except (OSError, ValueError) as exc:
+            why = f"reading from the desktop app failed ({exc})"
+        logging.getLogger(__name__).warning("Stopping: %s.", why)
         server.should_exit = True
 
     threading.Thread(target=watch, name="desk-parent-watch", daemon=True).start()

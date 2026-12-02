@@ -51,9 +51,9 @@ const css = (name) => getComputedStyle(document.documentElement).getPropertyValu
 async function api(path, { method = "GET", body } = /** @type {any} */ ({})) {
   let response;
   try {
-    response = await fetch("/api" + path, { method, headers: { "X-Desk-Token": TOKEN, ...(body ? { "Content-Type": "application/json" } : {}) },
+    response = await (/** @type {any} */ (window).deskFetch || fetch)("/api" + path, { method, headers: { "X-Desk-Token": TOKEN, ...(body ? { "Content-Type": "application/json" } : {}) },
       body: body ? JSON.stringify(body) : undefined });
-  } catch (err) { throw new Error("The desk is not answering."); }
+  } catch (err) { throw /** @type {any} */ (window).deskFetch ? err : new Error("The desk is not answering."); }
   let payload = null;
   try { payload = await response.json(); } catch (err) { /* empty */ }
   if (!response.ok) {

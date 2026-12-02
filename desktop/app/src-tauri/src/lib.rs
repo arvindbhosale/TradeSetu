@@ -35,6 +35,14 @@ mod updates;
 
 #[cfg(desktop)]
 const BACKEND_START_TIMEOUT: Duration = Duration::from_secs(120);
+/// How often the app checks that the local backend is still running.
+#[cfg(desktop)]
+const BACKEND_WATCH_EVERY: Duration = Duration::from_secs(2);
+/// A backend that keeps stopping is left stopped (its log says why) after this many restarts in `RESTART_WINDOW`.
+#[cfg(desktop)]
+const MAX_RESTARTS: usize = 5;
+#[cfg(desktop)]
+const RESTART_WINDOW: Duration = Duration::from_secs(600);
 
 /// Phones have no Python to run the desk, so they only open a hosted one.
 const LOCAL_SUPPORTED: bool = cfg!(desktop);
@@ -82,6 +90,12 @@ impl Default for Config {
 struct Backend {
     child: Option<Child>,
     port: u16,
+    /// The backend answered once since it was started: from then on the watchdog restarts it if it stops.
+    ready: bool,
+    /// The watchdog thread is running.
+    watching: bool,
+    /// When the watchdog restarted the backend, for the crash-loop limit.
+    restarts: Vec<Instant>,
 }
 
 #[derive(Default)]
@@ -176,10 +190,42 @@ fn log_tail(path: &Path, bytes: u64) -> String {
     text
 }
 
+/// The page token every backend of this app run gets, so a page that is open keeps working after the watchdog
+/// restarts a backend. Random per run: it keeps other web pages from calling the local API.
+#[cfg(desktop)]
+fn page_token() -> &'static str {
+    use std::hash::{BuildHasher, Hasher};
+    static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TOKEN.get_or_init(|| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        (0..4u64)
+            .map(|i| {
+                // RandomState is keyed from the operating system's random source.
+                let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+                h.write_u64(i);
+                h.write_u128(now);
+                h.write_u32(std::process::id());
+                format!("{:016x}", h.finish())
+            })
+            .collect()
+    })
+}
+
+/// Keeps the last run's log as `backend-previous.log`, so the reason a backend stopped survives a restart.
+#[cfg(desktop)]
+fn keep_previous_log(log: &Path) {
+    if fs::metadata(log).map(|m| m.len() > 0).unwrap_or(false) {
+        let previous = log.with_file_name("backend-previous.log");
+        let _ = fs::remove_file(&previous);
+        let _ = fs::rename(log, &previous);
+    }
+}
+
 #[cfg(desktop)]
 fn spawn_backend(app: &AppHandle, port: u16) -> Result<Child, String> {
     let exe = backend_executable(app)?;
     let log = log_path(app)?;
+    keep_previous_log(&log);
     let out = fs::File::create(&log).map_err(|e| format!("Cannot write {}: {e}", log.display()))?;
     let err = out.try_clone().map_err(|e| e.to_string())?;
 
@@ -204,6 +250,10 @@ fn spawn_backend(app: &AppHandle, port: u16) -> Result<Child, String> {
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err))
         .env("PYTHONUNBUFFERED", "1")
+        // The log file takes any character (₹ and the like), whatever the Windows code page.
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("DESK_PAGE_TOKEN", page_token())
         .env("TRADINGAGENTS_NO_UPDATE_CHECK", "1");
     #[cfg(windows)]
     {
@@ -228,6 +278,7 @@ fn ensure_local_backend(app: &AppHandle) -> Result<String, String> {
             let port = free_port()?;
             backend.child = Some(spawn_backend(app, port)?);
             backend.port = port;
+            backend.ready = false;
         }
         backend.port
     };
@@ -236,6 +287,13 @@ fn ensure_local_backend(app: &AppHandle) -> Result<String, String> {
     let started = Instant::now();
     loop {
         if TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok() {
+            let mut backend = state.backend.lock().unwrap();
+            backend.ready = true;
+            if !backend.watching {
+                backend.watching = true;
+                let handle = app.clone();
+                std::thread::spawn(move || watch_backend(handle));
+            }
             return Ok(format!("http://127.0.0.1:{port}/"));
         }
         {
@@ -256,10 +314,87 @@ fn ensure_local_backend(app: &AppHandle) -> Result<String, String> {
     }
 }
 
+/// Whether a crash loop has used up its restarts: more than `MAX_RESTARTS` within `RESTART_WINDOW`.
+#[cfg(desktop)]
+fn restarts_used_up(restarts: &mut Vec<Instant>, now: Instant) -> bool {
+    restarts.retain(|t| now.duration_since(*t) < RESTART_WINDOW);
+    restarts.len() >= MAX_RESTARTS
+}
+
+#[cfg(desktop)]
+fn note_in_log(app: &AppHandle, line: &str) {
+    use std::io::Write;
+    if let Ok(path) = log_path(app) {
+        if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(file, "[TradeSetu app] {line}");
+        }
+    }
+}
+
+/// Restarts the local backend when it stops while the app is open, on the same port and with the same page token,
+/// so the open page carries on after a few seconds instead of showing "not answering" until the app is restarted.
+#[cfg(desktop)]
+fn watch_backend(app: AppHandle) {
+    let state = app.state::<AppState>();
+    loop {
+        std::thread::sleep(BACKEND_WATCH_EVERY);
+        let port = {
+            let mut backend = state.backend.lock().unwrap();
+            if !backend.ready {
+                continue; // starting, or stopped on purpose (server mode, app closing)
+            }
+            let status = match backend.child.as_mut().map(|c| c.try_wait()) {
+                Some(Ok(Some(status))) => status,
+                _ => continue, // running, or no backend
+            };
+            backend.child = None;
+            backend.ready = false;
+            note_in_log(&app, &format!("The desk backend stopped ({status})."));
+            if restarts_used_up(&mut backend.restarts, Instant::now()) {
+                note_in_log(&app, "It stopped too often: not restarting it again. Restart the app.");
+                continue;
+            }
+            backend.restarts.push(Instant::now());
+            let port = backend.port;
+            match spawn_backend(&app, port) {
+                Ok(child) => backend.child = Some(child),
+                Err(e) => {
+                    note_in_log(&app, &format!("Restarting it failed: {e}"));
+                    continue;
+                }
+            }
+            port
+        };
+        // Wait outside the lock, so closing the app is never held up.
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let started = Instant::now();
+        while started.elapsed() < BACKEND_START_TIMEOUT {
+            if TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok() {
+                break;
+            }
+            let exited = {
+                let mut backend = state.backend.lock().unwrap();
+                !backend.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+            };
+            if exited {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        // Watch it again, unless the app stopped it meanwhile (server mode, closing). One that stopped while
+        // starting is then restarted again at the next check, within the crash-loop limit.
+        let mut backend = state.backend.lock().unwrap();
+        if backend.child.is_some() {
+            backend.ready = true;
+        }
+    }
+}
+
 #[cfg(desktop)]
 fn stop_backend(app: &AppHandle) {
     let state = app.state::<AppState>();
     let mut backend = state.backend.lock().unwrap();
+    backend.ready = false;
     if let Some(mut child) = backend.child.take() {
         drop(child.stdin.take()); // asks it to shut down cleanly
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -649,4 +784,41 @@ fn app_start_url() -> Url {
     #[cfg(not(any(windows, target_os = "android")))]
     let base = "tauri://localhost/index.html";
     Url::parse(base).expect("static url")
+}
+
+#[cfg(all(test, desktop))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crash_loop_stops_being_restarted_and_old_restarts_expire() {
+        let now = Instant::now();
+        let mut restarts = vec![now; MAX_RESTARTS - 1];
+        assert!(!restarts_used_up(&mut restarts, now));
+        restarts.push(now);
+        assert!(restarts_used_up(&mut restarts, now));
+        assert!(!restarts_used_up(&mut restarts, now + RESTART_WINDOW));
+        assert!(restarts.is_empty());
+    }
+
+    #[test]
+    fn the_page_token_is_long_and_stays_the_same_for_the_run() {
+        assert_eq!(page_token().len(), 64);
+        assert_eq!(page_token(), page_token());
+    }
+
+    #[test]
+    fn the_previous_log_is_kept() {
+        let dir = std::env::temp_dir().join(format!("tradesetu-log-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("backend.log");
+        fs::write(&log, "Fatal Python error").unwrap();
+        keep_previous_log(&log);
+        assert!(!log.exists());
+        assert_eq!(fs::read_to_string(dir.join("backend-previous.log")).unwrap(), "Fatal Python error");
+        fs::write(&log, "").unwrap();
+        keep_previous_log(&log); // an empty log does not replace the kept one
+        assert_eq!(fs::read_to_string(dir.join("backend-previous.log")).unwrap(), "Fatal Python error");
+        let _ = fs::remove_dir_all(dir);
+    }
 }

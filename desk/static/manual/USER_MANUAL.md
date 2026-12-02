@@ -2014,6 +2014,8 @@ The rating is a language model's opinion. It can be wrong, and two runs can disa
 | Algo says "Blocked: candles are delayed" | Normal with Yahoo data in a live market. Use daily algos, or add Kite's historical data. |
 | Algo says "waiting for a fresh entry" for days | The strategy has been in the same trend since you started it. It will act on the next new signal. |
 | A scanner line says "bought, NO stoploss" | Place a stoploss yourself in the GTT form or in Kite. |
+| "The desk's local service is not answering" (desktop app) | The desk's background service on your computer stopped. The app restarts it by itself within a few seconds and the page carries on; anything you were sending at that moment is not sent again, so check it went through. If the message stays, close and reopen the app, then send **Desk > Show backend log** (and `backend-previous.log` next to it, the run before) to find out why it stopped. |
+| "The desk is not answering. Check your internet connection" (phone app, or desktop app on your server) | Your phone or computer cannot reach your server. Wait for a better connection, then reload. |
 | An order shows as sent but you see no shares | It may not have filled. Check Today's orders and Kite. |
 | Anything looks wrong and you are unsure | Turn on the **Kill switch**, then check your positions in Kite itself. |
 
