@@ -83,6 +83,7 @@ const S = {
   chart: /** @type {any} */ (null), series: /** @type {any} */ (null), bars: /** @type {any[]} */ ([]), barInfo: /** @type {any} */ (null),
   lines: /** @type {any[]} */ ([]), drag: /** @type {any} */ (null), pickLevel: false,
   pdb: /** @type {any} */ (null), pdbSeen: "", pdbBusy: false,
+  er: /** @type {any} */ (null), erSeen: "", erBusy: false, emaSeries: /** @type {any} */ (null),
   timers: /** @type {any[]} */ ([]), dirty: false, paintedAtm: /** @type {number|null} */ (null), lastX: 0, busy: false, chainAt: 0,
 };
 
@@ -95,7 +96,8 @@ function build(host) {
       h("span", { class: "grow" }),
       h("span", { class: "lbl", text: "Strategy" }),
       h("div", { class: "seg small", id: "ps-strat" },
-        h("button", { type: "button", "data-strat": "none", text: "None" }), h("button", { type: "button", "data-strat": "pdb", text: "Previous Day Breakout" })),
+        h("button", { type: "button", "data-strat": "none", text: "None" }), h("button", { type: "button", "data-strat": "pdb", text: "Previous Day Breakout" }),
+        h("button", { type: "button", "data-strat": "er", text: "EMA Retest" })),
       h("span", { class: "pill", id: "ps-stream", text: "Connecting…" }),
       h("span", { class: "pill ps-desk-only", id: "ps-clock" }),
       h("button", { type: "button", id: "ps-arm", class: "primary" }),
@@ -114,6 +116,7 @@ function build(host) {
         h("div", { class: "ps-chartnote", id: "ps-chartnote" })),
       h("aside", { class: "ps-panel" },
         h("div", { class: "ps-box ps-pdb", id: "ps-pdb", hidden: true }),
+        h("div", { class: "ps-box ps-pdb", id: "ps-er", hidden: true }),
         h("div", { class: "ps-box" },
           h("div", { class: "row between" }, h("span", { class: "lbl", text: "Expiry" }), h("select", { id: "ps-expiry", "aria-label": "Expiry" })),
           leg("ce"), leg("pe"),
@@ -191,8 +194,9 @@ function wire() {
     const t = /** @type {HTMLElement} */ (e.target).closest("button,td[data-pick]");
     if (!t) return;
     const d = /** @type {HTMLElement} */ (t).dataset;
-    if (d.strat) setStrategy(d.strat === "pdb");
+    if (d.strat) setStrategy(d.strat);
     else if (d.pdb) pdbAction(d.pdb);
+    else if (d.er) erAction(d.er);
     else if (d.under) setUnder(d.under);
     else if (d.tf) { S.tf = d.tf; store("tf", S.tf); loadChart(); paintSegs(); }
     else if (d.on) { S.chartOn = d.on; loadChart(); paintSegs(); }
@@ -343,6 +347,8 @@ function makeChart() {
   });
   S.series = S.chart.addCandlestickSeries({ upColor: css("--good"), downColor: css("--bad"), borderVisible: false,
     wickUpColor: css("--good"), wickDownColor: css("--bad") });
+  S.emaSeries = S.chart.addLineSeries({ color: css("--s3") || "#7c5cff", lineWidth: 2, priceLineVisible: false, lastValueVisible: true,
+    crosshairMarkerVisible: false, title: "EMA" });
   S.chart.subscribeClick((param) => {
     if (!S.pickLevel || !param.point) return;
     const price = S.series.coordinateToPrice(param.point.y);
@@ -368,8 +374,9 @@ async function loadChart() {
     S.series.applyOptions({ priceFormat: { type: "price", precision: 2, minMove: 0.05 } });
     S.chart.timeScale().scrollToRealTime();
     $("#ps-chartnote").textContent = "";
+    paintEma();
   } catch (err) {
-    S.barInfo = null; S.bars = []; S.series.setData([]);
+    S.barInfo = null; S.bars = []; S.series.setData([]); if (S.emaSeries) S.emaSeries.setData([]);
     $("#ps-chartnote").textContent = "Chart: " + err.message;
   }
   paintLines();
@@ -413,6 +420,16 @@ function paintLines() {
       add(setup.target, css("--good"), `Setup target 1:${pdb.settings.rules.rr}`, LWC.LineStyle.Dashed, null);
     }
   }
+  const er = S.er, erOn = er && er.settings.enabled && er.today;
+  if (erOn && S.chain.spot_key === key && S.under === er.settings.underlying && er.current && !er.positions.length) {
+    const c = er.current, plan = er.plan;
+    if (c.trigger != null) add(c.trigger, css("--s4") || "#d39b26", `${c.side > 0 ? "Buy CE above" : "Buy PE below"} (${c.pull_at} candle)`, LWC.LineStyle.Dotted, null);
+    if (plan) {
+      add(plan.line, css("--bad"), er.settings.rules.stop === "close" ? "Emergency stoploss" : "Setup stoploss", LWC.LineStyle.Dashed, null);
+      add(plan.target, css("--good"), `Setup target 1:${er.settings.rules.rr}`, LWC.LineStyle.Dashed, null);
+    }
+  }
+  if (erOn && S.tf !== er.settings.rules.timeframe) notes.push(`EMA Retest reads ${er.settings.rules.timeframe} candles: switch the chart to ${er.settings.rules.timeframe} to see them`);
   if (S.chartOn === "future" && S.view.positions.some((p) => p.stop && p.stop.unit === "points")) notes.push("Index-point stoplosses are drawn on the Spot chart.");
   if (S.barInfo) $("#ps-chartnote").textContent = notes.join(" · ");
 }
@@ -782,7 +799,7 @@ function onKey(e) {
 export function modeChanged(mode) {
   if (mode === S.mode) return;
   S.mode = mode; S.view = null; positionsSig = ""; /** @type {any} */ (paintView).sig = "";
-  if (S.host) { paintSegs(); loadView(); ticket(); loadPdb(); }
+  if (S.host) { paintSegs(); loadView(); ticket(); loadPdb(); loadEr(); }
 }
 function setUnder(name) {
   S.under = name; store("under", name); S.expiry = ""; S.chain = null; S.spot = null;
@@ -795,8 +812,8 @@ function paintSegs() {
   S.host.querySelectorAll("[data-under]").forEach((b) => b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.under === S.under)));
   S.host.querySelectorAll("[data-tf]").forEach((b) => b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.tf === S.tf)));
   S.host.querySelectorAll("[data-on]").forEach((b) => b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.on === S.chartOn)));
-  const on = !!(S.pdb && S.pdb.settings.enabled);
-  S.host.querySelectorAll("[data-strat]").forEach((b) => b.setAttribute("aria-pressed", String((/** @type {HTMLElement} */ (b).dataset.strat === "pdb") === on)));
+  const strat = S.pdb && S.pdb.settings.enabled ? "pdb" : S.er && S.er.settings.enabled ? "er" : "none";
+  S.host.querySelectorAll("[data-strat]").forEach((b) => b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.strat === strat)));
   S.host.querySelectorAll("[data-unit]").forEach((b) => b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.unit === S.unit)));
   ["ce", "pe"].forEach((k) => S.host && S.host.querySelectorAll(`[data-follow="${k}"] button`).forEach((b) =>
     b.setAttribute("aria-pressed", String((/** @type {HTMLElement} */ (b).dataset.v === "1") === S.legs[k].follow))));
@@ -1093,10 +1110,20 @@ async function loadPdb() {
   paintPdb(); paintSegs(); paintLines();
 }
 
-async function setStrategy(on) {
-  try { await api("/scalper/prevday", { method: "PUT", body: { enabled: on } }); } catch (err) { toast(err.message, "bad"); }
-  if (on && S.under !== "NIFTY") setUnder("NIFTY");
-  await loadPdb();
+/** The Strategy switch: None, Previous Day Breakout or EMA Retest (one at a time). */
+async function setStrategy(which) {
+  try {
+    await api("/scalper/prevday", { method: "PUT", body: { enabled: which === "pdb" } });
+    await api("/scalper/emaretest", { method: "PUT", body: { enabled: which === "er" } });
+  } catch (err) { toast(err.message, "bad"); }
+  if (which === "pdb" && S.under !== "NIFTY") setUnder("NIFTY");
+  await Promise.all([loadPdb(), loadEr()]);
+  const under = S.er && S.er.settings.underlying;
+  if (which === "er") {
+    if (under && S.under !== under) setUnder(under);
+    const tf = S.er && S.er.settings.rules.timeframe;
+    if (tf && TFS.some(([v]) => v === tf) && S.tf !== tf) { S.tf = tf; store("tf", S.tf); loadChart(); paintSegs(); }
+  }
 }
 
 async function savePdb(body, done) {
@@ -1225,6 +1252,169 @@ function pdbAdvanced() {
   });
 }
 
+// -- EMA Retest: the EMA cross, the pullback candle, the entry on its break (desk/emaretest.py) ------------------------
+
+/** The EMA on the chart, when the chart shows the strategy's index at its candle size (closes of the loaded candles). */
+function paintEma() {
+  if (!S.emaSeries) return;
+  const v = S.er, on = v && v.settings && v.settings.enabled;
+  if (!on || !S.chain || S.under !== v.settings.underlying || S.chartOn !== "spot" || S.tf !== v.settings.rules.timeframe || !S.bars.length) {
+    S.emaSeries.setData([]); return;
+  }
+  const n = v.settings.rules.ema, k = 2 / (n + 1), out = [];
+  let e = null;
+  for (const b of S.bars) { e = e == null ? b.close : e + k * (b.close - e); out.push({ time: b.time, value: Math.round(e * 100) / 100 }); }
+  S.emaSeries.applyOptions({ title: `EMA ${n}` });
+  S.emaSeries.setData(out);
+}
+
+async function loadEr() {
+  if (!S.shown || S.erBusy) return;
+  S.erBusy = true;
+  try { S.er = await api("/scalper/emaretest?mode=" + S.mode); } catch (err) { S.er = { error: err.message, settings: (S.er && S.er.settings) || { enabled: false, rules: {} } }; }
+  S.erBusy = false;
+  const v = S.er, c = v.current;
+  if (v.ready && c && v.settings.when !== "show" && S.erSeen !== c.id) {
+    toast(`EMA Retest: entry reached, buy ${c.option} (setup from ${c.signal_at}). See the card on the right.`, "good");
+    S.erSeen = c.id;
+  }
+  paintEr(); paintSegs(); paintLines(); paintEma();
+}
+
+async function saveEr(body, done) {
+  try { await api("/scalper/emaretest", { method: "PUT", body }); if (done) toast(done, "good"); } catch (err) { toast(err.message, "bad"); }
+  await loadEr();
+}
+
+async function erAction(what) {
+  const v = S.er;
+  if (!v) return;
+  const c = v.current;
+  if (what === "skip") {
+    if (c) { await act("/scalper/emaretest/skip", { id: c.id }, "Skipped this setup. The next one is shown when it forms."); }
+    loadEr(); return;
+  }
+  if (what === "advanced") { erAdvanced(); return; }
+  if (what.startsWith("when:")) { saveEr({ when: what.slice(5) }); return; }
+  if (what.startsWith("under:")) { await saveEr({ underlying: what.slice(6) }); if (S.under !== what.slice(6)) setUnder(what.slice(6)); return; }
+  if (what.startsWith("offset:")) { saveEr({ offset: Number(what.slice(7)) }); return; }
+  if (what.startsWith("lots:")) { saveEr({ lots: Math.max(1, Math.min(50, v.settings.lots + Number(what.slice(5)))) }); return; }
+  if (what !== "buy") return;
+  const plan = v.plan;
+  if (!plan || !c) { toast("There is no setup to buy now.", "bad"); return; }
+  if (!S.view || !S.view.armed) { toast(`Arm Pro Scalper for ${S.mode} trading first (the button at the top).`, "bad"); return; }
+  if (S.view.prefs.confirm_orders) {
+    const ok = await confirmOrder({ mode: S.mode, kind: plan.option.toLowerCase(), key: plan.key, action: "buy", lots: v.settings.lots, spot_key: plan.spot_key });
+    if (!ok) return;
+  }
+  try {
+    const out = await api("/scalper/emaretest/take", { method: "POST", body: { mode: S.mode, id: c.id, lots: v.settings.lots } });
+    if (out.position) toast(`Bought ${out.position.quantity} ${out.position.tradingsymbol} at ${f2(out.position.avg)}.`, "good");
+    else if (out.working) toast(`Buying ${out.working.quantity} ${out.working.tradingsymbol} at ${f2(out.working.price)}…`);
+  } catch (err) { toast(err.message, "bad"); }
+  loadView(); loadEr();
+}
+
+const ER_STATE = { traded: "TRADED", cancelled: "CANCELLED", lapsed: "LAPSED", skipped: "NOT TAKEN", pullback: "WAITING", waiting: "WAITING", open: "ENTRY REACHED" };
+const ER_OFFSETS = [[-2, "2 ITM"], [-1, "1 ITM"], [0, "ATM"], [1, "1 OTM"], [2, "2 OTM"]];
+
+function paintEr() {
+  const box = $("#ps-er"), v = S.er;
+  if (!box) return;
+  box.hidden = !(v && v.settings && v.settings.enabled);
+  if (box.hidden) { box.replaceChildren(); return; }
+  const st = v.settings, r = st.rules, today = v.today, c = v.current, plan = v.plan, under = st.underlying;
+  const up = (side) => side > 0, word = (side, a, b) => (up(side) ? a : b);
+  const parts = [];
+  if (S.under !== under) parts.push(h("div", { class: "ps-banner warn", text: `EMA Retest is set to ${under}. Pick ${under} above to see its setups.` }));
+  if (v.error) parts.push(h("div", { class: "ps-banner bad", text: v.error }));
+  const mark = c && v.marks && v.marks[c.id];
+  if (v.positions && v.positions.length) {
+    const p = v.positions[0];
+    parts.push(h("div", { class: "ps-pdb-head" }, h("b", { text: "In a trade" }), h("span", { class: "ps-tag up", text: "OPEN" })),
+      h("p", { class: "muted", text: `${p.tradingsymbol || ""} (${p.mode}). ${v.exit_rule || "Its stoploss and target are on the index, in the position below."} One trade at a time.` }));
+  } else if (c && v.ready && plan) {
+    const pts = (a, b) => `${Math.abs(a - b).toFixed(0)} pts`;
+    parts.push(h("div", { class: "ps-pdb-head" }, h("b", { text: "Entry reached" }), h("span", { class: "ps-tag up", text: `BUY ${c.option}` })),
+      h("p", { class: "muted", text: `${under} crossed ${word(c.side, "above", "below")} the EMA at ${c.signal_at}, pulled back at ${c.pull_at} and has broken that candle's ${word(c.side, "high", "low")} (${f2(c.trigger)}).` }),
+      h("div", { class: "ps-pdb-kv num" },
+        h("div", {}, h("span", { text: "Strike" }), h("b", { text: `${under} ${nf0.format(plan.strike)} ${plan.option}` })),
+        h("div", {}, h("span", { text: "Premium · bid / ask" }), h("b", { text: `${f2(plan.ltp)} · ${f2(plan.bid)} / ${f2(plan.ask)}` })),
+        h("div", {}, h("span", { text: r.stop === "close" ? `Stoploss: a ${r.timeframe} close ${word(c.side, "below", "above")} the EMA` : `Stoploss on ${under}` }),
+          h("b", { class: "down" }, r.stop === "close" ? `EMA ${f2(today && today.ema)}` : f2(plan.line), h("small", { text: r.stop === "close" ? ` (emergency ${f2(plan.line)})` : ` (${pts(plan.line, plan.spot)} from now)` }))),
+        h("div", {}, h("span", { text: `Target on ${under} (1:${r.rr})` }), h("b", { class: "up" }, f2(plan.target), h("small", { text: ` (${pts(plan.target, plan.spot)} from now)` }))),
+        h("div", {}, h("span", { text: "Lots" }), h("div", { class: "ps-step" }, h("button", { type: "button", "data-er": "lots:-1", text: "−" }),
+          h("span", { class: "num", text: `${st.lots} lot${st.lots === 1 ? "" : "s"}` }), h("button", { type: "button", "data-er": "lots:1", text: "+" })))),
+      h("div", { class: "ps-act" }, h("button", { type: "button", class: "ps-buy", "data-er": "buy", text: `Buy ${nf0.format(plan.strike)} ${plan.option}` }),
+        h("button", { type: "button", "data-er": "skip", style: "flex:0 0 auto", text: "Skip" })),
+      h("p", { class: "hint", text: `Bought at the ask. The target ${r.stop === "close" ? "and the emergency stoploss are" : "and stoploss are"} on the index in Pro Scalper` +
+        (r.stop === "close" ? `; the trade is sold when a finished ${r.timeframe} candle closes beyond the EMA (checked every 20 seconds).` : ".") +
+        (st.when === "auto" && S.mode === "live" ? " Place by itself works on paper only: press Buy for a live trade." : "") }));
+  } else if (c && v.ready && v.plan_error) {
+    parts.push(h("div", { class: "ps-pdb-head" }, h("b", { text: "Entry reached" }), h("span", { class: "ps-tag up", text: `BUY ${c.option}` })),
+      h("div", { class: "ps-banner bad", text: v.plan_error }));
+  } else if (c && mark) {
+    parts.push(h("div", { class: "ps-pdb-head" }, h("b", { text: "EMA Retest" }), h("span", { class: "ps-tag", text: mark.what === "skipped" ? "SKIPPED" : mark.what === "bought" ? "TAKEN" : "NOT PLACED" })),
+      h("p", { class: "muted", text: mark.what === "refused" ? `The ${c.signal_at} setup was not placed: ${mark.why}` : `The ${c.signal_at} setup is ${mark.what}. The next one shows when it forms.` }));
+  } else if (c) {
+    const text = c.state === "pullback"
+      ? `${under} crossed ${word(c.side, "above", "below")} the EMA at ${c.signal_at}. Waiting for a ${word(c.side, "red", "green")} candle that still closes ${word(c.side, "above", "below")} the EMA (within ${r.pullback} candle${r.pullback === 1 ? "" : "s"}).`
+      : `Buy ${c.option} when ${under} goes ${word(c.side, "above", "below")} ${f2(c.trigger)} (the ${c.pull_at} candle's ${word(c.side, "high", "low")})` +
+        (r.entry === "close" ? " on a candle close" : "") + `. Now ${f2(v.spot)}. A close ${word(c.side, "below", "above")} the EMA first cancels it.`;
+    parts.push(h("div", { class: "ps-pdb-head" }, h("b", { text: "EMA Retest" }), h("span", { class: "ps-tag", text: c.state === "pullback" ? "CROSSED" : `WAITING · ${c.option}` })),
+      h("p", { class: "muted", text }));
+  } else if (today) {
+    const done = today.trades >= r.max_trades;
+    parts.push(h("div", { class: "ps-pdb-head" }, h("b", { text: "EMA Retest" }), h("span", { class: "ps-tag", text: done ? "DONE TODAY" : "WATCHING" })),
+      h("p", { class: "muted", text: done ? `${today.trades} of ${r.max_trades} trade${r.max_trades === 1 ? "" : "s"} today: no more setups today.`
+        : `Watching for a ${r.timeframe} candle to cross the ${r.ema} EMA (now ${f2(today.ema)}). Setups ${r.start}–${r.last_entry}.` }));
+  }
+  if (today && today.setups.length) {
+    parts.push(h("table", { class: "ps-pdb-levels num" }, h("tbody", {}, ...today.setups.slice(-5).map((x) => h("tr", {},
+      h("td", { text: `${x.signal_at} ${x.side > 0 ? "Buy" : "Sell"}` }),
+      h("td", { text: (ER_STATE[x.state] || x.state) + (x.state === "traded" ? ` · ${x.reason}` : ""), title: x.note || "" }))))));
+  }
+  parts.push(h("div", { class: "ps-pdb-how" },
+    h("div", { class: "row between" }, h("span", { class: "lbl", text: "How it trades" }), h("button", { type: "button", class: "link", "data-er": "advanced", text: "Advanced…" })),
+    h("div", { class: "row" }, ...(v.underlyings || ["NIFTY", "BANKNIFTY"]).map((u) =>
+      h("button", { type: "button", class: "ps-chk", "data-er": "under:" + u, "aria-pressed": String(under === u), text: u }))),
+    h("div", { class: "row between", style: "margin-top:6px" }, h("span", { class: "muted", text: "Strike" }),
+      h("div", { class: "seg small" }, ...ER_OFFSETS.map(([k, t]) => h("button", { type: "button", "data-er": "offset:" + k, "aria-pressed": String(st.offset === k), text: t })))),
+    h("div", { class: "row between", style: "margin-top:6px" }, h("span", { class: "muted", text: "When the entry is reached" }),
+      h("div", { class: "seg small" }, ...PDB_WHEN.map(([k, t]) => h("button", { type: "button", "data-er": "when:" + k, "aria-pressed": String(st.when === k), text: t })))),
+    h("p", { class: "hint", text: `${r.ema} EMA on ${r.timeframe} candles · target 1:${r.rr} · ${r.max_trades} trade${r.max_trades === 1 ? "" : "s"} a day · no new setup from ${r.last_entry}. Test any change on Backtest → EMA Retest first.` })));
+  box.replaceChildren(...parts.filter(Boolean));
+}
+
+function erAdvanced() {
+  const v = S.er;
+  if (!v) return;
+  const r = v.settings.rules;
+  const num = (name, label, value, attrs = {}) => h("label", {}, label, h("input", { type: "number", name, value: String(value), step: "any", ...attrs }));
+  const time = (name, label) => h("label", {}, label, h("input", { type: "time", name, value: r[name], min: "09:15", max: "15:30" }));
+  const pick = (name, label, options) => h("label", {}, label, h("select", { name }, Object.entries(options).map(([k, t]) => h("option", { value: k, text: t, selected: String(r[name]) === k }))));
+  const form = h("form", { method: "dialog" },
+    h("p", { class: "hint", text: "Where the videos were unclear: the risk is measured to the EMA as it was at entry; a waiting entry stays valid until the no-new-trade time or a close beyond the EMA." }),
+    h("div", { class: "grid2" },
+      num("ema", "EMA length", r.ema, { min: "2", max: "200", step: "1" }),
+      pick("timeframe", "Candle size", { "3m": "3 minutes", "5m": "5 minutes", "15m": "15 minutes" }),
+      pick("cross", "The cross", v.crosses), num("pullback", "Candles to wait for the pullback", r.pullback, { min: "1", max: "10", step: "1" }),
+      pick("entry", "Enter when", v.entries), num("valid", "Entry stays valid for (candles, 0 = until the no-new-trade time)", r.valid, { min: "0", max: "75", step: "1" }),
+      pick("stop", "Stoploss", v.stops), num("hard_stop", "Emergency stoploss (times the planned risk)", r.hard_stop, { min: "1", max: "5" }),
+      num("rr", "Target (times the stoploss)", r.rr, { min: "0.5", max: "10" }),
+      num("min_risk", "Smallest stoploss (points, 0 = none)", r.min_risk, { min: "0" }),
+      num("max_risk", "Skip if the stoploss is more than (points, 0 = never)", r.max_risk, { min: "0" }),
+      num("max_trades", "Trades a day", r.max_trades, { min: "1", max: "10", step: "1" }),
+      pick("sides", "Buy or Sell", v.sides), time("start", "First setup from"), time("last_entry", "No new trade from")));
+  dialog("EMA Retest settings", [form], "Save", true).then((ok) => {
+    if (!ok) return;
+    const f = /** @type {any} */ (form), n = (k) => parseFloat(f[k].value);
+    saveEr({ rules: { ema: n("ema"), timeframe: f.timeframe.value, cross: f.cross.value, pullback: n("pullback"), entry: f.entry.value, valid: n("valid"),
+      stop: f.stop.value, hard_stop: n("hard_stop"), rr: n("rr"), min_risk: n("min_risk"), max_risk: n("max_risk"), max_trades: n("max_trades"),
+      sides: f.sides.value, start: f.start.value, last_entry: f.last_entry.value } }, "Saved.");
+  });
+}
+
 // -- the tab's life -------------------------------------------------------------------------------------------------------
 
 /** First open: build the screen and load it. */
@@ -1238,7 +1428,7 @@ export async function mount(host, mode = "paper") {
   paintSegs(); paintInputs();
   show();
   await loadUnderlyings();
-  await Promise.all([loadView(), loadChain(true), loadPdb()]);
+  await Promise.all([loadView(), loadChain(true), loadPdb(), loadEr()]);
 }
 
 export function show() {
@@ -1248,6 +1438,7 @@ export function show() {
   S.timers.push(setInterval(() => { if (!document.hidden) loadView(); }, 1500));
   S.timers.push(setInterval(pollPrices, 3000));
   S.timers.push(setInterval(() => { if (!document.hidden) loadPdb(); }, 15000));
+  S.timers.push(setInterval(() => { if (!document.hidden) loadEr(); }, 5000));
   if (S.chain) loadChart();
   loadView();
 }
