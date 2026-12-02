@@ -453,9 +453,9 @@
 
   // -- one Backtest screen: what to test, then one set of dates and capital ----------------
 
-  const BT_PANES = { strategy: "#bt-strategy", aiscan: "#bt-aiscan", structures: "#bt-structures", options: "#bt-options", prevday: "#bt-prevday", futures: "#bt-futures",
+  const BT_PANES = { strategy: "#bt-strategy", aiscan: "#bt-aiscan", structures: "#bt-structures", options: "#bt-options", prevday: "#bt-prevday", emaretest: "#bt-emaretest", futures: "#bt-futures",
     optimise: "#bt-optimise", portfolio: "#bt-portfolio", agents: "#bt-agents", pairs: "#bt-pairs", signal: "#bt-signal" };
-  const BT_SHARED = ["#form-bt", "#form-sbt", "#form-obt", "#form-pdbt", "#form-fbt"];     // these take From, To and Capital from the top
+  const BT_SHARED = ["#form-bt", "#form-sbt", "#form-obt", "#form-pdbt", "#form-erbt", "#form-fbt"];     // these take From, To and Capital from the top
 
   function syncSharedDates() {
     const from = $("#bt-from").value, to = $("#bt-to").value, capital = $("#bt-capital").value;
@@ -464,7 +464,7 @@
 
   function showBacktestPane(kind) {
     Object.entries(BT_PANES).forEach(([key, id]) => { $(id).hidden = key !== kind; });
-    $$(".bt-shared").forEach((el) => { el.hidden = !BT_SHARED.includes({ strategy: "#form-bt", structures: "#form-sbt", options: "#form-obt", prevday: "#form-pdbt", futures: "#form-fbt" }[kind]); });
+    $$(".bt-shared").forEach((el) => { el.hidden = !BT_SHARED.includes({ strategy: "#form-bt", structures: "#form-sbt", options: "#form-obt", prevday: "#form-pdbt", emaretest: "#form-erbt", futures: "#form-fbt" }[kind]); });
     const result = $("#bt-result");
     if ($(BT_PANES[kind]).contains(result) === false) result.hidden = true;
   }
@@ -1071,6 +1071,7 @@
     renderChecks(r);
     renderMother(r);
     renderPrevday(r);
+    renderEmaRetest(r);
     renderStepsCompare(r);
     renderAddsCompare(r);
     $("#bt-chart-title").textContent = `Portfolio value · ${r.symbol} · ${r.strategy.name} · ${state.app.intervals[r.interval]} candles · ${r.trade_type === "intraday" ? "Intraday" : "Positional"} · ${r.period.start} to ${r.period.end}`;
@@ -1102,6 +1103,11 @@
       ...(r.prevday ? [{ label: "Setup", get: (t) => `${t.setup} · ${t.option}` }, { label: "Strike rule", get: (t) => t.strike_rule },
         { label: "NIFTY in", num: true, get: (t) => inr2.format(t.spot_entry) }, { label: "Stoploss", num: true, get: (t) => inr2.format(t.stop) },
         { label: "Target", num: true, get: (t) => inr2.format(t.target) }, { label: "NIFTY out", num: true, get: (t) => inr2.format(t.spot_exit) },
+        { label: "Result in R", num: true, get: (t) => (t.r_multiple == null ? "–" : (t.r_multiple > 0 ? "+" : "") + t.r_multiple.toFixed(2) + "R"), tone: (t) => tone(t.pnl) }] : []),
+      ...(r.emaretest ? [{ label: "Setup", get: (t) => `${t.setup} · ${t.option}`, tone: (t) => (t.setup === "Sell" ? -1 : 1) },
+        { label: "Cross · pullback", get: (t) => `${t.cross_at} · ${t.pullback_at}` },
+        { label: "Index in", num: true, get: (t) => inr2.format(t.spot_entry) }, { label: "Stoploss", num: true, get: (t) => inr2.format(t.stop) },
+        { label: "Target", num: true, get: (t) => inr2.format(t.target) }, { label: "Index out", num: true, get: (t) => inr2.format(t.spot_exit) },
         { label: "Result in R", num: true, get: (t) => (t.r_multiple == null ? "–" : (t.r_multiple > 0 ? "+" : "") + t.r_multiple.toFixed(2) + "R"), tone: (t) => tone(t.pnl) }] : []),
       ...(r.mother ? [{ label: "Buy / Sell", get: (t) => (t.side === "SHORT" ? "Sell" : "Buy"), tone: (t) => (t.side === "SHORT" ? -1 : 1) },
         { label: "Mother candle", get: (t) => `${t.mother} (₹${inr2.format(t.mother_low)}–₹${inr2.format(t.mother_high)})` }] : []),
@@ -1184,6 +1190,26 @@
         h("div", {}, h("h4", { text: "By year" }), table(cols("Year"), x.by_year, "No trades.")),
         h("div", {}, h("h4", { text: "By strike row (days left to expiry)" }), table(cols("Row"), x.by_row, "No trades."),
           h("h4", { text: "By setup" }), table(cols("Setup"), x.by_setup, "No trades."))));
+  }
+
+  // EMA Retest: the result by year, by side and by how the trades ended.
+  function renderEmaRetest(r) {
+    const panel = $("#bt-emaretest-sum"), x = r.emaretest;
+    panel.hidden = !x;
+    if (!x) { panel.replaceChildren(); return; }
+    const cols = (first) => [{ label: first, get: (g) => g.name }, { label: "Trades", num: true, get: (g) => g.trades },
+      { label: "Winners", num: true, get: (g) => (g.trades ? Math.round(g.wins / g.trades * 100) + "%" : "–") },
+      { label: "Net P&L", num: true, get: (g) => rupees(g.pnl), tone: (g) => tone(g.pnl) },
+      { label: "Index points", num: true, get: (g) => (g.points > 0 ? "+" : "") + inr.format(Math.round(g.points)) },
+      { label: "Average R", num: true, get: (g) => (g.avg_r == null ? "–" : (g.avg_r > 0 ? "+" : "") + g.avg_r.toFixed(2)) }];
+    const avg = x.avg_r == null ? "no trades" : `${x.avg_r > 0 ? "+" : ""}${x.avg_r.toFixed(2)}R a trade on average`;
+    panel.replaceChildren(h("h3", { text: "EMA Retest" }),
+      h("p", { class: "hint", text: `${avg}; ${x.cancelled} setup${x.cancelled === 1 ? "" : "s"} cancelled by a close beyond the EMA before the entry. ` +
+        (x.trade_on === "index" ? "Net P&L is the index move × quantity, before costs." : "Net P&L is after slippage and charges, on modelled option prices. Index points are what the index moved for each trade: positive points with a negative P&L mean time decay and costs ate the move.") }),
+      h("div", { class: "grid2" },
+        h("div", {}, h("h4", { text: "By year" }), table(cols("Year"), x.by_year, "No trades.")),
+        h("div", {}, h("h4", { text: "Buy or Sell" }), table(cols("Side"), x.by_side, "No trades."),
+          h("h4", { text: "How the trades ended" }), table(cols("Exit"), x.by_exit, "No trades."))));
   }
 
   // With profit steps the same backtest is also run with one exit: did the steps help?
@@ -4649,6 +4675,29 @@
     });
   }
 
+  // -- EMA Retest backtest (index option buying) ------------------------------------------------------
+
+  function startEmaRetestBacktest() {
+    const form = $("#form-erbt");
+    const today = state.app.today, from = new Date(today); from.setFullYear(from.getFullYear() - 1);
+    form.start.value = from.toISOString().slice(0, 10); form.end.value = today;
+    const sync = () => { form.offset.disabled = form.slippage.disabled = form.iv_scale.disabled = form.trade_on.value !== "options"; };
+    form.trade_on.addEventListener("change", sync); sync();
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = $("button[type=submit]", form); showError("#erbt-error", null); syncSharedDates(); busy(button, true, "Running…");
+      const n = (name) => Number(form[name].value);
+      const rules = { ema: n("ema"), timeframe: form.timeframe.value, cross: form.cross.value, pullback: n("pullback"), entry: form.entry.value,
+        valid: n("valid"), stop: form.stop.value, hard_stop: n("hard_stop"), min_risk: n("min_risk"), max_risk: n("max_risk"), rr: n("rr"),
+        start: form.start_time.value, last_entry: form.last_entry.value, max_trades: n("max_trades"), sides: form.sides.value };
+      const body = { start: form.start.value, end: form.end.value, capital: n("capital"), lots: n("lots"), underlying: form.underlying.value,
+        trade_on: form.trade_on.value, offset: n("offset"), slippage: n("slippage"), iv_scale: n("iv_scale"), rules };
+      try { const r = await api("/backtest/emaretest", { method: "POST", body }); $("#bt-emaretest").append($("#bt-result")); renderBacktest(r); }
+      catch (err) { showError("#erbt-error", err); }
+      busy(button, false);
+    });
+  }
+
   // -- margin calculator: Zerodha's margin for a set of legs ------------------------------------------
 
   const mc = { underlyings: [], contracts: [], legs: [], loaded: "" };
@@ -5970,7 +6019,7 @@
     bta.start.value = iso(month); bta.end.value = today; bta.end.max = today;
     $("#form-order").product.value = state.app.settings.product;
     $("#form-order").risk_pct.value = state.app.settings.risk_per_trade_pct;
-    fillSettings(); setMode("paper"); startSectors(); startCharts(); startSecurity(); startOptimiser(); startPairs(); startSignalTest(); startPriceAlerts(); startAiScan(); startOptionsBacktest(); startPrevdayBacktest(); startFuturesBacktest(); startStructures(); startPortfolios(); startScreens(); startOptionChain(); startMarginCalc(); startAlgos(); startFnoAlgos(); startBuilder(); startScanner(); startGtt(); startMarketTools(); renderTheme(); startTicker();
+    fillSettings(); setMode("paper"); startSectors(); startCharts(); startSecurity(); startOptimiser(); startPairs(); startSignalTest(); startPriceAlerts(); startAiScan(); startOptionsBacktest(); startPrevdayBacktest(); startEmaRetestBacktest(); startFuturesBacktest(); startStructures(); startPortfolios(); startScreens(); startOptionChain(); startMarginCalc(); startAlgos(); startFnoAlgos(); startBuilder(); startScanner(); startGtt(); startMarketTools(); renderTheme(); startTicker();
     syncSharedDates(); showBacktestPane($("#bt-what").value);
     if (state.app.hosted) { $("#logout").hidden = false; $("#logout-2").hidden = false; $("#logout").title = "Signed in as " + state.app.user; }
     const wanted = location.hash.slice(1);        // an app shortcut or a reload opens the same section

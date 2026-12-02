@@ -1437,6 +1437,24 @@ A good candle to buy a CE is green with almost no top wick; for a PE, red with a
 
 The backtest is simulated the same way as the options buying backtest (Black-Scholes on India VIX, slippage and full charges). It also shows results by year, by strike row and by setup. Positive NIFTY points with a negative P&L mean time decay and costs ate the move.
 
+### EMA Retest (NIFTY or BANKNIFTY, option buying)
+
+**Backtest → What to test → EMA Retest**, and the same rules live in **Pro Scalper → Strategy → EMA Retest**.
+
+On 5-minute candles with the 20 EMA (both can be changed under Advanced):
+
+- **Buy (a CE)**: a candle opens below the EMA and closes above it. Within the next 2 candles one is red but still closes above the EMA. Buy when a later candle breaks that red candle's high.
+- **Sell (a PE)** is the mirror image: a candle opens above the EMA and closes below it, a green candle within 2 candles still closes below, and you buy the PE when its low breaks.
+- A close beyond the EMA before the entry cancels the setup. No new setup or entry from 13:30; one trade a day (Advanced: up to 10, one at a time).
+- **Stoploss**: a 5-minute *close* beyond the EMA. The trade is sold at that close, so a fast fall inside a candle could cost more than planned: an **emergency stoploss** sits 2× the planned risk away. Advanced offers a fixed stoploss at the EMA's price at entry, or at the red (green) candle's low (high).
+- **Target**: 3× the planned risk, measured from the entry to the EMA as it was at entry.
+
+Where the videos were unclear: the risk is measured to the EMA at entry, a waiting entry stays valid until 13:30 or until a close beyond the EMA, and a candle that only touches the EMA without closing beyond it changes nothing.
+
+**In Pro Scalper** the EMA, the entry level and the setup's stoploss and target are drawn on the chart (switch the chart to the strategy's candle size). The card says what it is waiting for. Once the index breaks the entry level an **Entry reached** card names the contract (ATM, or 1 to 2 strikes in or out of the money), its premium and the lots. **When the entry is reached**: *Only show*, *Ask me* (you press Buy or Skip; a Telegram alert is sent too), or *Place by itself* (paper only, and only while paper is armed). The close beyond the EMA is checked every 20 seconds on finished candles, for paper and live trades; Pro Scalper holds the emergency stoploss and the target on the index.
+
+The backtest trades the index itself (points before costs: does the rule have an edge?) or the options (Black-Scholes on India VIX, slippage and full charges; NIFTY's weekly expiry, BANKNIFTY's monthly). It shows results by year, by Buy or Sell and by how the trades ended.
+
 ### Index futures backtest
 
 **Backtest → What to test → Index futures.** Trades index futures in lots on any strategy's signals.
