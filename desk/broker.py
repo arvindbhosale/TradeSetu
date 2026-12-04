@@ -586,7 +586,7 @@ class Desk:
         self.notifier = notifier or Notifier(settings, (journal.parent / "alerts.jsonl") if journal else None, now=now)
         self._loss_state: dict[str, str] = {}       # mode -> the day its loss limit last tripped
         self.contract_lookup = contract_lookup      # (exchange, tradingsymbol) -> option contract, for F&O orders
-        self.algo_claims = None                     # (instrument, source, mode) -> signed quantity the OTHER F&O algos hold
+        self.algo_claims = None                     # (instrument, source, mode) -> signed quantity the OTHER F&O algos and Pro Scalper trades hold
         self.flatten_day: str | None = None         # the day an account's loss limit last tripped (either account)
         self.flatten_days: dict[str, str] = {}      # mode -> the day its intraday algos close out
         self.paper = paper or PaperBook(settings.get("paper_capital"))
@@ -777,7 +777,10 @@ class Desk:
                                   "armed F&O algo, never by a single order.")
             elif order.side == "SELL" or order.intent == "close":
                 held = self.paper.quantity(order.instrument) if mode == "paper" else self.live_position(order)
-                if held is not None and source.startswith("fno:") and order.intent == "close" and self.algo_claims:
+                # The account nets every owner's position in a contract: a Pro Scalper buy of a strike an F&O algo
+                # is short shows as 0 held. An owner closing its own trade counts only what the others do not hold.
+                if held is not None and self.algo_claims and (
+                        (source.startswith("fno:") and order.intent == "close") or source.startswith("scalp:")):
                     held -= self.algo_claims(order.instrument, source, mode)
                 if held is None:
                     errors.append("Could not read your positions to check this order.")

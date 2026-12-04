@@ -743,6 +743,19 @@ class Scalper:
                                       f"{problem}. The desk still watches your stoploss while it runs.", "bad")
 
     # -- exits -------------------------------------------------------------------------------------------------
+    def claimed(self, instrument: str, source: str, mode: str) -> int:
+        """The signed quantity of ``instrument`` that open ``mode`` Pro Scalper trades other than ``source``
+        (``scalp:<id>``) hold: below zero for a short. The desk's order check uses it with the F&O algos' claims.
+
+        Read without the lock on purpose: the order check runs while an F&O algo or this scalper holds its own lock,
+        and taking the other's would deadlock. A list snapshot is enough for a quantity check."""
+        total = 0
+        for p in list(self.state.get("positions") or []):
+            if p.get("mode") == mode and p.get("key") == instrument and p.get("state") in ("open", "exiting") \
+                    and self._source(p) != source:
+                total += int(p.get("quantity") or 0) * (1 if p.get("side") == "long" else -1)
+        return total
+
     def _position(self, position_id: str) -> dict:
         found = next((p for p in self.state["positions"] if p["id"] == position_id), None)
         if found is None:

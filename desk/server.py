@@ -211,7 +211,6 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     app_oi_map = OIMap(kite, derivatives, chain_history)
     app_liq_map = LiquidationMap(get=offline_json)
     algos.extra_live.append(fno_algos.live_names)
-    desk.algo_claims = fno_algos.claimed
     algos.extra_ticks.append(desk.close_paper_mcx)
     chart_orders = ChartOrders(desk, desk.ledger.path.parent / "chart_orders.json", derivatives)
     algos.extra_ticks.append(chart_orders.tick)
@@ -221,6 +220,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     stream = KiteStream(kite)
     desk.live_price = stream.price
     scalper = Scalper(desk, derivatives, stream, path=desk.ledger.path.parent / "scalper.json")
+    desk.algo_claims = lambda instrument, source, mode: (fno_algos.claimed(instrument, source, mode)
+                                                         + scalper.claimed(instrument, source, mode))
     index_contract = desk.contract_lookup
     desk.contract_lookup = lambda exchange, symbol: index_contract(exchange, symbol) or scalper.contract(exchange, symbol)
     algos.extra_live.append(lambda: [f"Pro Scalper {p['tradingsymbol']}" for p in scalper.state["positions"]
