@@ -1422,6 +1422,16 @@ The stoploss, target, maximum loss and target profit are checked on the premium 
 
 **It is simulated, not replayed.** Kite keeps no candles for expired option contracts, so each premium is priced with Black-Scholes from the index level and India VIX (× your multiplier), with time decay to expiry. Real premiums differ: skew (OTM puts are dearer), sudden IV crush after events, wide spreads in far strikes. Positions left at expiry settle at intrinsic value. Entries the capital cannot afford are skipped and counted in the note. Use it to compare ideas, not to forecast profit. For real premiums, paper trade from the option chain.
 
+### Pro Scalper: stoploss and target on the index or on the premium
+
+**Stoploss & target in** picks how your two boxes count. Only one way is used per trade, so with a premium choice the index levels do nothing.
+- **Index points**: levels on NIFTY (or the underlying), drawn on the chart. Stoploss 20 on a CE buy at NIFTY 24,500 exits at 24,480.
+- **Premium points**: points from your buy price on the option itself. Buy at 100 with stoploss 20 and target 50: exits at 80 or 150.
+- **Premium price**: type the premium itself. Stoploss 80, target 150. The order is refused if the stoploss is not below the ask (or the target not above it), so it can't close the moment it opens. The CE and PE buttons share the boxes, so prices typed for a CE are refused on a cheaper PE. Entry triggers can't use it (the contract is only known when the trigger fires): use premium points there.
+- **₹**: rupees of loss or profit on the whole trade.
+
+With either premium choice the ticket shows where the stoploss and target land at the current ask. On an open trade, **Edit SL/Target** sets both as premium prices; this also switches a trade that had index levels to the premium. On live trades the exchange safety stoploss is kept beyond your premium stoploss, so it never exits first.
+
 ### Previous Day Breakout (NIFTY, option buying)
 
 **Backtest → What to test → Previous Day Breakout**, and the same rules live in **Pro Scalper → Strategy → Previous Day Breakout**.

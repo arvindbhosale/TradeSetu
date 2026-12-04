@@ -9,7 +9,7 @@ switch, trade window, per-order value cap, orders-a-day cap and the journal all 
 - **Prices.** Buys go at the best ask and sells at the best bid, read from Kite's live stream. Paper fills at those
   prices too (not at the last trade), with the full charges. A live order that has not filled within a moment is
   moved to the new best price a few times and then cancelled; an exit keeps trying until it fills.
-- **Stoploss and target** in index points (watched on the underlying's ticks), in option premium points, or in
+- **Stoploss and target** in index points (watched on the underlying's ticks), in option premium points or premium price (stoploss 80, target 150), or in
   rupees of profit/loss. The desk watches them and exits with a limit at the bid. Because the desk can be closed or
   lose its connection, a live position also gets a **safety stoploss order at the exchange** (a stoploss order on
   the premium, a set % away), so it is never left without a stop. When the desk exits, it turns that same order
@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 
 ARM_PHRASE = "ARM PRO SCALPER"
 KINDS = ("ce", "pe", "fut", "stock")
-UNITS = ("points", "premium", "rupees")
+UNITS = ("points", "premium", "price", "rupees")
 MAIN_INDICES = ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX")
 # NSE's quantity freeze limits for index options and futures from 1 Sep 2026 (NSE circular, 31 Aug 2026). Kite's
 # instrument file does not carry them. Others (SENSEX, stocks) are not known here: Advanced lets you set one, and
@@ -467,7 +467,7 @@ class Scalper:
             raise ScalperError(f"{label} must say its unit and value.")
         unit = str(raw.get("unit") or "points")
         if unit not in UNITS:
-            raise ScalperError(f"{label} unit must be index points, premium points or rupees.")
+            raise ScalperError(f"{label} unit must be index points, premium points, premium price or rupees.")
         try:
             value = float(raw.get("value"))
         except (TypeError, ValueError):
@@ -561,6 +561,9 @@ class Scalper:
             cap = raw.get("max_premium")
             if cap and side == "BUY" and price > float(cap):
                 raise OrderRejected([f"The ask {price:,.2f} is above your most-I'll-pay {float(cap):,.2f}. Not bought."])
+            wrong = self._price_levels_wrong(stop, target, price, side == "BUY")
+            if wrong:
+                raise OrderRejected([wrong])
             spec = {**leg, "mode": mode, "side": "long" if side == "BUY" else "short", "lots": lots,
                     "quantity": quantity, "stop": stop, "target": target, "note": source_note, "to_cost": to_cost,
                     "spot_at_order": self.price(leg["spot_key"]),
@@ -651,6 +654,21 @@ class Scalper:
         self._wake.set()
         return {"ok": True, "position": self._position_view(position)}
 
+    @staticmethod
+    def _price_levels_wrong(stop: dict | None, target: dict | None, price: float, long: bool) -> str | None:
+        """A stoploss or target typed as the contract's own price must sit on the right side of the entry price,
+        or the trade would close the moment it opens. Returns why not, or None."""
+        verb, word = ("buy", "ask") if long else ("sell", "bid")
+        s = stop["value"] if stop and stop["unit"] == "price" else None
+        t = target["value"] if target and target["unit"] == "price" else None
+        if s is not None and ((long and s >= price) or (not long and s <= price)):
+            return (f"Stoploss {s:,.2f} must be {'below' if long else 'above'} the {word} {price:,.2f} for a {verb}. "
+                    "Not placed.")
+        if t is not None and ((long and t <= price) or (not long and t >= price)):
+            return (f"Target {t:,.2f} must be {'above' if long else 'below'} the {word} {price:,.2f} for a {verb}. "
+                    "Not placed.")
+        return None
+
     def _set_levels(self, position: dict) -> None:
         """Turn the stoploss and target into the prices the watcher compares: on the underlying (points), the
         contract (premium) or the P&L (rupees)."""
@@ -671,6 +689,10 @@ class Scalper:
             elif unit == "premium":
                 direction = 1 if position["side"] == "long" else -1
                 position[f"{name}_level"] = round(position["avg"] + sign * direction * value, 2)
+            elif unit == "price":
+                # Typed as the premium itself (stoploss 80, target 150): from now on it is a premium level.
+                position[name] = {"unit": "premium", "value": round(abs(value - position["avg"]), 2)}
+                position[f"{name}_level"] = round(value, 2)
             else:
                 position[f"{name}_level"] = round(sign * value, 2)
 
@@ -703,9 +725,47 @@ class Scalper:
         if not pct:
             return None
         tick = position.get("tick") or 0.05
+        stop = position.get("stop_level") if (position.get("stop") or {}).get("unit") == "premium" else None
         if position["side"] == "long":
-            return _tick_round(position["avg"] * (1 - pct / 100), tick, "down")
-        return _tick_round(position["avg"] * (1 + pct / 100), tick, "up")
+            trigger = position["avg"] * (1 - pct / 100)
+            if stop and stop <= trigger:       # your own premium stoploss is wider: the safety goes beyond it
+                trigger = stop * (1 - SAFETY_LIMIT_GAP)
+            return _tick_round(trigger, tick, "down")
+        trigger = position["avg"] * (1 + pct / 100)
+        if stop and stop >= trigger:
+            trigger = stop * (1 + SAFETY_LIMIT_GAP)
+        return _tick_round(trigger, tick, "up")
+
+    def _refit_safety(self, position: dict) -> None:
+        """A premium stoploss moved to or past the safety stoploss: move the safety beyond it, so the safety (the
+        backstop) never exits before your own stoploss."""
+        safety, stop = position.get("safety"), position.get("stop_level")
+        if not safety or not safety.get("trigger") or (position.get("stop") or {}).get("unit") != "premium" or not stop:
+            return
+        long = position["side"] == "long"
+        if (long and stop > safety["trigger"]) or (not long and stop < safety["trigger"]):
+            return
+        trigger = self._safety_trigger(position)
+        if not trigger:
+            return
+        if safety.get("kind") == "watch":
+            safety["trigger"] = trigger
+            return
+        tick = position.get("tick") or 0.05
+        limit = _tick_round(trigger * (1 - SAFETY_LIMIT_GAP), tick, "down") if long else \
+            _tick_round(trigger * (1 + SAFETY_LIMIT_GAP), tick, "up")
+        try:
+            for item in safety.get("orders") or []:
+                self.desk.kite.modify_order(item["order_id"], order_type="SL", quantity=item["qty"], price=limit,
+                                            trigger_price=trigger)
+        except Exception as exc:  # noqa: BLE001 - Kite or the network; your stoploss is still watched
+            self._log(position, f"Could not move the exchange safety stoploss beyond your stoploss: {exc}.")
+            self.desk.notifier.notify(f"Pro Scalper: {position['tradingsymbol']} safety stoploss not moved",
+                                      f"Your stoploss {stop:,.2f} is at or past the exchange safety stoploss "
+                                      f"{safety['trigger']:,.2f}, which may exit first. {exc}", "bad")
+            return
+        safety["trigger"], safety["limit"] = trigger, limit
+        self._log(position, f"Safety stoploss at the exchange moved to {trigger:,.2f}, beyond your stoploss.")
 
     def _paper_safety(self, position: dict) -> None:
         trigger = self._safety_trigger(position)
@@ -1001,7 +1061,47 @@ class Scalper:
                 position[name] = {"unit": unit, "value": round(distance, 2)}
                 position[f"{name}_level"] = round(level, 2) if unit != "rupees" else round((-1 if name == "stop" else 1) * distance, 2)
             self._check_levels_sane(position)
+            self._refit_safety(position)
             self._log(position, f"Levels changed: stoploss {position.get('stop_level')}, target {position.get('target_level')}.")
+            self._save()
+            return {"ok": True, "position": self._position_view(position)}
+
+    def set_premium_levels(self, position_id: str, raw: dict) -> dict:
+        """Set an open trade's stoploss and target as prices on the contract itself (premium for options). Both move
+        to the premium, so a stoploss or target on the index no longer counts. An empty value removes that level."""
+        def number(name: str) -> float | None:
+            value = raw.get(name)
+            if value in (None, ""):
+                return None
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                raise ScalperError(f"The {'stoploss' if name == 'stop' else 'target'} must be a number.") from None
+            if not math.isfinite(value) or value <= 0:
+                raise ScalperError(f"The {'stoploss' if name == 'stop' else 'target'} must be above zero.")
+            return value
+        stop, target = number("stop"), number("target")
+        with self._lock:
+            position = self._position(position_id)
+            if position["state"] != "open":
+                raise ScalperError("This trade is being closed.")
+            ltp = self.price(position["key"])
+            if not ltp:
+                raise ScalperError(f"No live price for {position['tradingsymbol']} right now, so the levels can't be checked.")
+            long = position["side"] == "long"
+            if stop is not None and ((long and stop >= ltp) or (not long and stop <= ltp)):
+                raise ScalperError(f"A stoploss at {stop:,.2f} would be hit at once (last price {ltp:,.2f}).")
+            if target is not None and ((long and target <= ltp) or (not long and target >= ltp)):
+                raise ScalperError(f"A target at {target:,.2f} would be hit at once (last price {ltp:,.2f}).")
+            for name, level in (("stop", stop), ("target", target)):
+                if level is None:
+                    position[name], position[f"{name}_level"] = None, None
+                else:
+                    position[name] = {"unit": "premium", "value": round(abs(level - position["avg"]), 2)}
+                    position[f"{name}_level"] = round(level, 2)
+            self._refit_safety(position)
+            self._log(position, f"Levels set on the premium: stoploss {position.get('stop_level') or 'none'}, "
+                                f"target {position.get('target_level') or 'none'}.")
             self._save()
             return {"ok": True, "position": self._position_view(position)}
 
@@ -1019,6 +1119,7 @@ class Scalper:
             before = position.get("stop_level")
             position["stop"] = {"unit": "premium", "value": round(abs(level - position["avg"]), 2)}
             position["stop_level"] = round(level, 2)
+            self._refit_safety(position)
             self._log(position, f"Stoploss moved to {level:,.2f} on the premium (was {before}).")
             self._save()
             return {"ok": True, "position": self._position_view(position)}
@@ -1155,6 +1256,10 @@ class Scalper:
         if (direction == "above" and now >= level) or (direction == "below" and now <= level):
             raise ScalperError(f"{spot_key.split(':')[1]} is at {now:,.2f}, already {direction} {level:,.2f}. "
                                f"Trade now, or pick a level it has not reached.")
+        for name, label in (("stop", "Stoploss"), ("target", "Target")):
+            if (self._level_spec(raw.get(name), label) or {}).get("unit") == "price":
+                raise ScalperError(f"{label} as a premium price can't be used on a trigger: the contract and its "
+                                   "price are only known when it fires. Use premium points (or index points).")
         cap = raw.get("max_premium")
         trigger = {"id": uuid.uuid4().hex[:10], "mode": mode, "direction": direction, "level": round(level, 2),
                    "kind": kind, "action": action, "spot_key": spot_key, "underlying": underlying,

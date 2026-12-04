@@ -29,7 +29,7 @@ const FLIP_TEXT = "Closes the trade and at once opens the same size the other wa
   "becomes a CE (bought stays bought, sold stays sold); a future or share you bought is sold, and one you sold is bought. " +
   "Your limits are checked first: if the new trade would be refused, nothing is done and the trade stays open.";
 const FLIP_HINT = "Exit & flip: " + FLIP_TEXT.charAt(0).toLowerCase() + FLIP_TEXT.slice(1);
-const UNIT_LABEL = { points: "Index points", premium: "Premium", rupees: "₹" };
+const UNIT_LABEL = { points: "Index points", premium: "Premium points", price: "Premium price", rupees: "₹" };
 
 // -- small helpers ---------------------------------------------------------------------------------------------
 
@@ -208,6 +208,7 @@ function wire() {
     else if (d.pick) pickFromChain(d.pick, +(d.strike || 0));
     else if (d.exit) act(`/scalper/positions/${d.exit}/exit`, {}, "Exit sent.");
     else if (d.reverse) flip(d.reverse);
+    else if (d.levels) editLevels(d.levels);
     else if (d.untrigger) act(`/scalper/triggers/${d.untrigger}`, null, "Trigger cancelled.", "DELETE");
   });
   $("#ps-arm", host).addEventListener("click", armClicked);
@@ -826,9 +827,9 @@ function paintPick() {
 }
 
 function paintInputs() {
-  const unitWord = { points: "index points", premium: "premium points", rupees: "₹ on the trade" }[S.unit];
-  $("#ps-stop-l").textContent = `Stoploss (${unitWord})`;
-  $("#ps-target-l").textContent = `Target (${unitWord})`;
+  const unitWord = { points: "index points", premium: "premium points", price: "premium price", rupees: "₹ on the trade" }[S.unit] || "index points";
+  $("#ps-stop-l").textContent = S.unit === "price" ? "Stoploss at premium" : `Stoploss (${unitWord})`;
+  $("#ps-target-l").textContent = S.unit === "price" ? "Target at premium" : `Target (${unitWord})`;
   /** @type {HTMLInputElement} */ ($("#ps-stop")).value = S.stop;
   /** @type {HTMLInputElement} */ ($("#ps-target")).value = S.target;
 }
@@ -990,7 +991,7 @@ function paintPositions() {
     const side = () => h("span", { class: "ps-tag " + (p.side === "long" ? "b" : "s"), text: p.side === "long" ? "BUY" : "SELL" });
     const state = () => (p.state === "exiting" ? h("span", { class: "ps-tag w", text: "EXITING" }) : null);
     const lots = p.kind === "stock" ? `${p.quantity}` : `${p.lots} (${p.quantity})`;
-    const actions = () => (p.state === "open" ? [h("button", { type: "button", "data-reverse": p.id, title: FLIP_HINT, text: "Exit & flip" }), h("button", { type: "button", class: "x", "data-exit": p.id, text: "Exit" })] : []);
+    const actions = () => (p.state === "open" ? [h("button", { type: "button", "data-levels": p.id, title: "Set the stoploss and target as premium prices", text: "Edit SL/Target" }), h("button", { type: "button", "data-reverse": p.id, title: FLIP_HINT, text: "Exit & flip" }), h("button", { type: "button", class: "x", "data-exit": p.id, text: "Exit" })] : []);
     return { p, side, state, lots, q, pnl, actions };
   });
   $("#ps-positions").replaceChildren(...(rows.length ? rows.map(({ p, side, state, lots, q, pnl, actions }) => h("tr", {},
@@ -1087,9 +1088,42 @@ function ticket() {
       const t = await api("/scalper/ticket", { method: "POST", body: { mode: S.mode, kind, key: c.key, action: "buy", lots: S.legs[kind].lots, spot_key: S.chain.spot_key } });
       el.replaceChildren(`Buy ${t.lots} lot${t.lots === 1 ? "" : "s"} (${t.quantity}) ${c.tradingsymbol} ≈ `, h("b", { text: rs(t.value) }),
         ` · charges ≈ ${rs(t.charges, 2)} · breakeven +${f2(t.breakeven)} on the premium · limit at the ask` + (t.parts > 1 ? ` · ${t.parts} parts` : ""),
+        ...premiumPlan(t.price),
         ...(t.blocks.length ? [h("div", { class: "bad", text: t.blocks.join(" ") })] : []));
     } catch (err) { el.textContent = err.message; }
   }, 250);
+}
+
+/** Where a premium stoploss and target land for a buy at this ask (Premium points or Premium price). */
+function premiumPlan(ask) {
+  if (!ask || (S.unit !== "premium" && S.unit !== "price")) return [];
+  const sv = parseFloat(S.stop), tv = parseFloat(S.target);
+  const stop = sv > 0 ? (S.unit === "price" ? sv : ask - sv) : null, target = tv > 0 ? (S.unit === "price" ? tv : ask + tv) : null;
+  const bad = (stop != null && stop >= ask) ? `Stoploss ${f2(stop)} is not below the ask ${f2(ask)}: a buy would be refused.`
+    : (target != null && target <= ask) ? `Target ${f2(target)} is not above the ask ${f2(ask)}: a buy would be refused.` : "";
+  return [h("div", { class: "ps-plan" }, `Ask ${f2(ask)} → `,
+    h("b", { class: "down", text: `Stoploss ${stop != null ? f2(stop) : "none"}` }), " · ",
+    h("b", { class: "up", text: `Target ${target != null ? f2(target) : "none"}` }),
+    " on the premium. Index levels are off."),
+    ...(bad ? [h("div", { class: "bad", text: bad })] : [])];
+}
+
+/** Set an open trade's stoploss and target as premium prices: both move to the premium, index levels stop. */
+async function editLevels(id) {
+  const p = S.view && S.view.positions.find((x) => x.id === id);
+  if (!p || p.state !== "open") { toast("That trade is already being closed.", "bad"); return; }
+  const prem = (what) => (p[what] && p[what].unit === "premium" && p[`${what}_level`] != null ? String(p[`${what}_level`]) : "");
+  const stop = /** @type {HTMLInputElement} */ (h("input", { type: "number", min: "0", step: "any", inputmode: "decimal", value: prem("stop") }));
+  const target = /** @type {HTMLInputElement} */ (h("input", { type: "number", min: "0", step: "any", inputmode: "decimal", value: prem("target") }));
+  const q = quoteOf(p.key), ltp = q ? q.ltp : p.ltp;
+  const index = ["stop", "target"].some((w) => p[w] && p[w].unit === "points");
+  const ok = await dialog(`Stoploss & target · ${shortName(p)}`, [
+    h("p", { class: "hint num", text: `Bought at ${f2(p.avg)}, now ${f2(ltp)}. Enter the premium prices (empty = none).` }),
+    h("div", { class: "ps-slt" }, h("label", {}, h("span", { text: "Stoploss at premium" }), stop), h("label", {}, h("span", { text: "Target at premium" }), target)),
+    index ? h("p", { class: "hint", text: "Saving moves both levels to the premium, so the stoploss and target on the index stop working." }) : null,
+  ], "Save", true, () => stop.focus());
+  if (!ok) return;
+  await act(`/scalper/positions/${id}/premium-levels`, { stop: stop.value, target: target.value }, "Stoploss and target set on the premium.", "PUT");
 }
 
 // -- Previous Day Breakout: yesterday's levels, today's setup, one trade a day (desk/prevday.py) ------------------------
