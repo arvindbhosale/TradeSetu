@@ -1936,6 +1936,11 @@ How it trades: the algo reads each finished candle from Delta and opens a trade 
 
 Live safety: Settings → Live orders must be on, and you type the arming phrase. Delta keeps one position per contract, so only one live algo may trade a contract. Do not trade that contract by hand: the algo compares its position with Delta's on every check and stops if they differ. Run live algos on one desk only (the server or this computer). P&L is shown in rupees at the rate in Settings. Crypto gains are taxed at 30% with 1% TDS, and losses cannot be set off. Ask your CA how futures are treated.
 
+**Delta elsewhere in the app.**
+- **Charts → Delta India.** Delta perpetuals (BTCUSD, ETHUSD, XAUTUSD, PAXGUSD and the rest), priced in US dollars. The forming candle streams live from Delta's WebSocket (1m to 1D; the weekly chart refreshes every 15 seconds). Charts always show the real market, even with Testnet ticked. Replay is not available for Delta yet.
+- **Backtest → Crypto futures on Delta Exchange.** Tests a strategy on Delta's own candles with the same rules as a crypto algo: new signals only, Stoploss and Target on later candles' high and low (the Stoploss counts if both are inside one candle), Delta's fee plus GST, P&L in rupees. Funding is not included. **Create crypto algo from this** fills the algo form with the same settings, in Paper mode.
+- **Crypto P&L** (its own page in the menu). Booked P&L of the crypto algos, paper and live, today and in total. With a Delta key it also shows your Delta wallet, open positions with open P&L, margin and liquidation price, and the latest fills with fees.
+
 ---
 
 ## 9. Trade: orders, GTT, Kite

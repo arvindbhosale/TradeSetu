@@ -330,3 +330,73 @@ def test_gold_tokens_are_listed_first():
             for s, t in (("DOGEUSD", 9e9), ("PAXGUSD", 1), ("BTCUSD", 5), ("XAUTUSD", 2))]
     client = DeltaClient(transport=lambda *a: (200, {"success": True, "result": rows}))
     assert [r["symbol"] for r in client.perpetuals()] == ["BTCUSD", "XAUTUSD", "PAXGUSD", "DOGEUSD"]
+
+
+# -- backtest, charts feed, P&L page --------------------------------------------------------------------------------
+
+def _bars(closes, start="2026-11-01 05:30", minutes=15):
+    idx = pd.date_range(start, periods=len(closes), freq=f"{minutes}min")
+    c = np.asarray(closes, float)
+    return pd.DataFrame({"Open": c, "High": c * 1.001, "Low": c * 0.999, "Close": c, "Volume": 1.0}, index=idx)
+
+
+PRODUCT = {"contract_value": 0.001, "taker_fee": 0.0005, "max_leverage": 100, "tick_size": 0.5}
+
+
+def test_backtest_trades_like_the_algo():
+    from desk import deltabacktest
+
+    closes = [50_000.0] * 5 + [50_100, 50_000, 50_200, 50_300, 49_000, 49_100]
+    bars = _bars(closes)
+    held = flip(bars)
+    cfg = {"direction": "both", "budget": 2_000, "leverage": 10, "stop_loss_pct": 1, "target_pct": 0, "day_loss_limit": 0}
+    out = deltabacktest.run(bars, held, cfg, PRODUCT, 90, bars.index[0])
+    sides = [t["side"] for t in out["trades"]]
+    # Up at bar 5 (long), down at 6 (short), up at 7 (long), down at 9 (short; the 49,000 drop also hits the long's
+    # stoploss inside that candle first), up at 10 (long), closed at the end.
+    assert sides[:3] == ["Long", "Short", "Long"]
+    assert any(t["reason"] == "stoploss" for t in out["trades"])
+    assert out["count"] == len(out["trades"]) and out["equity"]
+    # 2,000 ÷ 90 × 10 = $222 → 4 contracts at $50 each.
+    assert out["trades"][0]["contracts"] == 4
+
+
+def test_backtest_long_only_and_daily_limit():
+    from desk import deltabacktest
+
+    bars = _bars([100.0, 100, 101, 99, 102, 98, 103, 97])
+    cfg = {"direction": "long", "budget": 10_000, "leverage": 1, "stop_loss_pct": 0, "target_pct": 0, "day_loss_limit": 1}
+    out = deltabacktest.run(bars, flip(bars), cfg, {**PRODUCT, "contract_value": 1}, 90, bars.index[0])
+    assert all(t["side"] == "Long" for t in out["trades"])
+    assert out["count"] == 1                      # the first losing trade hits the ₹1 limit: no more that day
+
+
+def test_chart_feed_and_routes(tmp_path, monkeypatch):
+    monkeypatch.setenv("BHARAT_DESK_HOME", str(tmp_path))
+    from fastapi.testclient import TestClient
+
+    from desk.server import create_app
+
+    clock = Clock()
+    fake = FakeDelta(lambda: clock.now.timestamp())
+    fake.closes = list(np.linspace(100, 110, 400))
+    app = create_app(settings=Settings(tmp_path / "settings.json"), token="t", fetch=lambda *a, **k: None)
+    app.state.delta_public = DeltaClient(transport=fake, clock=lambda: clock.now.timestamp())
+    client = TestClient(app)
+    headers = {"X-Desk-Token": "t"}
+    got = client.get("/api/md/candles?venue=delta&symbol=btcusd&tf=15m", headers=headers)
+    assert got.status_code == 200, got.text
+    body = got.json()
+    assert body["market"] == "delta" and body["live"]["kind"] == "delta" and body["live"]["channel"] == "candlestick_15m"
+    assert body["live"]["url"] == "wss://socket.india.delta.exchange" and len(body["candles"]) == 400
+    week = client.get("/api/md/candles?venue=delta&symbol=BTCUSD&tf=1w", headers=headers).json()
+    assert week["live"]["kind"] == "refetch" and week["candles"]
+    csp = client.get("/", headers=headers).headers.get("content-security-policy", "")
+    assert "wss://socket.india.delta.exchange" in csp
+    bt = client.post("/api/delta/backtest", headers=headers, json={
+        "symbol": "BTCUSD", "strategy": "ema_cross", "interval": "15m", "direction": "both", "budget": 5000,
+        "leverage": 5, "stop_loss_pct": 1, "target_pct": 2, "from": "2026-12-04", "to": "2026-12-06"})
+    assert bt.status_code == 200, bt.text
+    assert {"total_inr", "trades", "equity", "win_rate"} <= set(bt.json())
+    pnl = client.get("/api/delta/pnl", headers=headers).json()
+    assert pnl["account"] is None and [t["mode"] for t in pnl["totals"]] == ["paper", "live"]

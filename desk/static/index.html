@@ -39,6 +39,7 @@
       <button role="tab" data-tab="algos"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="8" width="14" height="11" rx="2"/><path d="M12 8V4M9 13h0M15 13h0M9 17h6M2 13h3M19 13h3"/></svg><span>Algos</span></button>
       <button role="tab" data-tab="trade"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16M7 4L3 8M7 4l4 4M17 20V4M17 20l-4-4M17 20l4-4"/></svg><span>Trade</span></button>
       <button role="tab" data-tab="pnl"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M17 7.5c0-1.9-2.2-3-5-3s-5 1.1-5 3 2 2.7 5 3.5 5 1.6 5 3.5-2.2 3-5 3-5-1.1-5-3"/></svg><span>P&amp;L &amp; alerts</span></button>
+      <button role="tab" data-tab="cryptopnl"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 8h4.5a2 2 0 0 1 0 4H9h5a2 2 0 0 1 0 4H9M9 8v8M11 6v2M11 16v2"/></svg><span>Crypto P&amp;L</span></button>
       <button role="tab" data-tab="mcx"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18h16l-2.5-6h-11z"/><path d="M8 12l1.5-5h5L16 12"/></svg><span>Gold &amp; silver</span></button>
       <button role="tab" data-tab="fno"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M8 14h2M14 14h2M8 18h2"/></svg><span>F&amp;O expiries</span></button>
       <button role="tab" data-tab="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span>Settings</span></button>
@@ -671,6 +672,7 @@
           <option value="prevday">Previous Day Breakout: NIFTY option buying</option>
           <option value="emaretest">EMA Retest: 20 EMA breakout and retest scalping</option>
           <option value="futures">Index futures</option>
+          <option value="delta">Crypto futures on Delta Exchange (BTC, ETH, gold…)</option>
         </optgroup>
         <optgroup label="More tools">
           <option value="optimise">Find the best settings (walk-forward)</option>
@@ -969,6 +971,35 @@
         <div class="row"><button type="button" id="pbt-add">+ Add an ETF</button><span class="hint" id="pbt-total"></span><button class="primary" type="submit">Run portfolio backtest</button></div>
       </form>
       <div id="pbt-error" class="error" hidden></div>
+    </div>
+  </div>
+  <div id="bt-delta" hidden>
+    <div class="panel">
+      <h2>Crypto futures on Delta Exchange India</h2>
+      <p class="hint">Tests a strategy on Delta's own candles, trading exactly as a crypto algo does: a trade opens only on the candle where the signal changes, at its close; Stoploss and Target are checked on every later candle's high and low (if both are inside one candle, the Stoploss counts); Delta's fee plus 18% GST on every fill; P&amp;L in rupees at Delta's rupee rate (Settings). Funding is not included.</p>
+      <form id="form-dbt">
+        <div class="row">
+          <label>Contract <input name="symbol" required value="BTCUSD" list="dalgo-contracts" autocomplete="off"></label>
+          <label>Strategy <select name="strategy"></select></label>
+          <label>Candle <select name="interval"><option>1m</option><option>3m</option><option>5m</option><option selected>15m</option><option>30m</option><option>1h</option><option>2h</option><option>4h</option><option>1d</option></select></label>
+          <label>Trade <select name="direction"><option value="long">Buy only</option><option value="short">Sell (short) only</option><option value="both">Buy and Sell (short)</option></select></label>
+        </div>
+        <div class="row">
+          <label>From <input name="from" type="date" required></label>
+          <label>To <input name="to" type="date" required></label>
+          <label>Budget, margin (₹) <input name="budget" type="number" min="100" step="100" required value="5000"></label>
+          <label>Leverage <input name="leverage" type="number" min="1" max="50" step="1" required value="5"></label>
+        </div>
+        <div class="row" id="dbt-params"></div>
+        <div class="row">
+          <label>Stoploss, % of entry price <input name="stop_loss_pct" type="number" min="0" max="50" step="0.1" value="1"></label>
+          <label>Target, % of entry price <input name="target_pct" type="number" min="0" max="500" step="0.1" value="2"></label>
+          <label>Daily loss limit (₹, 0 = none) <input name="day_loss_limit" type="number" min="0" step="100" value="0"></label>
+        </div>
+        <div class="row"><button class="primary" type="submit">Run backtest</button></div>
+      </form>
+      <div id="dbt-error" class="error" hidden></div>
+      <div id="dbt-result"></div>
     </div>
   </div>
   <div id="bt-futures" hidden>
@@ -1443,6 +1474,23 @@
   <div class="panel">
     <div class="jobhead"><h2>Alerts</h2><span class="hint" id="alerts-state"></span></div>
     <div class="scroll" id="alerts-list"></div>
+  </div>
+</section>
+
+<section id="tab-cryptopnl" class="tab" hidden>
+  <div class="panel">
+    <div class="jobhead"><h2>Crypto P&amp;L (Delta Exchange India)</h2><span class="actions"><span class="hint" id="cpnl-rate"></span><button type="button" id="cpnl-refresh">Refresh</button></span></div>
+    <div id="cpnl-error" class="error" hidden></div>
+    <div class="tiles" id="cpnl-tiles"></div>
+    <p class="hint">Rupee amounts are Delta's dollar amounts at the rupee rate in Settings → Delta Exchange India. Booked P&amp;L is after Delta's fees and GST; funding payments show only in the Delta account below.</p>
+  </div>
+  <div class="panel">
+    <h2>Delta account (live)</h2>
+    <div id="cpnl-account"></div>
+  </div>
+  <div class="panel">
+    <h2>Crypto algos</h2>
+    <div id="cpnl-algos"></div>
   </div>
 </section>
 

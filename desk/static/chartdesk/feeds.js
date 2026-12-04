@@ -33,6 +33,14 @@ export function mergeTrade(bars, time, price, size, seconds, anchor) {
   return bar;
 }
 
+/** A Delta candlestick message as a chart bar (IST wall-clock seconds), or null.
+ * @param {any} msg @param {number} ist @returns {Bar|null} */
+export function deltaBar(msg, ist) {
+  const bar = { time: Math.floor(Number(msg.candle_start_time) / 1e6) + ist, open: +msg.open, high: +msg.high, low: +msg.low,
+    close: +msg.close, volume: +msg.volume || 0 };
+  return Number.isFinite(bar.time) && [bar.open, bar.high, bar.low, bar.close].every((v) => v > 0) ? bar : null;
+}
+
 /** A finished or forming bar from the server or a stream, put in `bars` (replacing one with the same time).
  * @param {Bar[]} bars @param {Bar} bar @returns {boolean} whether it was used */
 export function mergeBar(bars, bar) {
@@ -166,9 +174,10 @@ export function startFeed(info, hooks) {
 
   if (!WS || !live.url) { poll("no live stream"); return stop; }
 
+  const venueName = live.kind === "binance" ? "Binance" : live.kind === "delta" ? "Delta Exchange" : "Coinbase";
   const connect = () => {
     if (stopped) return;
-    hooks.onStatus({ state: "connecting", text: `Connecting to ${live.kind === "binance" ? "Binance" : "Coinbase"}…` });
+    hooks.onStatus({ state: "connecting", text: `Connecting to ${venueName}…` });
     let opened = false;
     try { socket = new WS(live.url); } catch (err) { poll("the browser blocked the stream"); return; }
     socket.onopen = () => {
@@ -176,7 +185,8 @@ export function startFeed(info, hooks) {
       if (everOpened) hooks.refetch().then((fresh) => { if (!stopped) hooks.onBars(fresh.candles); }).catch(() => { /* the stream carries on */ });
       everOpened = true;
       if (live.kind === "coinbase") socket.send(JSON.stringify({ type: "subscribe", product_ids: [live.product], channels: ["ticker"] }));
-      hooks.onStatus({ state: "live", text: `Live · ${live.kind === "binance" ? "Binance" : "Coinbase"} stream` });
+      if (live.kind === "delta") socket.send(JSON.stringify({ type: "subscribe", payload: { channels: [{ name: live.channel, symbols: [live.symbol] }] } }));
+      hooks.onStatus({ state: "live", text: `Live · ${venueName} stream` });
     };
     socket.onmessage = (event) => {
       let msg;
@@ -185,12 +195,15 @@ export function startFeed(info, hooks) {
         const k = msg.k;
         const bar = { time: Math.floor(k.t / 1000) + IST, open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v };
         if ([bar.open, bar.high, bar.low, bar.close].every((v) => v > 0) && mergeBar(hooks.bars, bar)) hooks.onChange(hooks.bars[hooks.bars.length - 1]);
+      } else if (live.kind === "delta" && msg && msg.type === live.channel && msg.symbol === live.symbol) {
+        const bar = deltaBar(msg, IST);
+        if (bar && mergeBar(hooks.bars, bar)) hooks.onChange(hooks.bars[hooks.bars.length - 1]);
       } else if (live.kind === "coinbase" && msg && msg.type === "ticker") {
         const time = Math.floor(Date.parse(msg.time) / 1000) + IST;
         const bar = mergeTrade(hooks.bars, time, +msg.price, +msg.last_size || 0, info.seconds, info.anchor);
         if (bar) hooks.onChange(bar);
       } else if (msg && msg.type === "error") {
-        hooks.onStatus({ state: "error", text: `Coinbase stream: ${msg.message || "error"}` });
+        hooks.onStatus({ state: "error", text: `${venueName} stream: ${msg.message || "error"}` });
       }
     };
     socket.onclose = () => {

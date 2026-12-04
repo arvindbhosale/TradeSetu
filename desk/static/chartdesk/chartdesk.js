@@ -25,7 +25,7 @@ import { cleanSettings as cleanStructureSettings, mountStructure } from "./struc
 const LW = /** @type {any} */ (window).LightweightCharts;
 const STORE = "desk-chartdesk";
 const TYPES = { candles: "Candles", ha: "Heikin Ashi", line: "Line", area: "Area" };
-const VENUES = { crypto: "Crypto", forex: "Currencies & gold", india: "NSE / BSE", imported: "Imported" };
+const VENUES = { crypto: "Crypto", delta: "Delta India", forex: "Currencies & gold", india: "NSE / BSE", imported: "Imported" };
 const MAX_INDICATORS = 30;
 const DEFAULTS = { venue: "crypto", symbol: "BTCUSDT", tf: "1h", type: "candles", volume: true,
   indicators: [{ kind: "ema", params: { period: 20 } }, { kind: "bollinger", params: { period: 20, width: 2 } }, { kind: "rsi", params: { period: 14 } }] };
@@ -55,7 +55,7 @@ const css = (/** @type {string} */ name) => getComputedStyle(document.documentEl
  * USDINR 84.1234, EURUSD 1.08765), 2 for gold (XAUUSD 4012.35). @param {string} venue @param {number} price */
 export function decimalsFor(venue, price) {
   if (venue === "forex" && price > 0) return price >= 1000 ? 2 : price >= 100 ? 3 : price >= 10 ? 4 : 5;
-  if (venue !== "crypto" || !(price > 0)) return 2;
+  if ((venue !== "crypto" && venue !== "delta") || !(price > 0)) return 2;
   if (price >= 1000) return 2;
   if (price >= 1) return 4;
   return Math.min(10, Math.max(4, Math.ceil(-Math.log10(price)) + 3));
@@ -267,7 +267,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
   /** Crypto and currencies trade on paper here only, in their own paper books. */
   const paperVenue = () => st.venue === "crypto" || st.venue === "forex";
   /** Prices without a rupee sign, in international grouping (crypto in USDT, currencies in their price currency). */
-  const plain = () => st.venue === "crypto" || st.venue === "forex";
+  const plain = () => st.venue === "crypto" || st.venue === "forex" || st.venue === "delta";
   const paper = lite ? { show() {}, hide() {}, symbolChanged() {}, setBook() {} }
     : mountPaper(paperRoot, { api, market: () => st.venue, onBook: (book) => { st.book = book; orderLines(); trade.bookChanged(book); } });
   // Trading from the chart is on the live chart; the classic chart only shows.
@@ -287,7 +287,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
 
   const patterns = mountPatterns(patternRoot, { api, bars: () => st.bars, info: () => st.info, venue: () => (classic ? "india" : st.venue), tf: () => st.tf,
     replaying: () => st.replaying,
-    live: () => !st.replaying && !!st.info && st.venue !== "imported" && (st.venue === "crypto" || !!(st.info.session && st.info.session.open)),
+    live: () => !st.replaying && !!st.info && st.venue !== "imported" && (st.venue === "crypto" || st.venue === "delta" || !!(st.info.session && st.info.session.open)),
     chart: () => (st.main && st.price ? { main: st.main, price: st.price } : null), settings: () => st.patterns,
     save: (next) => { st.patterns = next; save(); patterns.changed(); },
     format: (v) => (plain() ? "" : "₹") + num(v), when: (t) => (st.blind && st.blindLabel ? st.blindLabel(t, intraday()) : whenText(t, !intraday())),
@@ -295,7 +295,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
 
   const structure = mountStructure(compact ? null : structureRoot, { api, bars: () => st.bars, venue: () => (classic ? "india" : st.venue),
     symbol: () => st.symbol, tf: () => st.tf, replaying: () => st.replaying,
-    live: () => !st.replaying && !!st.info && st.venue !== "imported" && (st.venue === "crypto" || !!(st.info.session && st.info.session.open)),
+    live: () => !st.replaying && !!st.info && st.venue !== "imported" && (st.venue === "crypto" || st.venue === "delta" || !!(st.info.session && st.info.session.open)),
     chart: () => (st.main && st.price ? { main: st.main, price: st.price } : null), settings: () => st.structure,
     save: (next) => { st.structure = next; save(); structure.changed(); },
     format: (v) => (plain() ? "" : "₹") + num(v), when: (t) => (st.blind && st.blindLabel ? st.blindLabel(t, intraday()) : whenText(t, !intraday())),
@@ -354,7 +354,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
       if (key === st.venue) return;
       st.venue = key;
       const imports = st.catalog ? st.catalog.imports : [];
-      st.symbol = key === "crypto" ? "BTCUSDT" : key === "forex" ? "USDINR" : key === "india" ? "RELIANCE" : (imports[0] ? imports[0].symbol : "");
+      st.symbol = key === "crypto" ? "BTCUSDT" : key === "delta" ? "BTCUSD" : key === "forex" ? "USDINR" : key === "india" ? "RELIANCE" : (imports[0] ? imports[0].symbol : "");
       renderControls(); open();
     });
     const tfs = timeframes();
@@ -372,9 +372,10 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
     }
     segment(typeSeg, TYPES, st.type, (key) => { st.type = key; renderControls(); save(); draw(); });
     symbolInput.value = st.blind ? "" : st.symbol;
-    symbolInput.placeholder = st.venue === "crypto" ? "BTCUSDT" : st.venue === "forex" ? "XAUUSD (gold), USDINR, EURUSD" : "RELIANCE, NIFTY";
+    symbolInput.placeholder = st.venue === "crypto" ? "BTCUSDT" : st.venue === "delta" ? "BTCUSD, ETHUSD, XAUTUSD" : st.venue === "forex" ? "XAUUSD (gold), USDINR, EURUSD" : "RELIANCE, NIFTY";
     const list = !st.catalog ? [] : st.venue === "crypto" ? st.catalog.crypto.map((/** @type {any} */ c) => [c.symbol, `${c.name} (${c.coin})`])
       : st.venue === "forex" ? (st.catalog.forex || []).map((/** @type {any} */ c) => [c.symbol, c.name])
+      : st.venue === "delta" ? (st.catalog.delta || []).map((/** @type {any} */ c) => [c.symbol, c.name])
       : st.venue === "imported" ? st.catalog.imports.map((/** @type {any} */ i) => [i.symbol, `${i.rows} ${i.candle} candles`])
       : st.catalog.indices.map((/** @type {any} */ i) => [i.symbol, i.name]);
     symbolList.replaceChildren(...list.map(([value, label]) => h("option", { value, label })));
@@ -384,7 +385,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
     renderDrawBar(); renderEditBar(); renderImport(); watch.render();
     if (!lite) { if (st.visible && paperVenue() && !st.replaying) paper.show(); else paper.hide(); }
     if (st.visible && st.info && !st.replaying) trade.show(); else trade.hide();
-    if (replayBtn) { replayBtn.hidden = st.replaying || st.venue === "forex"; replayBtn.setAttribute("aria-pressed", String(!replayRoot.hidden)); }
+    if (replayBtn) { replayBtn.hidden = st.replaying || st.venue === "forex" || st.venue === "delta"; replayBtn.setAttribute("aria-pressed", String(!replayRoot.hidden)); }
     replay.refresh();
   }
 
@@ -530,8 +531,9 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
 
   const money = (/** @type {number} */ v) => {
     if (st.venue === "forex") return v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: Math.max(2, st.decimals) });
-    const text = v.toLocaleString(st.venue === "crypto" ? "en-US" : "en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    return st.venue === "crypto" ? text : "₹" + text;
+    const usd = st.venue === "crypto" || st.venue === "delta";
+    const text = v.toLocaleString(usd ? "en-US" : "en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return st.venue === "delta" ? "$" + text : usd ? text : "₹" + text;
   };
 
   function renderEditBar() {

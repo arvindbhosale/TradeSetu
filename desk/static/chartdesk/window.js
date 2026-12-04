@@ -30,7 +30,7 @@ async function api(path, { method = "GET", body } = {}) {
 
 const q = new URLSearchParams(location.search);
 const venue = q.get("venue") || "", symbol = (q.get("symbol") || "").trim().toUpperCase(), tf = q.get("tf") || "";
-const seed = ["crypto", "india", "imported"].includes(venue) && symbol && symbol.length <= 40 ? { venue, symbol, tf: /^[0-9a-z]{1,4}$/.test(tf) ? tf : "" } : null;
+const seed = ["crypto", "delta", "india", "imported"].includes(venue) && symbol && symbol.length <= 40 ? { venue, symbol, tf: /^[0-9a-z]{1,4}$/.test(tf) ? tf : "" } : null;
 if (seed) document.title = `${symbol} · Charts`;
 
 const root = /** @type {HTMLElement} */ (document.getElementById("charts"));

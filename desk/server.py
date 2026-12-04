@@ -80,7 +80,7 @@ from .chartorders import ChartOrders
 from .chartstore import ChartStore
 from .cryptopaper import CryptoPaper
 from .custom import OPS as RULE_OPS, TIME_OPS as RULE_TIME_OPS, CustomStrategies
-from .delta import DeltaError
+from .delta import DeltaClient, DeltaError
 from .deltaalgo import DeltaAlgos
 from .emaretest import EmaRetestWatch
 from .financials import Financials, peer_rows
@@ -103,6 +103,7 @@ from .marketdata import (
 )
 from .marketdata.crypto import CryptoFeed, catalog as crypto_catalog, tickers as crypto_tickers
 from .marketdata.csvfeed import Imports as ChartImports
+from .marketdata.deltafeed import DeltaFeed
 from .marketdata.forex import BY_SYMBOL as FX_SYMBOLS, ForexFeed, catalog as fx_catalog
 from .markettools import MarketTools, finite
 from .notify import TelegramLink
@@ -215,6 +216,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     algos.extra_live.append(fno_algos.live_names)
     delta_algos = DeltaAlgos(settings, library, notifier=desk.notifier, path=desk.ledger.path.parent / "delta_algos.json")
     algos.extra_ticks.append(delta_algos.tick)
+    delta_feed = DeltaFeed(lambda: app.state.delta_public)       # Delta's real market, no key: charts, backtests
     algos.extra_ticks.append(desk.close_paper_mcx)
     chart_orders = ChartOrders(desk, desk.ledger.path.parent / "chart_orders.json", derivatives)
     algos.extra_ticks.append(chart_orders.tick)
@@ -344,6 +346,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     app.state.financials = financials
     app.state.fno_algos = fno_algos
     app.state.delta_algos = delta_algos
+    app.state.delta_feed = delta_feed
+    app.state.delta_public = DeltaClient()
     app.state.supervisor = supervisor
     app.state.reminder, app.state.remembered = reminder, remembered
     app.state.telegram_control = telegram_control
@@ -426,7 +430,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             return response                       # Zerodha's own pages carry their own policy
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-            "connect-src 'self' wss://data-stream.binance.vision wss://ws-feed.exchange.coinbase.com; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; "
+            "connect-src 'self' wss://data-stream.binance.vision wss://ws-feed.exchange.coinbase.com wss://socket.india.delta.exchange; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; "
             "base-uri 'none'; form-action 'none'")
         return response
 
@@ -1493,6 +1497,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         return {"timeframes": {k: v["label"] for k, v in CHART_TIMEFRAMES.items()},
                 "crypto": crypto_catalog(app.state.crypto),
                 "forex": fx_catalog(),
+                "delta": delta_feed.catalog(),
                 "indices": [{"symbol": "IDX:" + e[0], "name": e[1]} for e in indices.entries()],
                 "imports": app.state.imports.list()}
 
@@ -1506,12 +1511,15 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         if venue == "forex":
             out = app.state.forex.candles(symbol, tf)
             return {**out, "market": "forex", "tf": tf}
+        if venue == "delta":
+            out = app.state.delta_feed.candles(symbol, tf)
+            return {**out, "market": "delta", "tf": tf}
         if venue == "imported":
             out = app.state.imports.candles(symbol, tf)
             return {**out, "symbol": symbol.strip().upper(), "market": "imported", "tf": tf,
                     "session": {"open": False, "note": "Imported prices are not live."}}
         if venue != "india":
-            raise ValueError("venue must be crypto, forex, india or imported")
+            raise ValueError("venue must be crypto, forex, delta, india or imported")
         instrument, raw, name = chart_instrument(symbol)
         out = md_broker.candles(kite, instrument, tf, market.now_ist(), raw, chart_broker())
         live = {"kind": "poll", "every": 3}
@@ -1807,6 +1815,11 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             except ValueError as exc:
                 for symbol in crypto:
                     out[f"crypto:{symbol}"] = {"error": str(exc)}
+        for symbol in [i["symbol"] for i in items if i["venue"] == "delta"]:
+            try:
+                out[f"delta:{symbol}"] = {"price": app.state.delta_feed.price(symbol)}
+            except MarketDataError as exc:
+                out[f"delta:{symbol}"] = {"error": str(exc)}
         forex = [i["symbol"] for i in items if i["venue"] == "forex"]
         for symbol in forex:
             try:
@@ -2315,6 +2328,81 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         rate = delta_algos.rate()
         return {"ok": True, "wallet": wallet, "balance_inr": round(wallet["balance"] * rate, 2),
                 "available_inr": round(wallet["available"] * rate, 2)}
+
+    @app.post("/api/delta/backtest")
+    def delta_backtest(payload: dict):
+        """Backtest a crypto algo on Delta's candles, trading as the live algo does."""
+        import pandas as pd
+
+        from . import deltabacktest
+        from .delta import RESOLUTIONS
+        body = body_of(payload)
+        cfg = delta_algos._config({**body, "name": "Backtest", "mode": "paper"}, own_id="backtest")
+        try:
+            start = pd.Timestamp(str(body.get("from", "")))
+            end = pd.Timestamp(str(body.get("to", ""))) + pd.Timedelta(days=1)
+        except ValueError:
+            raise ValueError("Give the From and To dates.") from None
+        if not start < end:
+            raise ValueError("From must be before To.")
+        step = RESOLUTIONS[cfg["interval"]] * 60
+        ist = pd.Timedelta(hours=5, minutes=30)
+        utc_start = (start - ist).timestamp() - step * deltabacktest.WARMUP_BARS
+        utc_end = min((end - ist).timestamp(), market.now_ist().timestamp())
+        try:
+            product = app.state.delta_public.product(cfg["symbol"])
+            bars = app.state.delta_public.candles_range(cfg["symbol"], cfg["interval"], utc_start, utc_end)
+        except DeltaError as exc:
+            raise ValueError(str(exc)) from None
+        bars = bars[bars.index + pd.Timedelta(seconds=step) <= market.now_ist().replace(tzinfo=None)]
+        if len(bars) < 50:
+            raise ValueError(f"Delta has only {len(bars)} {cfg['interval']} candles for {cfg['symbol']} in that period.")
+        strategy = library.strategy(cfg["strategy"])
+        held = strategy.positions(bars, cfg["params"])
+        out = deltabacktest.run(bars, held, cfg, product, delta_algos.rate(), start)
+        shown = bars[bars.index >= start]
+        return {**out, "config": cfg, "candles": len(shown),
+                "first": shown.index[0].strftime("%d %b %Y %H:%M") if len(shown) else None,
+                "last": shown.index[-1].strftime("%d %b %Y %H:%M") if len(shown) else None}
+
+    @app.get("/api/delta/pnl")
+    def delta_pnl():
+        """The crypto P&L page: every crypto algo's booked P&L (paper and live) and, with a key, the Delta account."""
+        rate = delta_algos.rate()
+        algos_now = delta_algos.list()
+        account = None
+        if delta_algos.client().has_keys:
+            client = delta_algos.client()
+            account = {"error": None}
+            try:
+                wallet = client.wallet()
+                positions = client.positions()
+                for p in positions:
+                    try:
+                        mark = client.price(p["symbol"])
+                    except DeltaError:
+                        mark = None
+                    p["mark"] = mark
+                    if mark and p["entry_price"] and p["contract_value"]:
+                        p["open_inr"] = round((mark - p["entry_price"]) * p["size"] * p["contract_value"] * rate, 2)
+                    else:
+                        p["open_inr"] = None
+                    p["margin_inr"] = round(p["margin"] * rate, 2)
+                fills = client.fills(50)
+                for f in fills:
+                    f["commission_inr"] = round(f["commission"] * rate, 2)
+                account.update(wallet=wallet, balance_inr=round(wallet["balance"] * rate, 2),
+                               available_inr=round(wallet["available"] * rate, 2), positions=positions, fills=fills,
+                               testnet=client.testnet)
+            except DeltaError as exc:
+                account["error"] = str(exc)
+        rows = []
+        for mode in ("paper", "live"):
+            mine = [a for a in algos_now if a["mode"] == mode]
+            rows.append({"mode": mode, "booked_inr": round(sum(a["realised_inr"] for a in mine), 2),
+                         "today_inr": round(sum(a["day_inr"] for a in mine), 2),
+                         "trades": sum(len(a["trades"]) for a in mine), "algos": len(mine)})
+        return {"rate": rate, "totals": rows, "algos": algos_now, "account": account}
 
     @app.post("/api/delta-algos")
     def delta_algo_create(payload: dict):
