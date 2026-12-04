@@ -1689,6 +1689,10 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     def scalper_levels(position_id: str, payload: dict):
         return scalper.set_levels(position_id, body_of(payload))
 
+    @app.put("/api/scalper/positions/{position_id}/premium-levels")
+    def scalper_premium_levels(position_id: str, payload: dict):
+        return scalper.set_premium_levels(position_id, body_of(payload))
+
     @app.post("/api/scalper/exit-all")
     def scalper_exit_all(payload: dict):
         return scalper.exit_all(scalp_mode(str(body_of(payload).get("mode"))))

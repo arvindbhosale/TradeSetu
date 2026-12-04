@@ -286,6 +286,73 @@ def test_paper_safety_stop_watches_the_premium(tmp_path):
     assert "safety stoploss" in scalper.state["closed"][-1]["exit_reason"]
 
 
+def test_premium_price_levels_set_the_premium_and_ignore_the_index(tmp_path):
+    scalper, desk, kite, stream, clock = make(tmp_path)
+    scalper.arm("paper")
+    p = scalper.order(buy_ce(stop={"unit": "price", "value": 100}, target={"unit": "price", "value": 150}))["position"]
+    assert p["stop_level"] == 100.0 and p["target_level"] == 150.0
+    assert p["stop"] == {"unit": "premium", "value": 20.1} and p["target"]["unit"] == "premium"
+    stream.set(SPOT_KEY, 24300.0)                                               # the index falls far: no exit
+    stream.set("NFO:NIFTY26D0824500CE", 101.0, 100.9, 101.1)
+    scalper.step()
+    assert scalper.state["positions"]
+    stream.set("NFO:NIFTY26D0824500CE", 150.0, 149.95, 150.05)
+    scalper.step()
+    assert "target 150.00 on the premium" in scalper.state["closed"][-1]["exit_reason"]
+
+
+def test_premium_price_on_the_wrong_side_of_the_ask_is_refused(tmp_path):
+    scalper, *_ = make(tmp_path)
+    scalper.arm("paper")
+    with pytest.raises(OrderRejected, match="Stoploss 125.00 must be below the ask 120.10"):
+        scalper.order(buy_ce(stop={"unit": "price", "value": 125}))
+    with pytest.raises(OrderRejected, match="Target 110.00 must be above the ask"):
+        scalper.order(buy_ce(target={"unit": "price", "value": 110}))
+    with pytest.raises(OrderRejected, match="must be above the bid"):
+        scalper.order({**buy_ce(stop={"unit": "price", "value": 110}), "action": "sell"})
+    assert not scalper.state["positions"]
+
+
+def test_premium_price_cannot_go_on_a_trigger(tmp_path):
+    scalper, *_ = make(tmp_path)
+    scalper.arm("paper")
+    with pytest.raises(ScalperError, match="can't be used on a trigger"):
+        scalper.add_trigger({**buy_ce(stop={"unit": "price", "value": 100}), "level": 24600, "direction": "above",
+                             "strike_mode": "fixed"})
+
+
+def test_edit_moves_index_levels_to_the_premium(tmp_path):
+    scalper, desk, kite, stream, clock = make(tmp_path)
+    scalper.arm("paper")
+    p = scalper.order(buy_ce(stop={"unit": "points", "value": 20}, target={"unit": "points", "value": 40}))["position"]
+    with pytest.raises(ScalperError, match="would be hit at once"):
+        scalper.set_premium_levels(p["id"], {"stop": 121, "target": 150})
+    with pytest.raises(ScalperError, match="would be hit at once"):
+        scalper.set_premium_levels(p["id"], {"stop": 100, "target": 119})
+    out = scalper.set_premium_levels(p["id"], {"stop": "100", "target": "150"})["position"]
+    assert out["stop"]["unit"] == out["target"]["unit"] == "premium"
+    assert out["stop_level"] == 100.0 and out["target_level"] == 150.0
+    stream.set(SPOT_KEY, 24400.0)                                               # past the old index stop
+    scalper.step()
+    assert scalper.state["positions"]
+    out = scalper.set_premium_levels(p["id"], {"stop": "100", "target": ""})["position"]
+    assert out["target"] is None and out["target_level"] is None
+
+
+def test_wide_premium_stop_keeps_the_paper_safety_beyond_it(tmp_path):
+    scalper, desk, kite, stream, clock = make(tmp_path)
+    scalper.arm("paper")
+    p = scalper.order(buy_ce(stop={"unit": "price", "value": 70}))["position"]
+    assert p["safety"] < 70                                                     # not 84.05: beyond your stoploss
+    stream.set("NFO:NIFTY26D0824500CE", 80.0, 79.9, 80.1)
+    scalper.step()
+    assert scalper.state["positions"]
+    q = scalper.order(buy_ce())["position"]
+    assert q["safety"] == 56.05                                                 # 30% below 80.10
+    scalper.set_premium_levels(q["id"], {"stop": 50})
+    assert scalper.state["positions"][-1]["safety"]["trigger"] < 50
+
+
 def test_lot_limits_spread_cap_and_premium_cap(tmp_path):
     scalper, desk, kite, stream, clock = make(tmp_path)
     scalper.arm("paper")
@@ -486,6 +553,19 @@ def test_live_entry_fills_then_safety_stop_is_placed_and_exit_modifies_it(tmp_pa
     scalper._on_order(kite.fill("O2", 109.85))
     scalper.step()
     assert not scalper.state["positions"] and scalper.state["closed"][-1]["exit_price"] == 109.85
+
+
+def test_live_safety_stop_moves_beyond_a_wider_premium_stoploss(tmp_path):
+    scalper, desk, kite, stream, clock = live_ready(tmp_path)
+    scalper.order(buy_ce(mode="live"))
+    scalper._on_order(kite.fill("O1", 120.15))
+    scalper.step()
+    [p] = scalper.state["positions"]
+    assert p["safety"]["trigger"] == 84.1
+    scalper.set_premium_levels(p["id"], {"stop": 70, "target": 150})
+    assert kite.calls[-1][0] == "modify" and kite.calls[-1][1] == "O2"
+    assert kite.calls[-1][2]["order_type"] == "SL" and kite.calls[-1][2]["trigger_price"] < 70
+    assert p["safety"]["trigger"] == kite.calls[-1][2]["trigger_price"]
 
 
 def test_live_entry_is_repriced_then_cancelled(tmp_path):

@@ -135,3 +135,4 @@
 .ps button.link { background: none; border: 0; color: var(--accent); padding: 0; font-size: 12px; cursor: pointer; }
 .ps-top .lbl { margin-right: -2px; }
 .ps-pdb-levels td:first-child { width: 48%; }
+.ps-plan { margin-top: 4px; }
