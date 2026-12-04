@@ -722,3 +722,40 @@ def test_moving_a_trigger(tmp_path):
     assert scalper.move_trigger(t["id"], 24600)["trigger"]["level"] == 24600
     with pytest.raises(ScalperError, match="already above"):
         scalper.move_trigger(t["id"], 24500)
+
+
+def test_exit_works_when_an_fno_algo_is_short_the_same_strike(tmp_path):
+    """The paper book nets owners: an algo short 65 + a Pro Scalper buy of 65 shows 0 held. The scalper's exit
+    must still go through (it closes its own buy) and leave the algo's short in the book."""
+    scalper, desk, kite, stream, clock = make(tmp_path)
+    key = "NFO:NIFTY26D0824500CE"
+    desk.auto_place({"exchange": "NFO", "tradingsymbol": "NIFTY26D0824500CE", "side": "SELL", "quantity": 65,
+                     "product": "NRML", "order_type": "LIMIT", "price": 119.9, "intent": "open"}, "paper", "fno:straddle",
+                    allow_short=True, fill_price=119.9)
+    algo_short = {key: -65}
+    desk.algo_claims = lambda i, s, m: (algo_short.get(i, 0) if s != "fno:straddle" else 0) + scalper.claimed(i, s, m)
+    scalper.arm("paper")
+    position = scalper.order(buy_ce())["position"]
+    assert desk.paper.quantity(key) == 0                                       # netted
+    scalper.exit(position["id"])
+    assert not scalper.state["positions"] and scalper.state["closed"][-1]["exit_price"] == 119.9
+    assert desk.paper.quantity(key) == -65                                     # the algo's short is untouched
+    # A plain sell of that strike is still refused: it would write a second option.
+    with pytest.raises(OrderRejected, match="write"):
+        desk.auto_place({"exchange": "NFO", "tradingsymbol": "NIFTY26D0824500CE", "side": "SELL", "quantity": 65,
+                         "product": "MIS", "order_type": "LIMIT", "price": 119.9}, "paper", "manual", fill_price=119.9)
+
+
+def test_algo_can_close_its_short_while_a_scalper_buy_masks_it(tmp_path):
+    scalper, desk, kite, stream, clock = make(tmp_path)
+    key = "NFO:NIFTY26D0824500CE"
+    desk.auto_place({"exchange": "NFO", "tradingsymbol": "NIFTY26D0824500CE", "side": "SELL", "quantity": 65,
+                     "product": "NRML", "order_type": "LIMIT", "price": 119.9, "intent": "open"}, "paper", "fno:straddle",
+                    allow_short=True, fill_price=119.9)
+    desk.algo_claims = lambda i, s, m: ((-65 if i == key else 0) if s != "fno:straddle" else 0) + scalper.claimed(i, s, m)
+    scalper.arm("paper")
+    scalper.order(buy_ce())
+    desk.auto_place({"exchange": "NFO", "tradingsymbol": "NIFTY26D0824500CE", "side": "BUY", "quantity": 65,
+                     "product": "NRML", "order_type": "LIMIT", "price": 120.1, "intent": "close"}, "paper", "fno:straddle",
+                    fill_price=120.1)
+    assert desk.paper.quantity(key) == 65 and scalper.state["positions"]        # the scalper's buy is what is left
