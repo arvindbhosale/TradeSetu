@@ -1923,6 +1923,19 @@ Which exit comes first? Every rule is checked on every price, and whichever leve
 - Every opening leg counts towards **Max orders per day**: a four-leg condor uses four.
 - Close in-the-money legs before 15:30 on expiry day: every leg is closed at the exit time on its expiry day for this reason.
 
+### Crypto algos on Delta Exchange India
+
+Algos → **Crypto (Delta)** runs one strategy on one Delta Exchange India perpetual future: BTCUSD, ETHUSD, gold as **XAUTUSD** or **PAXGUSD** (1 contract = 0.001 troy ounce), or any other perpetual Delta lists. It runs around the clock, weekends too.
+
+1. **Settings → Delta Exchange India.** Paste the API key and secret from india.delta.exchange → Account → API Keys. Give the key **Trading** permission and whitelist the IP address of the computer or server the desk runs on; Delta refuses the key from any other address and the error names the address it saw. Keys from Delta Global do not work. Keys from Delta's demo account work only with **Testnet** ticked. Enter **Delta's rupee rate** (rupees per US dollar, from Delta's deposit or wallet screen). Paper algos need no key.
+2. **Algos → Crypto (Delta) → New crypto algo.** Pick the contract, strategy and candle. **Trade**: Buy only, Sell (short) only, or Buy and Sell (short), which is long on a buy signal and short on a sell signal. **Budget** is the margin in rupees; with **Leverage** it decides the number of contracts, shown under the box. A budget below one contract's margin is reported, never rounded up.
+3. **Exit rules.** Stoploss and Target are % of the entry price: at 5x leverage a 1% move is 5% of the margin. The form shows both in rupees. A stoploss that would come after liquidation is refused. The **Daily loss limit** (₹) closes the position and stops new trades until midnight.
+4. Start on **Paper**. Paper fills at Delta's mark price and pays Delta's taker fee plus 18% GST. Funding is not simulated.
+
+How it trades: the algo reads each finished candle from Delta and opens a trade only on a **new** signal. A signal that has already stood for a while is not bought, and neither is one missed while the desk was off. An exit or opposite signal closes the position whenever it is seen. Live, the Stoploss and Target are placed on Delta as the position's bracket, so Delta closes the position even with the desk off. If Delta refuses the bracket, the desk watches the mark price and closes the position itself. A close done on Delta is booked on the next check.
+
+Live safety: Settings → Live orders must be on, and you type the arming phrase. Delta keeps one position per contract, so only one live algo may trade a contract. Do not trade that contract by hand: the algo compares its position with Delta's on every check and stops if they differ. Run live algos on one desk only (the server or this computer). P&L is shown in rupees at the rate in Settings. Crypto gains are taxed at 30% with 1% TDS, and losses cannot be set off. Ask your CA how futures are treated.
+
 ---
 
 ## 9. Trade: orders, GTT, Kite

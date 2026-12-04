@@ -44,6 +44,10 @@ DEFAULTS: dict = {
     # Your own Kite Connect app (developers.kite.trade). With both saved the desk talks to Kite directly:
     # no Node.js or MCP server, orders and margin included, one login a day. The secret is masked to the UI.
     "kite_connect": {"api_key": "", "api_secret": ""},
+    # Delta Exchange India, for crypto algos (Algos → Crypto). The key must be made on india.delta.exchange (or its
+    # demo account, with testnet on) with Trading permission, and list this computer's IP address. inr_rate: Delta's
+    # rupees per US dollar, used to show the dollar amounts in rupees and to size a rupee budget.
+    "delta_exchange": {"api_key": "", "api_secret": "", "testnet": False, "inr_rate": 85.0},
     "mcp": DEFAULT_MCP_CONFIG,
     "mcp_server": "kite",
     # Trading
@@ -193,6 +197,7 @@ class Settings:
         data["api_keys"] = {name: mask(value) for name, value in data["api_keys"].items()}
         kc = data["kite_connect"]
         data["kite_connect"] = {"api_key": kc.get("api_key", ""), "api_secret": mask(kc.get("api_secret", ""))}
+        data["delta_exchange"] = {**data["delta_exchange"], "api_secret": mask(data["delta_exchange"].get("api_secret", ""))}
         from .brokers import secret_fields
 
         data["broker_keys"] = {broker: {key: mask(value) if key in secret_fields(broker) else value
@@ -310,6 +315,30 @@ def _validated(key: str, value, current):
                 raise ValueError(f"The Kite {name.replace('_', ' ')} has letters and digits only. Copy it again "
                                  "from developers.kite.trade.")
             merged[name] = text
+        return merged
+    if key == "delta_exchange":
+        if not isinstance(value, dict) or set(value) - set(DEFAULTS["delta_exchange"]):
+            raise ValueError("delta_exchange takes api_key, api_secret, testnet and inr_rate")
+        merged = {**DEFAULTS["delta_exchange"], **current}
+        for name, given in value.items():
+            if name == "testnet":
+                if not isinstance(given, bool):
+                    raise ValueError("delta_exchange.testnet must be true or false")
+                merged[name] = given
+            elif name == "inr_rate":
+                if isinstance(given, bool) or not isinstance(given, (int, float)) or not 50 <= given <= 200:
+                    raise ValueError("Delta's rupee rate must be between 50 and 200 rupees per dollar")
+                merged[name] = float(given)
+            else:
+                if not isinstance(given, str):
+                    raise ValueError(f"delta_exchange.{name} must be text")
+                if given.startswith("•"):          # the masked secret sent back unchanged
+                    continue
+                given = given.strip()
+                if given and not re.fullmatch(r"\S{8,256}", given):
+                    raise ValueError(f"The Delta {name.replace('_', ' ')} looks wrong: no spaces, at least 8 characters. Copy it again "
+                                     "from Delta Exchange → API Management.")
+                merged[name] = given
         return merged
     if key == "mcp":
         if not isinstance(value, dict) or not isinstance(value.get("mcpServers"), dict):

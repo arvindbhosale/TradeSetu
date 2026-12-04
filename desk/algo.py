@@ -93,6 +93,7 @@ JOB_NAMES = {                               # the engines the server drives from
     "OpenPeaks.tick": "Open P&L high/low recorder",
     "Derivatives.tick": "F&O contract refresh",
     "FnoAlgoEngine.tick": "F&O algos",
+    "DeltaAlgos.tick": "Crypto algos (Delta Exchange)",
     "Desk.close_paper_mcx": "Paper MCX square-off",
     "create_app.<locals>.settle_paper_options": "Paper option expiry settlement",
     "Recorder.tick": "Option chain recorder",

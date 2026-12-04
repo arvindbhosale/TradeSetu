@@ -371,6 +371,7 @@
   <div class="seg sub-seg" id="algo-kind" role="group" aria-label="Algo type">
     <button data-kind="stocks" aria-pressed="true">Stocks</button>
     <button data-kind="fno" aria-pressed="false">Options &amp; Futures</button>
+    <button data-kind="crypto" aria-pressed="false">Crypto (Delta)</button>
     <button data-kind="supervisor" aria-pressed="false">Supervisor</button>
   </div>
   <div id="algo-stocks">
@@ -514,6 +515,45 @@
     <div class="panel note">
       <strong>Before you run one live.</strong> Option prices come only from Kite, so a paper F&amp;O algo needs Kite too. <strong>MCX metals</strong> run in the MCX session (09:00 to 23:30, or 23:55 while the US is on winter time) with entry and exit times up to 23:25, take funds from Kite's commodity segment, and close every contract once it is within the delivery cut-off in Settings (8 days by default): gold and silver contracts are physically delivered and Zerodha does not take retail positions into delivery. Since 1 April 2026 Kite accepts API orders only from a static IP registered on your Kite Connect app (IP Whitelist), at most 10 a second: run kite-mcp-server on a machine with that IP. A live algo needs a maximum loss; when the position's loss with charges reaches it every leg is closed and the algo waits for the next day. Structures that sell options with no bought option to cover them run live only when Settings allows naked F&amp;O shorts. Margin is Zerodha's own figure for the legs (SPAN plus exposure, with the hedge benefit) when the Kite server has the margin calculator, as the desk's own kite-mcp-server does; otherwise it is the desk's estimate, and says so. Zerodha decides at order time, and a refused leg unwinds the entry. Every leg is closed at the exit time on its expiry day. <strong>Exit</strong> closes everything now, even with the kill switch on.
     </div>
+  </div>
+  <div id="algo-crypto" hidden>
+    <div class="panel">
+      <h2 id="dalgo-form-title">New crypto algo (Delta Exchange India)</h2>
+      <p class="hint">Runs one strategy on one Delta perpetual future (BTCUSD, ETHUSD, gold as XAUTUSD or PAXGUSD, ...) around the clock, weekends too. Prices are in US dollars; your margin and P&amp;L are in rupees at Delta's rupee rate (Settings → Delta Exchange). It opens a trade only on a <strong>new</strong> signal, on a finished candle. Live, the Stoploss and Target are placed on Delta itself, so they work even when this app is closed. Start on Paper.</p>
+      <form id="form-dalgo">
+        <div class="editing-banner" id="dalgo-editing" hidden><span></span><button type="button" id="dalgo-edit-cancel">Cancel edit</button></div>
+        <div class="row">
+          <label>Name <input name="name" required maxlength="40" placeholder="BTC supertrend" autocomplete="off"></label>
+          <label>Contract <input name="symbol" required value="BTCUSD" list="dalgo-contracts" autocomplete="off"></label>
+          <label>Strategy <select name="strategy"></select></label>
+          <label>Candle <select name="interval"><option>1m</option><option>3m</option><option>5m</option><option selected>15m</option><option>30m</option><option>1h</option><option>2h</option><option>4h</option><option>1d</option></select></label>
+          <label>Trade <select name="direction"><option value="long">Buy only</option><option value="short">Sell (short) only</option><option value="both">Buy and Sell (short)</option></select></label>
+        </div>
+        <datalist id="dalgo-contracts"></datalist>
+        <div class="row">
+          <label>Budget, margin (₹) <input name="budget" type="number" min="100" step="100" required value="5000"></label>
+          <label>Leverage <input name="leverage" type="number" min="1" max="50" step="1" required value="5"></label>
+          <label>Mode <select name="mode"><option value="paper">Paper</option><option value="live">Live · real money</option></select></label>
+        </div>
+        <p class="hint" id="dalgo-size"></p>
+        <div class="row" id="dalgo-params"></div>
+        <h3>Exit rules</h3>
+        <div class="row">
+          <label>Stoploss, % of entry price (0 = none) <input name="stop_loss_pct" type="number" min="0" max="50" step="0.1" value="1"></label>
+          <label>Target, % of entry price (0 = none) <input name="target_pct" type="number" min="0" max="500" step="0.1" value="2"></label>
+          <label>Daily loss limit (₹, 0 = none) <input name="day_loss_limit" type="number" min="0" step="100" value="0"></label>
+        </div>
+        <p class="hint" id="dalgo-risk"></p>
+        <div class="row"><button class="primary" type="submit">Create algo</button></div>
+      </form>
+      <div id="dalgo-error" class="error" hidden></div>
+    </div>
+    <div class="panel">
+      <div class="jobhead"><h2>Crypto algos</h2><span class="actions"><span class="hint" id="dalgo-account"></span><button type="button" id="dalgo-check">Check Delta account</button><button type="button" id="dalgo-refresh">Refresh</button></span></div>
+      <div id="dalgo-list-error" class="error" hidden></div>
+      <div id="dalgo-list"></div>
+    </div>
+    <div class="panel note"><strong>Before going live.</strong> Delta keeps one position per contract, so run one live algo per contract and do not trade that contract by hand: the algo checks Delta's position on every run and stops if it differs. Run live algos on one desk only (the server or this computer, not both). Your Delta API key must allow this desk's IP address. Funding (paid every 8 hours on perpetuals) and liquidation are Delta's; paper does not include funding. Crypto profits are taxed at 30% with 1% TDS on sales, and losses cannot be set off: ask your CA how futures are treated.</div>
   </div>
   <div id="algo-supervisor" hidden>
     <div class="panel">
@@ -1735,6 +1775,17 @@
       <p class="hint"><strong>Your IP address.</strong> Reading your account, prices and charts works from any internet connection. Placing, changing or cancelling orders (and GTTs) through the API works only from the static IP address registered on your Kite Connect app (SEBI rule, since 1 April 2026). A home connection usually changes its IP; ask your internet provider for a static IP and add it under IP Whitelist on the app, or place orders from a server that has one. Paper trading needs no IP.</p>
       <label>API key <input name="kc_api_key" autocomplete="off" spellcheck="false"></label>
       <label>API secret <span id="kc-secret-saved" class="hint"></span><input name="kc_api_secret" type="password" autocomplete="off" spellcheck="false"></label>
+    </div>
+    <div class="panel" id="delta-panel">
+      <h2>Delta Exchange India (crypto algos)</h2>
+      <p class="hint">For Algos → Crypto (Delta). Make the key on <a href="https://india.delta.exchange" target="_blank" rel="noopener noreferrer">india.delta.exchange</a> → Account → API Keys with <strong>Trading</strong> permission, and add the IP address of the computer or server this desk runs on to the key's whitelist (Delta refuses the key from any other address; the error says which address it saw). Keys from Delta Global do not work here; keys from Delta's demo account work only with Testnet ticked. The secret stays in the desk's settings file and is never shown again in full.</p>
+      <div class="row">
+        <label>API key <input name="dx_api_key" autocomplete="off" spellcheck="false"></label>
+        <label>API secret <span id="dx-secret-saved" class="hint"></span><input name="dx_api_secret" type="password" autocomplete="off" spellcheck="false"></label>
+        <label>Delta's rupee rate (₹ per US dollar) <input name="dx_inr_rate" type="number" min="50" max="200" step="0.01"></label>
+      </div>
+      <label class="check"><input type="checkbox" name="dx_testnet"> Testnet (Delta's demo account, play money)</label>
+      <p class="hint">Delta India keeps your rupee deposit as US dollars and shows it in rupees at its own rate: copy that rate from Delta's deposit or wallet screen so the rupee amounts here match Delta's.</p>
     </div>
     <div class="panel" id="mcp-panel">
       <h2>Broker connection (MCP)</h2>
