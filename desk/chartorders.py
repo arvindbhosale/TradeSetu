@@ -898,7 +898,7 @@ class ChartOrders:
         old = item["protection"]["id"]
         raw = self._gtt_raw(item, stop, target)
         if item["mode"] == "live" and "modify_gtt_order" in self.desk.kite.tools:
-            review = self.desk.gtt_preview(raw, "live", protective=True)
+            review = self.desk.gtt_preview(raw, "live", protective=True, source=self._source(item))
             if not review["ok"]:
                 raise OrderRejected(review["errors"])
             pending = self.desk._take(review["token"])
@@ -912,7 +912,7 @@ class ChartOrders:
         status = (self.desk.gtt_status(item["mode"], old) or {}).get("status", "gone")
         if status != "active":
             raise OrderRejected([f"GTT {old} is {status}; it cannot be changed. Refresh the chart."])
-        review = self.desk.gtt_preview(raw, item["mode"], protective=True)
+        review = self.desk.gtt_preview(raw, item["mode"], protective=True, source=self._source(item))
         if not review["ok"]:
             raise OrderRejected(review["errors"])
         self.desk._take(review["token"])

@@ -53,6 +53,7 @@ MAIN_INDICES = ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX")
 FREEZE = {"NIFTY": 1800, "BANKNIFTY": 600, "FINNIFTY": 1800, "MIDCPNIFTY": 2800, "NIFTYNXT50": 600}
 SAFETY_LIMIT_GAP = 0.05          # a safety stoploss order's limit sits 5% beyond its trigger so it fills in a fall
 EXIT_ATTEMPTS = 20               # an exit is moved to the new bid this many times before the desk calls for help
+EXIT_RETRY_SECONDS = 2        # a refused exit (stoploss, target, loss limit, square-off) is tried again this often
 KEEP_CLOSED = 200
 SAFETY_POLL_SECONDS = 3.0        # without Kite's pushed order updates, the order book is read this often
 QUOTE_CACHE_SECONDS = 1.5
@@ -772,14 +773,15 @@ class Scalper:
     def exit_all(self, mode: str, reason: str = "you pressed Exit all") -> dict:
         with self._lock:
             cancelled = self._cancel_waiting(mode)
-            done = 0
+            done, failed = 0, []
             for position in list(self.state["positions"]):
                 if position["mode"] == mode and position["state"] == "open":
-                    with contextlib.suppress(OrderRejected, KiteError, ScalperError):
-                        self._exit(position, reason)
+                    if self._try_exit(position, reason, wait=False):
                         done += 1
+                    else:
+                        failed.append(f"{position['tradingsymbol']}: {position.get('exit_failed')}")
             self._save()
-        return {"ok": True, "exited": done, "cancelled": cancelled}
+        return {"ok": not failed, "exited": done, "cancelled": cancelled, "failed": failed}
 
     def cancel_orders(self, mode: str) -> dict:
         with self._lock:
@@ -847,12 +849,26 @@ class Scalper:
         else:
             covered = 0
         rest = position["quantity"] - covered
+        problem = None
         if rest > 0:
             for part in self._parts(position, rest):
-                placed = self.desk.auto_place(self._raw_order(position, exit_side, part, price, closing=True), "live",
-                                              self._source(position))
+                try:
+                    placed = self.desk.auto_place(self._raw_order(position, exit_side, part, price, closing=True),
+                                                  "live", self._source(position))
+                except (OrderRejected, KiteError) as exc:
+                    problem = exc
+                    break
                 chunks.append({"order_id": str(placed.get("order_id")), "qty": part, "filled": 0, "avg": 0.0,
                                "status": "OPEN"})
+        if problem is not None and not chunks:
+            # Nothing is working at the exchange: the trade is still open and still watched, and the exit is tried
+            # again. Left "exiting" it would sit with no stoploss, no target and no square-off.
+            position["state"] = "open"
+            position.pop("exit_reason", None)
+            raise problem
+        if problem is not None:
+            # Some parts went; what they do not cover stays open when they settle (see _settle) and is exited again.
+            self._log(position, f"Exit sent for part only: {problem}.")
         working = {"id": position["id"], "purpose": "exit", "mode": "live", "kind": position["kind"],
                    "lots": position["lots"], "side": exit_side, "price": price, "attempts": 0, "placed": self._mono(),
                    "chunks": chunks, "started": self._stamp()}
@@ -861,6 +877,28 @@ class Scalper:
         self.state["working"].append(working)
         self._log(position, f"Exit sent at {price:,.2f}: {reason}.")
         self._wake.set()
+
+    def _try_exit(self, position: dict, reason: str, wait: bool = True) -> bool:
+        """Exit ``position``; if the exit is refused, say so once (log and alert) and leave the trade open to be
+        tried again after EXIT_RETRY_SECONDS. Returns whether the exit went."""
+        try:
+            self._exit(position, reason)
+        except (OrderRejected, KiteError, ScalperError) as exc:
+            text = str(exc)
+            first = position.get("exit_failed") != text
+            position["exit_failed"] = text
+            if wait:
+                position["exit_retry_at"] = self._clock() + EXIT_RETRY_SECONDS
+            if first:
+                self._log(position, f"Exit for {reason} refused: {text}. The desk keeps trying.")
+                where = " Check the position in Kite." if position["mode"] == "live" else ""
+                self.desk.notifier.notify(f"Pro Scalper: {position['tradingsymbol']} NOT closed",
+                                          f"{reason}: {text}. The trade is still open; the desk keeps trying.{where}",
+                                          "bad")
+            return False
+        position.pop("exit_failed", None)
+        position.pop("exit_retry_at", None)
+        return True
 
     def _closed(self, position: dict, price: float) -> None:
         sign = 1 if position["side"] == "long" else -1
@@ -1302,6 +1340,7 @@ class Scalper:
         with self._lock:
             self._roll_day()
             self._check_triggers()
+            self._reopen_orphans()
             self._check_positions()
             self._check_working()
             self._check_safety()
@@ -1332,6 +1371,16 @@ class Scalper:
                 self._fire(trigger, fire_price)
                 self._save()
 
+    def _reopen_orphans(self) -> None:
+        """A trade marked "exiting" with no exit order working (left so by an older version when its exit order was
+        refused) is open again, so its stoploss, target and square-off apply."""
+        exiting = {w["id"] for w in self.state["working"] if w["purpose"] == "exit"}
+        for position in self.state["positions"]:
+            if position["state"] == "exiting" and position["id"] not in exiting:
+                position["state"] = "open"
+                self._log(position, "No exit order was working for this trade: it is open again and watched.")
+                self._save()
+
     def _check_positions(self) -> None:
         for position in list(self.state["positions"]):
             if position["state"] != "open":
@@ -1339,11 +1388,8 @@ class Scalper:
             with contextlib.suppress(Exception):
                 self._auto_cost(position)
             reason = self._hit(position)
-            if reason:
-                try:
-                    self._exit(position, reason)
-                except (OrderRejected, KiteError, ScalperError) as exc:
-                    self._log(position, f"Exit for {reason} failed: {exc}. Retrying.")
+            if reason and self._clock() >= position.get("exit_retry_at", 0):
+                self._try_exit(position, reason)
                 self._save()
 
     def _hit(self, position: dict) -> str | None:
@@ -1594,20 +1640,27 @@ class Scalper:
         if not limit:
             return
         for mode in ("paper", "live"):
-            if self.state["locked"].get(mode):
-                continue
-            pnl = self.day_pnl(mode)
-            if pnl <= -limit:
+            if not self.state["locked"].get(mode):
+                pnl = self.day_pnl(mode)
+                if pnl > -limit:
+                    continue
                 self.state["locked"][mode] = (f"Your daily loss limit of {_rs(limit)} is reached ({_rs(pnl)} today). "
                                               f"No new trades until tomorrow.")
                 self.desk.notifier.notify(f"Pro Scalper: daily loss limit reached ({mode})",
                                           self.state["locked"][mode], "bad")
                 if self.state["prefs"]["exit_all_on_limit"]:
                     self._cancel_waiting(mode)
-                    for position in list(self.state["positions"]):
-                        if position["mode"] == mode and position["state"] == "open":
-                            with contextlib.suppress(OrderRejected, KiteError, ScalperError):
-                                self._exit(position, "daily loss limit")
+                self._save()
+            if not self.state["prefs"]["exit_all_on_limit"]:
+                continue
+            # Every open trade is closed, and one whose exit is refused is tried again on later passes, not dropped.
+            changed = False
+            for position in list(self.state["positions"]):
+                if position["mode"] == mode and position["state"] == "open" \
+                        and self._clock() >= position.get("exit_retry_at", 0):
+                    self._try_exit(position, "daily loss limit")
+                    changed = True
+            if changed:
                 self._save()
 
     def _check_square_off(self) -> None:
@@ -1620,10 +1673,9 @@ class Scalper:
                 trigger["state"], trigger["note"] = "expired", "square-off time"
                 changed = True
         for position in list(self.state["positions"]):
-            if position["state"] == "open":
-                with contextlib.suppress(OrderRejected, KiteError, ScalperError):
-                    self._exit(position, f"square-off time {window['square_off_at']}")
-                    changed = True
+            if position["state"] == "open" and self._clock() >= position.get("exit_retry_at", 0):
+                self._try_exit(position, f"square-off time {window['square_off_at']}")
+                changed = True
         if changed:
             self._save()
 
