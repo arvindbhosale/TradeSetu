@@ -265,7 +265,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
     current: () => ({ venue: st.venue, symbol: st.blind ? "" : st.symbol }) });
   const lastPrice = () => (st.bars.length ? st.bars[st.bars.length - 1].close : null);
   /** Crypto and currencies trade on paper here only, in their own paper books. */
-  const paperVenue = () => st.venue === "crypto" || st.venue === "forex";
+  const paperVenue = () => st.venue === "crypto" || st.venue === "forex" || st.venue === "delta";
   /** Prices without a rupee sign, in international grouping (crypto in USDT, currencies in their price currency). */
   const plain = () => st.venue === "crypto" || st.venue === "forex" || st.venue === "delta";
   const paper = lite ? { show() {}, hide() {}, symbolChanged() {}, setBook() {} }
@@ -275,6 +275,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
     : mountTrade(tradeRoot, { api, venue: () => st.venue, symbol: () => st.symbol, lastPrice, mode,
       pairOf: () => (st.venue === "forex" ? (st.catalog.forex || []).find((/** @type {any} */ c) => c.symbol === st.symbol) || null : null),
       decimals: () => st.decimals, money: (v) => money(v), onBook: (book) => paper.setBook(book), bars: () => st.bars,
+      contract: () => (st.venue === "delta" && st.info ? st.info.contract_value || null : null),
       chart: () => (st.main && st.price ? { main: st.main, price: st.price, box: mainBox } : null) });
   const replay = lite ? { active: () => false, toggleSetup() {}, picked() {}, changeTf: async () => false, chartDrawn() {}, claims() { return false; },
     fill() {}, planLines() {}, abandon() {}, pause() {}, refresh() {} }
