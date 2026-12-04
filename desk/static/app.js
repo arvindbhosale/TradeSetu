@@ -1604,6 +1604,10 @@
     form.kc_api_key.value = s.kite_connect.api_key || ""; form.kc_api_secret.value = "";
     $("#kc-secret-saved").textContent = s.kite_connect.api_secret ? `(saved ${s.kite_connect.api_secret})` : "(not set)";
     $("#kc-redirect").textContent = location.origin + "/broker/callback";
+    const dx = s.delta_exchange || {};
+    form.dx_api_key.value = dx.api_key || ""; form.dx_api_secret.value = ""; form.dx_testnet.checked = Boolean(dx.testnet);
+    form.dx_inr_rate.value = dx.inr_rate || 85;
+    $("#dx-secret-saved").textContent = dx.api_secret ? `(saved ${dx.api_secret})` : "(not set)";
     form.broker.replaceChildren(...state.app.brokers.map((b) => h("option", { value: b.name, text: b.label + (b.status === "experimental" ? " (experimental)" : "") })));
     form.broker.value = s.broker;
     renderBrokerFields();
@@ -1659,6 +1663,9 @@
     changes.kite_connect = { api_key: form.kc_api_key.value.trim() };
     if (form.kc_api_secret.value.trim()) changes.kite_connect.api_secret = form.kc_api_secret.value.trim();
     else if (!changes.kite_connect.api_key) changes.kite_connect.api_secret = "";
+    changes.delta_exchange = { api_key: form.dx_api_key.value.trim(), testnet: form.dx_testnet.checked, inr_rate: Number(form.dx_inr_rate.value || 85) };
+    if (form.dx_api_secret.value.trim()) changes.delta_exchange.api_secret = form.dx_api_secret.value.trim();
+    else if (!changes.delta_exchange.api_key) changes.delta_exchange.api_secret = "";
     const brokerInfo = state.app.brokers.find((b) => b.name === form.broker.value);
     if (brokerInfo && brokerInfo.fields.length) {
       const keys = {};
@@ -2084,6 +2091,156 @@
 
 
 
+
+  // -- crypto algos on Delta Exchange India -------------------------------------------
+
+  const dalgo = { editing: null, rate: 85, contract: null };
+  const usd = (v, dp = 2) => (v == null ? "–" : "$" + Number(v).toLocaleString("en-US", { maximumFractionDigits: dp }));
+  const DIRECTION_WORDS = { long: "Buy only", short: "Sell (short) only", both: "Buy and Sell (short)" };
+
+  function startDeltaAlgos() {
+    const form = $("#form-dalgo");
+    strategyOptions(form.strategy, (s) => s.key !== "buy_hold");
+    const params = () => {
+      const strategy = state.app.strategies.find((s) => s.key === form.strategy.value);
+      $("#dalgo-params").replaceChildren(...(strategy ? paramFields(strategy) : []));
+    };
+    form.strategy.addEventListener("change", params); params();
+    let timer = null;
+    const contract = () => { clearTimeout(timer); timer = setTimeout(loadDeltaContract, 400); };
+    form.symbol.addEventListener("input", contract);
+    ["budget", "leverage", "stop_loss_pct", "target_pct"].forEach((n) => form[n].addEventListener("input", paintDeltaSize));
+    $("#dalgo-edit-cancel").addEventListener("click", () => resetDeltaForm());
+    $("#dalgo-refresh").addEventListener("click", refreshDeltaAlgos);
+    $("#dalgo-check").addEventListener("click", async (e) => {
+      busy(e.target, true, "Checking…");
+      try {
+        const out = await api("/delta/check", { method: "POST" });
+        $("#dalgo-account").textContent = out.ok ? `Delta wallet ${rupees(out.balance_inr)} (${usd(out.wallet.balance)}), free ${rupees(out.available_inr)}` : "";
+        showError("#dalgo-list-error", out.ok ? null : new Error(out.error));
+      } catch (err) { showError("#dalgo-list-error", err); } finally { busy(e.target, false); }
+    });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = $("button[type=submit]", form); showError("#dalgo-error", null);
+      const body = { name: form.name.value, symbol: form.symbol.value.trim().toUpperCase(), strategy: form.strategy.value,
+        strategy_params: readParams("#dalgo-params"), interval: form.interval.value, direction: form.direction.value,
+        mode: form.mode.value, budget: Number(form.budget.value), leverage: Number(form.leverage.value),
+        stop_loss_pct: Number(form.stop_loss_pct.value || 0), target_pct: Number(form.target_pct.value || 0),
+        day_loss_limit: Number(form.day_loss_limit.value || 0) };
+      busy(button, true, dalgo.editing ? "Saving…" : "Creating…");
+      try {
+        if (dalgo.editing) await api(`/delta-algos/${dalgo.editing}`, { method: "PUT", body });
+        else await api("/delta-algos", { method: "POST", body });
+        resetDeltaForm(); refreshDeltaAlgos();
+      } catch (err) { showError("#dalgo-error", err); } finally { busy(button, false); }
+    });
+    loadDeltaContract();
+    api("/delta/contracts").then((out) => {
+      $("#dalgo-contracts").replaceChildren(...out.contracts.map((c) => h("option", { value: c.symbol, label: c.description })));
+    }).catch(() => {});
+  }
+
+  function resetDeltaForm() {
+    const form = $("#form-dalgo");
+    dalgo.editing = null; form.reset(); $("#dalgo-editing").hidden = true;
+    $("#dalgo-form-title").textContent = "New crypto algo (Delta Exchange India)";
+    $("button[type=submit]", form).textContent = "Create algo";
+    form.strategy.dispatchEvent(new Event("change")); loadDeltaContract();
+  }
+
+  async function loadDeltaContract() {
+    const symbol = $("#form-dalgo").symbol.value.trim().toUpperCase();
+    if (!symbol) return;
+    try { dalgo.contract = await api(`/delta/contract?symbol=${encodeURIComponent(symbol)}`); dalgo.rate = dalgo.contract.inr_rate; }
+    catch (err) { dalgo.contract = null; $("#dalgo-size").textContent = err.message; return; }
+    paintDeltaSize();
+  }
+
+  function paintDeltaSize() {
+    const form = $("#form-dalgo"), c = dalgo.contract;
+    if (!c) return;
+    const lev = Math.max(1, Number(form.leverage.value || 1)), budget = Number(form.budget.value || 0);
+    const n = Math.floor((budget / c.inr_rate) * lev / c.one_contract_usd + 1e-9);
+    const one = c.one_contract_inr / lev;
+    $("#dalgo-size").textContent = `${c.symbol} at ${usd(c.price, 4)}: one contract is ${c.contract_value} ${c.underlying || "coin"} = ${usd(c.one_contract_usd)} (${rupees(c.one_contract_inr)}), margin ${rupees(one)} at ${lev}x. ` +
+      (n >= 1 ? `This budget opens ${n} contract${n === 1 ? "" : "s"} (${rupees(n * c.one_contract_inr)} of ${c.underlying || "coin"}).` : `This budget is below one contract: raise it to at least ${rupees(Math.ceil(one))}.`) +
+      (lev > c.max_leverage ? ` Delta allows at most ${c.max_leverage}x here.` : "");
+    const stop = Number(form.stop_loss_pct.value || 0), target = Number(form.target_pct.value || 0);
+    $("#dalgo-risk").textContent = (stop ? `Stoploss ${stop}% of the price is about ${rupees(budget * stop * lev / 100)} (${(stop * lev).toFixed(1)}% of the margin) plus fees. ` : "No stoploss: Delta liquidates the position if the margin runs out. ") +
+      (target ? `Target ${target}% is about ${rupees(budget * target * lev / 100)}.` : "");
+  }
+
+  async function refreshDeltaAlgos() {
+    let data;
+    try { data = await api("/delta-algos"); } catch (err) { showError("#dalgo-list-error", err); return; }
+    showError("#dalgo-list-error", null);
+    dalgo.rate = data.inr_rate;
+    const notes = [];
+    if (!data.has_keys) notes.push(h("p", { class: "hint warn", text: "No Delta API key saved: paper algos work (they read Delta's public prices), live ones need the key in Settings → Delta Exchange India." }));
+    if (data.testnet) notes.push(h("p", { class: "hint warn", text: "Testnet is on in Settings: live algos trade Delta's demo account (play money)." }));
+    const host = $("#dalgo-list");
+    if (!data.algos.length) { host.replaceChildren(...notes, h("p", { class: "hint", text: "No crypto algos yet. Create one above." })); return; }
+    host.replaceChildren(...notes, ...data.algos.map((a) => {
+      const act = (label, action, cls) => h("button", { class: cls || null, type: "button", text: label, onclick: (e) => deltaAction(a, action, e.target) });
+      const blocked = /^Blocked/.test(a.status);
+      const pos = a.position ? `${a.position > 0 ? "Long" : "Short"} ${Math.abs(a.position)} contract(s) at ${usd(a.entry_price, 4)} since ${a.entry_at} IST` +
+        (a.stop ? ` · Stoploss ${usd(a.stop, 4)}` : "") + (a.target ? ` · Target ${usd(a.target, 4)}` : "") + (a.mode === "live" && a.position ? (a.bracket ? " · on Delta" : " · watched by the app") : "") : "flat";
+      return h("div", { class: "algo" },
+        h("div", { class: "head" },
+          h("span", {}, h("strong", { text: a.name }), " ",
+            h("span", { class: "pill " + (a.mode === "live" ? "bad" : ""), text: a.mode === "live" ? "LIVE" : "Paper" }), " ",
+            h("span", { class: "pill " + (blocked ? "warn" : a.enabled ? "good" : ""), text: a.status })),
+          h("span", { class: "actions" },
+            !(a.enabled && a.mode === "live") && !a.exit_requested ? h("button", { type: "button", text: "Edit", onclick: () => editDeltaAlgo(a) }) : null,
+            a.enabled ? act("Stop", "stop") : act("Start", "start", a.mode === "live" ? "danger" : "primary"),
+            a.enabled ? act("Run now", "run") : null, a.position ? act("Exit", "exit", "danger") : null,
+            !a.enabled && a.position && a.mode === "paper" ? act("Clear position", "clear") : null,
+            !a.position ? act("Delete", "delete") : null)),
+        h("dl", { class: "kv" },
+          h("dt", { text: "Trades" }), h("dd", { text: `${a.strategy_name} on ${a.symbol}, ${a.interval} candles · ${DIRECTION_WORDS[a.direction]} · ${rupees(a.budget)} margin at ${a.leverage}x` }),
+          h("dt", { text: "Exit rules" }), h("dd", { text: [a.stop_loss_pct ? `Stoploss ${a.stop_loss_pct}%` : "no Stoploss", a.target_pct ? `Target ${a.target_pct}%` : "no Target", a.day_loss_limit ? `daily loss limit ${rupees(a.day_loss_limit)}` : null].filter(Boolean).join(" · ") }),
+          h("dt", { text: "Position" }), h("dd", { text: pos }),
+          h("dt", { text: "P&L" }), h("dd", { text: `${rupees(a.realised_inr)} booked (${a.trades.length} trade(s)), today ${rupees(a.day_inr)}, after fees, at ₹${data.inr_rate} a dollar` })),
+        a.trades.length ? h("details", {}, h("summary", { text: "Trades" }), table(
+          [{ label: "Side", get: (t) => t.side }, { label: "Contracts", get: (t) => t.contracts, num: true },
+            { label: "Entry", get: (t) => usd(t.entry, 4), num: true }, { label: "Exit", get: (t) => usd(t.exit, 4), num: true },
+            { label: "Opened (IST)", get: (t) => t.opened }, { label: "Closed (IST)", get: (t) => t.closed },
+            { label: "P&L", get: (t) => rupees(t.pnl_inr), num: true, tone: (t) => tone(t.pnl_inr) }, { label: "Why", get: (t) => t.reason }],
+          a.trades.slice().reverse(), "")) : null,
+        h("details", {}, h("summary", { text: "Activity" }), h("ul", { class: "log" }, a.log.slice().reverse().map((l) => h("li", { text: `${l.time_ist}  ${l.message}` })))));
+    }));
+  }
+
+  function editDeltaAlgo(a) {
+    const form = $("#form-dalgo");
+    dalgo.editing = a.id;
+    for (const k of ["name", "symbol", "interval", "direction", "mode", "budget", "leverage", "stop_loss_pct", "target_pct", "day_loss_limit"]) form[k].value = a[k];
+    form.strategy.value = a.strategy; form.strategy.dispatchEvent(new Event("change"));
+    Object.entries(a.params || {}).forEach(([k, v]) => { const el = form.querySelector(`[name="p_${k}"]`); if (el) el.value = v; });
+    $("#dalgo-editing").hidden = false; $("#dalgo-editing span").textContent = `Editing “${a.name}”`;
+    $("#dalgo-form-title").textContent = "Edit crypto algo"; $("button[type=submit]", form).textContent = "Save changes";
+    loadDeltaContract(); form.scrollIntoView({ behavior: "smooth" });
+  }
+
+  async function deltaAction(a, action, button) {
+    let body;
+    if (action === "start" && a.mode === "live") {
+      const phrase = `ARM LIVE ${a.name.toUpperCase().split(/\s+/).join(" ")}`;
+      const typed = window.prompt(`This algo will place LIVE orders on Delta Exchange with real money, by itself: ${a.symbol}, ${rupees(a.budget)} margin at ${a.leverage}x leverage.\n\nType  ${phrase}  to start it.`);
+      if (typed == null) return;
+      body = { phrase: typed };
+    }
+    if (action === "exit" && a.mode === "live" && window.prompt("Type  EXIT  to close the live position on Delta now.") !== "EXIT") return;
+    if (action === "delete" && !window.confirm(`Delete “${a.name}”?`)) return;
+    busy(button, true, "…");
+    try {
+      if (action === "delete") await api(`/delta-algos/${a.id}`, { method: "DELETE" });
+      else await api(`/delta-algos/${a.id}/${action}`, { method: "POST", body: body || {} });
+      showError("#dalgo-list-error", null);
+    } catch (err) { showError("#dalgo-list-error", err); } finally { busy(button, false); refreshDeltaAlgos(); }
+  }
+
   // -- F&O algos: option strategies and index futures ---------------------------------
 
   $$("#algo-kind button").forEach((b) => b.addEventListener("click", () => {
@@ -2091,6 +2248,8 @@
     $("#algo-stocks").hidden = b.dataset.kind !== "stocks";
     $("#algo-fno").hidden = b.dataset.kind !== "fno";
     $("#algo-supervisor").hidden = b.dataset.kind !== "supervisor";
+    $("#algo-crypto").hidden = b.dataset.kind !== "crypto";
+    if (b.dataset.kind === "crypto") refreshDeltaAlgos();
     if (b.dataset.kind === "fno") refreshFnoAlgos();
     if (b.dataset.kind === "supervisor") refreshSupervisor();
   }));
@@ -6019,7 +6178,7 @@
     bta.start.value = iso(month); bta.end.value = today; bta.end.max = today;
     $("#form-order").product.value = state.app.settings.product;
     $("#form-order").risk_pct.value = state.app.settings.risk_per_trade_pct;
-    fillSettings(); setMode("paper"); startSectors(); startCharts(); startSecurity(); startOptimiser(); startPairs(); startSignalTest(); startPriceAlerts(); startAiScan(); startOptionsBacktest(); startPrevdayBacktest(); startEmaRetestBacktest(); startFuturesBacktest(); startStructures(); startPortfolios(); startScreens(); startOptionChain(); startMarginCalc(); startAlgos(); startFnoAlgos(); startBuilder(); startScanner(); startGtt(); startMarketTools(); renderTheme(); startTicker();
+    fillSettings(); setMode("paper"); startSectors(); startCharts(); startSecurity(); startOptimiser(); startPairs(); startSignalTest(); startPriceAlerts(); startAiScan(); startOptionsBacktest(); startPrevdayBacktest(); startEmaRetestBacktest(); startFuturesBacktest(); startStructures(); startPortfolios(); startScreens(); startOptionChain(); startMarginCalc(); startAlgos(); startFnoAlgos(); startDeltaAlgos(); startBuilder(); startScanner(); startGtt(); startMarketTools(); renderTheme(); startTicker();
     syncSharedDates(); showBacktestPane($("#bt-what").value);
     if (state.app.hosted) { $("#logout").hidden = false; $("#logout-2").hidden = false; $("#logout").title = "Signed in as " + state.app.user; }
     const wanted = location.hash.slice(1);        // an app shortcut or a reload opens the same section

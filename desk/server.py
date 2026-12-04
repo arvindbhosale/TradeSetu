@@ -80,6 +80,8 @@ from .chartorders import ChartOrders
 from .chartstore import ChartStore
 from .cryptopaper import CryptoPaper
 from .custom import OPS as RULE_OPS, TIME_OPS as RULE_TIME_OPS, CustomStrategies
+from .delta import DeltaError
+from .deltaalgo import DeltaAlgos
 from .emaretest import EmaRetestWatch
 from .financials import Financials, peer_rows
 from .fno import BSE_INDICES, Derivatives, exchange_of
@@ -211,6 +213,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     app_oi_map = OIMap(kite, derivatives, chain_history)
     app_liq_map = LiquidationMap(get=offline_json)
     algos.extra_live.append(fno_algos.live_names)
+    delta_algos = DeltaAlgos(settings, library, notifier=desk.notifier, path=desk.ledger.path.parent / "delta_algos.json")
+    algos.extra_ticks.append(delta_algos.tick)
     algos.extra_ticks.append(desk.close_paper_mcx)
     chart_orders = ChartOrders(desk, desk.ledger.path.parent / "chart_orders.json", derivatives)
     algos.extra_ticks.append(chart_orders.tick)
@@ -339,6 +343,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     app.state.tools = tools
     app.state.financials = financials
     app.state.fno_algos = fno_algos
+    app.state.delta_algos = delta_algos
     app.state.supervisor = supervisor
     app.state.reminder, app.state.remembered = reminder, remembered
     app.state.telegram_control = telegram_control
@@ -2271,6 +2276,78 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     @app.delete("/api/chart-orders/{item_id}")
     def chart_order_remove(item_id: str):
         return chart_orders.remove(item_id)
+
+    # -- crypto algos on Delta Exchange India ---------------------------------------------------------
+
+    @app.get("/api/delta-algos")
+    def delta_algo_list():
+        cfg = settings.get("delta_exchange")
+        return {"algos": delta_algos.list(), "inr_rate": delta_algos.rate(), "testnet": bool(cfg.get("testnet")),
+                "has_keys": bool(cfg.get("api_key") and cfg.get("api_secret")),
+                "live_enabled": bool(settings.get("live_enabled"))}
+
+    @app.get("/api/delta/contracts")
+    def delta_contracts():
+        try:
+            return {"contracts": delta_algos.client().perpetuals()[:150]}
+        except DeltaError as exc:
+            raise ValueError(str(exc)) from None
+
+    @app.get("/api/delta/contract")
+    def delta_contract(symbol: str):
+        client = delta_algos.client()
+        try:
+            product, price = client.product(symbol), client.price(symbol)
+        except DeltaError as exc:
+            raise ValueError(str(exc)) from None
+        rate = delta_algos.rate()
+        return {**product, "price": price, "inr_rate": rate,
+                "one_contract_usd": product["contract_value"] * price,
+                "one_contract_inr": round(product["contract_value"] * price * rate, 2)}
+
+    @app.post("/api/delta/check")
+    def delta_check():
+        """Try the saved key: the wallet, as Delta reports it."""
+        try:
+            wallet = delta_algos.client().wallet()
+        except DeltaError as exc:
+            return {"ok": False, "error": str(exc)}
+        rate = delta_algos.rate()
+        return {"ok": True, "wallet": wallet, "balance_inr": round(wallet["balance"] * rate, 2),
+                "available_inr": round(wallet["available"] * rate, 2)}
+
+    @app.post("/api/delta-algos")
+    def delta_algo_create(payload: dict):
+        return delta_algos.create(body_of(payload))
+
+    @app.put("/api/delta-algos/{algo_id}")
+    def delta_algo_update(algo_id: str, payload: dict):
+        return delta_algos.update(algo_id, body_of(payload))
+
+    @app.post("/api/delta-algos/{algo_id}/start")
+    def delta_algo_start(algo_id: str, payload: dict):
+        return delta_algos.set_enabled(algo_id, True, str(body_of(payload).get("phrase", "")))
+
+    @app.post("/api/delta-algos/{algo_id}/stop")
+    def delta_algo_stop(algo_id: str):
+        return delta_algos.set_enabled(algo_id, False)
+
+    @app.post("/api/delta-algos/{algo_id}/run")
+    def delta_algo_run(algo_id: str):
+        return delta_algos.evaluate(algo_id, force=True)
+
+    @app.post("/api/delta-algos/{algo_id}/exit")
+    def delta_algo_exit(algo_id: str):
+        return delta_algos.request_exit(algo_id)
+
+    @app.post("/api/delta-algos/{algo_id}/clear")
+    def delta_algo_clear(algo_id: str):
+        return delta_algos.forget_position(algo_id)
+
+    @app.delete("/api/delta-algos/{algo_id}")
+    def delta_algo_delete(algo_id: str):
+        delta_algos.delete(algo_id)
+        return {"ok": True}
 
     @app.get("/api/algos")
     def algo_list():

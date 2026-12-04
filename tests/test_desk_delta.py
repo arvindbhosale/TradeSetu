@@ -1,0 +1,332 @@
+"""Crypto algos on Delta Exchange India, against a fake Delta API."""
+from __future__ import annotations
+
+import json
+import urllib.parse
+from datetime import datetime, timedelta
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from desk import delta as delta_module
+from desk.delta import DeltaClient, DeltaError, round_tick, signature
+from desk.deltaalgo import DeltaAlgoError, DeltaAlgos, arm_phrase
+from desk.market import IST
+from desk.settings import DEFAULTS, Settings
+from desk.strategies import Param, Strategy
+
+
+class FakeDelta:
+    """Enough of Delta India's REST API for the algos: one perpetual, BTCUSD (0.001 BTC a contract)."""
+
+    def __init__(self, clock):
+        self.clock = clock
+        self.price = 50_000.0
+        self.closes: list[float] = []            # candle closes, newest last; the last is the forming candle
+        self.position, self.entry = 0, None
+        self.orders, self.brackets, self.cancels, self.leverage = [], [], [], []
+        self.fail_bracket = False
+        self.error: dict | None = None
+        self.headers: list[dict] = []
+
+    def __call__(self, method, url, headers, body):
+        self.headers.append(headers)
+        parsed = urllib.parse.urlparse(url)
+        path, query = parsed.path, dict(urllib.parse.parse_qsl(parsed.query))
+        if "api-key" in headers:
+            if self.error:
+                return 401, {"success": False, "error": self.error}
+            assert headers["signature"] == signature("s3cretkey99", method, headers["timestamp"], path,
+                                                     "?" + parsed.query if parsed.query else "", body)
+        data = json.loads(body) if body else {}
+        ok = lambda result: (200, {"success": True, "result": result})  # noqa: E731
+        if path == "/v2/products/BTCUSD":
+            return ok({"id": 27, "symbol": "BTCUSD", "contract_value": "0.001", "tick_size": "0.5",
+                       "contract_type": "perpetual_futures", "state": "live", "initial_margin": "0.5",
+                       "taker_commission_rate": "0.0005"})
+        if path.startswith("/v2/products/") and path.endswith("/leverage"):
+            self.leverage.append(data["leverage"])
+            return ok({})
+        if path == "/v2/tickers/BTCUSD":
+            return ok({"mark_price": str(self.price), "close": self.price})
+        if path == "/v2/history/candles":
+            minutes = delta_module.RESOLUTIONS[query["resolution"]]
+            end = int(query["end"]) // (minutes * 60) * minutes * 60
+            rows = [{"time": end - i * minutes * 60, "open": c, "high": c + 10, "low": c - 10, "close": c,
+                     "volume": 5} for i, c in enumerate(reversed(self.closes))]
+            return ok(rows)
+        if path == "/v2/positions":
+            return ok({"size": self.position, "entry_price": None if self.entry is None else str(self.entry)})
+        if path == "/v2/orders" and method == "POST":
+            signed = data["size"] if data["side"] == "buy" else -data["size"]
+            if data.get("reduce_only"):
+                assert abs(self.position + signed) < abs(self.position) or self.position + signed == 0
+            self.position += signed
+            self.entry = self.price if self.position else None
+            self.orders.append(data)
+            return ok({"id": len(self.orders), "state": "closed", "unfilled_size": 0,
+                       "average_fill_price": str(self.price)})
+        if path == "/v2/orders/bracket":
+            if self.fail_bracket:
+                return 400, {"success": False, "error": {"code": "bracket_order_position_exists"}}
+            self.brackets.append(data)
+            return ok({})
+        if path == "/v2/orders/all":
+            self.cancels.append(data)
+            return ok({})
+        if path == "/v2/fills":
+            return ok([{"price": str(self.price), "size": "1", "side": "sell", "created_at": "2099-01-01T00:00:00Z"}])
+        if path == "/v2/wallet/balances":
+            return ok([{"asset_symbol": "USD", "balance": "120.5", "available_balance": "100", "position_margin": "20",
+                        "order_margin": "0.5"}])
+        raise AssertionError(f"unexpected {method} {path}")
+
+
+def flip(bars: pd.DataFrame, fast: int = 2) -> pd.Series:
+    """Long while the close is above the previous close."""
+    return (bars["Close"] > bars["Close"].shift(1)).astype(int)
+
+
+STRAT = Strategy("flip", "Up candle", "", (Param("fast", "Fast", 2, 1, 10),), flip)
+
+
+class Library:
+    def strategy(self, key):
+        if key != "flip":
+            raise ValueError(key)
+        return STRAT
+
+
+class Clock:
+    def __init__(self):
+        self.now = datetime(2026, 12, 6, 3, 0, 30, tzinfo=IST)      # a Sunday: crypto still trades
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def rig(tmp_path, monkeypatch):
+    monkeypatch.setenv("BHARAT_DESK_HOME", str(tmp_path))
+    clock = Clock()
+    fake = FakeDelta(lambda: clock.now.timestamp())
+    fake.closes = list(np.linspace(100, 101, 60)) + [100.5]     # rising, then a forming candle
+    settings = Settings(tmp_path / "settings.json")
+    settings.update({"delta_exchange": {"api_key": "key12345", "api_secret": "s3cretkey99", "testnet": True,
+                                        "inr_rate": 90}})
+    engine = DeltaAlgos(settings, Library(), path=tmp_path / "delta.json", now=clock,
+                        client_factory=lambda cfg: DeltaClient(cfg["api_key"], cfg["api_secret"], cfg["testnet"],
+                                                               transport=fake, clock=lambda: clock.now.timestamp()))
+    return engine, fake, clock, settings
+
+
+def make(engine, **over):
+    raw = {"name": "BTC flip", "symbol": "btcusd", "strategy": "flip", "interval": "5m", "direction": "both",
+           "mode": "paper", "budget": 2_000, "leverage": 10, "stop_loss_pct": 1, "target_pct": 2}
+    raw.update(over)
+    return engine.create(raw)
+
+
+def next_candle(clock, fake, close):
+    """One more finished 5-minute candle closing at ``close``."""
+    fake.closes[-1] = close
+    fake.closes.append(close)
+    clock.now += timedelta(minutes=5)
+
+
+def test_signature_matches_deltas_reference_client():
+    # The reference client signs method + timestamp + path + "?k=v&..." + compact JSON body.
+    assert signature("s", "GET", "1", "/v2/x", "?a=1", "") == \
+        __import__("hmac").new(b"s", b"GET1/v2/x?a=1", "sha256").hexdigest()
+    assert delta_module.query_string({"a": 1, "b": "x y"}) == "?a=1&b=x+y"
+    assert delta_module.body_string({"a": 1, "b": True}) == '{"a":1,"b":true}'
+    assert round_tick(50123.3, 0.5) == 50123.5 and round_tick(0.123456, 0.0001) == 0.1235
+
+
+def test_ip_whitelist_error_in_plain_words(rig):
+    engine, fake, *_ = rig
+    fake.error = {"code": "ip_not_whitelisted_for_api_key", "context": {"client_ip": "203.0.113.7"}}
+    with pytest.raises(DeltaError) as err:
+        engine.client().wallet()
+    assert "203.0.113.7" in str(err.value) and "whitelist" in str(err.value)
+
+
+def test_settings_mask_the_secret_and_check_the_rate(rig):
+    *_, settings = rig
+    public = settings.public()["delta_exchange"]
+    assert public["api_secret"].startswith("•") and public["api_key"] == "key12345" and public["inr_rate"] == 90
+    settings.update({"delta_exchange": {"api_secret": public["api_secret"]}})       # masked value sent back
+    assert settings.get("delta_exchange")["api_secret"] == "s3cretkey99"
+    with pytest.raises(ValueError):
+        settings.update({"delta_exchange": {"inr_rate": 5}})
+    assert DEFAULTS["delta_exchange"]["testnet"] is False
+
+
+def test_paper_waits_for_a_fresh_signal_then_flips_long_and_short(rig):
+    engine, fake, clock, _ = rig
+    algo = make(engine)
+    engine.set_enabled(algo["id"], True)
+    # The strategy already says buy (rising candles), but not on a new signal: wait.
+    out = engine.evaluate(algo["id"])
+    assert out["algo"]["position"] == 0 and "Waiting for a new signal" in out["algo"]["log"][-1]["message"]
+    # A down candle: a fresh sell signal, short.
+    next_candle(clock, fake, 99.0)
+    out = engine.evaluate(algo["id"])["algo"]
+    # 2,000 ÷ 90 × 10 = $222.2 of exposure; one contract is 0.001 × 50,000 = $50 → 4 contracts.
+    assert out["position"] == -4 and out["entry_price"] == 50_000
+    assert out["stop"] == pytest.approx(50_500) and out["target"] == pytest.approx(49_000)
+    # An up candle: close the short and go long, on the same candle.
+    next_candle(clock, fake, 100.0)
+    fake.price = 49_900.0
+    out = engine.evaluate(algo["id"])["algo"]
+    assert out["position"] == 4 and len(out["trades"]) == 1
+    trade = out["trades"][0]
+    assert trade["side"] == "Short" and trade["pnl_usd"] > 0
+    # Stoploss: 1% below 49,900, watched on the mark price.
+    fake.price = 49_300.0
+    out = engine.evaluate(algo["id"])["algo"]
+    assert out["position"] == 0 and "stoploss" in out["trades"][-1]["reason"]
+    listed = engine.list()[0]
+    assert listed["realised_inr"] == pytest.approx(listed["realised_usd"] * 90, abs=0.01)
+
+
+def test_long_only_never_shorts_and_budget_too_small_is_reported(rig):
+    engine, fake, clock, _ = rig
+    algo = make(engine, direction="long", budget=100, leverage=1)
+    engine.set_enabled(algo["id"], True)
+    engine.evaluate(algo["id"])
+    next_candle(clock, fake, 99.0)                     # sell signal: long-only stays flat
+    assert engine.evaluate(algo["id"])["algo"]["position"] == 0
+    next_candle(clock, fake, 100.0)                    # buy signal, but ₹100 is not one $50 contract (₹4,500)
+    out = engine.evaluate(algo["id"])
+    assert out["status"].startswith("Blocked") and "one contract" in out["status"]
+
+
+def test_stoploss_beyond_liquidation_is_refused(rig):
+    engine, *_ = rig
+    with pytest.raises(DeltaAlgoError, match="liquidate"):
+        make(engine, leverage=50, stop_loss_pct=3)
+
+
+def test_live_needs_phrase_and_one_algo_per_contract(rig):
+    engine, fake, clock, settings = rig
+    algo = make(engine, mode="live")
+    with pytest.raises(DeltaAlgoError, match="ARM LIVE"):
+        engine.set_enabled(algo["id"], True, "yes")
+    with pytest.raises(DeltaAlgoError, match="switched off"):
+        engine.set_enabled(algo["id"], True, arm_phrase(algo["name"]))
+    with pytest.raises(DeltaAlgoError, match="already trades BTCUSD"):
+        make(engine, name="Second", mode="live")
+
+
+def test_live_places_order_and_bracket_and_books_a_close_done_by_delta(rig):
+    engine, fake, clock, settings = rig
+    settings.update({"live_enabled": True})
+    algo = make(engine, mode="live")
+    engine.set_enabled(algo["id"], True, arm_phrase(algo["name"]))
+    engine.evaluate(algo["id"])
+    next_candle(clock, fake, 99.0)
+    out = engine.evaluate(algo["id"])["algo"]
+    assert fake.position == -4 and out["position"] == -4 and fake.leverage == ["10"]
+    order = fake.orders[-1]
+    assert order["side"] == "sell" and order["order_type"] == "market_order" and not order["reduce_only"]
+    bracket = fake.brackets[-1]
+    assert bracket["stop_loss_order"]["stop_price"] == "50500" and bracket["take_profit_order"]["stop_price"] == "49000"
+    assert out["bracket"] is True
+    # Delta's stoploss closes it while the app is away: the next check books it and clears leftover stops.
+    fake.position, fake.price = 0, 50_500.0
+    out = engine.evaluate(algo["id"])["algo"]
+    assert out["position"] == 0 and "closed on Delta" in out["trades"][-1]["reason"]
+    assert fake.cancels and fake.cancels[-1]["cancel_stop_orders"] is True
+
+
+def test_live_mismatch_blocks_and_exit_closes_reduce_only(rig):
+    engine, fake, clock, settings = rig
+    settings.update({"live_enabled": True})
+    algo = make(engine, mode="live")
+    engine.set_enabled(algo["id"], True, arm_phrase(algo["name"]))
+    engine.evaluate(algo["id"])
+    next_candle(clock, fake, 99.0)
+    engine.evaluate(algo["id"])
+    fake.position = -7                                 # traded by hand on Delta
+    out = engine.evaluate(algo["id"])
+    assert out["status"].startswith("Blocked") and "expected -4" in out["status"]
+    fake.position = -4
+    out = engine.request_exit(algo["id"])
+    assert out["position"] == 0 and out["enabled"] is False and fake.position == 0
+    assert fake.orders[-1]["reduce_only"] is True and fake.orders[-1]["side"] == "buy"
+
+
+def test_bracket_refused_falls_back_to_watching_the_price(rig):
+    engine, fake, clock, settings = rig
+    settings.update({"live_enabled": True})
+    fake.fail_bracket = True
+    algo = make(engine, mode="live")
+    engine.set_enabled(algo["id"], True, arm_phrase(algo["name"]))
+    engine.evaluate(algo["id"])
+    next_candle(clock, fake, 99.0)
+    out = engine.evaluate(algo["id"])["algo"]
+    assert out["position"] == -4 and out["bracket"] is False
+    fake.price = 50_600.0                               # above the 50,500 stoploss: the app closes it itself
+    out = engine.evaluate(algo["id"])["algo"]
+    assert out["position"] == 0 and fake.position == 0 and "stoploss" in out["trades"][-1]["reason"]
+
+
+def test_daily_loss_limit_stops_new_trades(rig):
+    engine, fake, clock, _ = rig
+    algo = make(engine, day_loss_limit=500)
+    engine.set_enabled(algo["id"], True)
+    engine.evaluate(algo["id"])
+    next_candle(clock, fake, 99.0)
+    engine.evaluate(algo["id"])                         # short 4 at 50,000
+    fake.price = 50_400.0                               # -$1.6 a contract-ish move: 4 × 0.001 × 400 = $1.6 = ₹144
+    engine.get(algo["id"])["day_usd"] = -10.0           # a bad day so far: ₹900 lost
+    out = engine.evaluate(algo["id"])["algo"]
+    assert out["position"] == 0 and out["day_stopped"]
+    next_candle(clock, fake, 100.0)
+    out = engine.evaluate(algo["id"])["algo"]
+    assert out["position"] == 0 and "daily loss limit" in out["log"][-1]["message"]
+
+
+def test_stale_candles_are_not_traded(rig):
+    engine, fake, clock, _ = rig
+    algo = make(engine)
+    engine.set_enabled(algo["id"], True)
+    real = fake.__call__
+
+    def old_candles(method, url, headers, body):
+        status, payload = real(method, url, headers, body)
+        if "/history/candles" in url:
+            payload["result"] = payload["result"][4:]   # the newest four missing: 20+ minutes old
+        return status, payload
+
+    engine._client = None
+    engine._factory = lambda cfg: DeltaClient("key12345", "s3cretkey99", True, transport=old_candles,
+                                              clock=lambda: clock.now.timestamp())
+    out = engine.evaluate(algo["id"])
+    assert out["status"].startswith("Blocked") and "stale" in out["status"]
+
+
+def test_api_routes(tmp_path, monkeypatch):
+    monkeypatch.setenv("BHARAT_DESK_HOME", str(tmp_path))
+    from fastapi.testclient import TestClient
+
+    from desk.server import create_app
+
+    app = create_app(settings=Settings(tmp_path / "settings.json"), token="t", fetch=lambda *a, **k: None)
+    client = TestClient(app)
+    headers = {"X-Desk-Token": "t"}
+    got = client.get("/api/delta-algos", headers=headers)
+    assert got.status_code == 200, got.text
+    body = got.json()
+    assert body["algos"] == [] and body["has_keys"] is False and body["inr_rate"] == 85.0
+    bad = client.post("/api/delta-algos", json={"name": "x", "symbol": "BTCUSD", "strategy": "nope"}, headers=headers)
+    assert bad.status_code == 400 and "strategy" in bad.json()["error"].lower()
+
+
+def test_gold_tokens_are_listed_first():
+    rows = [{"symbol": s, "description": s, "mark_price": "1", "turnover_usd": t}
+            for s, t in (("DOGEUSD", 9e9), ("PAXGUSD", 1), ("BTCUSD", 5), ("XAUTUSD", 2))]
+    client = DeltaClient(transport=lambda *a: (200, {"success": True, "result": rows}))
+    assert [r["symbol"] for r in client.perpetuals()] == ["BTCUSD", "XAUTUSD", "PAXGUSD", "DOGEUSD"]
