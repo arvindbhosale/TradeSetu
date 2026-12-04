@@ -2274,13 +2274,13 @@
     const vals = points.map((p) => p.value), lo = Math.min(0, ...vals), hi = Math.max(0, ...vals), span = hi - lo || 1;
     const W = 600, H = 140, x = (i) => (i / (points.length - 1)) * W, y = (v) => H - ((v - lo) / span) * H;
     const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("class", "equity-svg"); svg.setAttribute("role", "img");
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("preserveAspectRatio", "none"); svg.setAttribute("class", "equity-svg"); svg.setAttribute("role", "img");
     svg.setAttribute("aria-label", "Equity curve in rupees");
     const zero = document.createElementNS(ns, "line");
     Object.entries({ x1: 0, x2: W, y1: y(0), y2: y(0), stroke: "currentColor", "stroke-opacity": 0.25 }).forEach(([k, v]) => zero.setAttribute(k, v));
     const path = document.createElementNS(ns, "polyline");
     path.setAttribute("points", points.map((p, i) => `${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(" "));
-    path.setAttribute("fill", "none"); path.setAttribute("stroke", vals[vals.length - 1] >= 0 ? "var(--good, #16a34a)" : "var(--bad, #dc2626)"); path.setAttribute("stroke-width", "2");
+    path.setAttribute("fill", "none"); path.setAttribute("stroke", vals[vals.length - 1] >= 0 ? "var(--good, #16a34a)" : "var(--bad, #dc2626)"); path.setAttribute("stroke-width", "2"); path.setAttribute("vector-effect", "non-scaling-stroke");
     svg.append(zero, path);
     return svg;
   }
