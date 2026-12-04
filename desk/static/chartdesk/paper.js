@@ -28,6 +28,7 @@ const ACTION = { buy: "Bought", sell: "Sold", short: "Sold short", cover: "Bough
 
 /** A paper book's market: its API path, its account currency and what it trades. @param {string} market */
 export function paperMarket(market) {
+  if (market === "delta") return { path: "/dpaper", account: "INR", title: "Delta paper trading", what: "Contract", start: 100000, step: 1000, name: (/** @type {string} */ s) => s };
   return market === "forex"
     ? { path: "/fxpaper", account: "INR", title: "Currency paper trading", what: "Currency", start: 1000000, step: 10000, name: (/** @type {string} */ s) => s }
     : { path: "/cpaper", account: "USDT", title: "Crypto paper trading", what: "Coin", start: 10000, step: 100, name: (/** @type {string} */ s) => s.replace(/USDT$/, "") };
