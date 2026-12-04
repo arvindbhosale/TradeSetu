@@ -586,7 +586,7 @@ class Desk:
         self.notifier = notifier or Notifier(settings, (journal.parent / "alerts.jsonl") if journal else None, now=now)
         self._loss_state: dict[str, str] = {}       # mode -> the day its loss limit last tripped
         self.contract_lookup = contract_lookup      # (exchange, tradingsymbol) -> option contract, for F&O orders
-        self.algo_claims = None                     # (instrument, source, mode) -> signed quantity the OTHER F&O algos and Pro Scalper trades hold
+        self.algo_claims = None                     # (instrument, source, mode) -> signed quantity the OTHER F&O algos and Pro Scalper trades hold (see held_by_others)
         self.flatten_day: str | None = None         # the day an account's loss limit last tripped (either account)
         self.flatten_days: dict[str, str] = {}      # mode -> the day its intraday algos close out
         self.paper = paper or PaperBook(settings.get("paper_capital"))
@@ -779,9 +779,9 @@ class Desk:
                 held = self.paper.quantity(order.instrument) if mode == "paper" else self.live_position(order)
                 # The account nets every owner's position in a contract: a Pro Scalper buy of a strike an F&O algo
                 # is short shows as 0 held. An owner closing its own trade counts only what the others do not hold.
-                if held is not None and self.algo_claims and (
-                        (source.startswith("fno:") and order.intent == "close") or source.startswith("scalp:")):
-                    held -= self.algo_claims(order.instrument, source, mode)
+                if held is not None and (
+                        (source.startswith(("fno:", "chart:")) and order.intent == "close") or source.startswith("scalp:")):
+                    held -= self.held_by_others(order.instrument, source, mode)
                 if held is None:
                     errors.append("Could not read your positions to check this order.")
                 elif order.side == "SELL" and order.quantity > held:
@@ -978,7 +978,7 @@ class Desk:
 
     # -- GTT ----------------------------------------------------------------
 
-    def gtt_preview(self, raw: dict, mode: str, protective: bool = False) -> dict:
+    def gtt_preview(self, raw: dict, mode: str, protective: bool = False, source: str = "") -> dict:
         """Check a GTT and issue the token that places it. ``protective``: it only closes a position held (a chart
         order's stoploss and target), so the kill switch and the size limit do not stop it."""
         if mode not in ("paper", "live"):
@@ -989,7 +989,7 @@ class Desk:
         derivative = gtt.exchange in DERIVATIVES
         if cfg["kill_switch"] and not protective and (gtt.side == "BUY" or derivative):
             errors.append("The kill switch is on: no new positions. Turn it off in Settings.")
-        ltp, source = self.last_price(gtt.instrument)
+        ltp, price_source = self.last_price(gtt.instrument)
         if not ltp:
             errors.append("No price is available for this symbol; a GTT needs the last price.")
         worst = max(gtt.trigger, gtt.limit, gtt.target, gtt.stop)
@@ -1010,6 +1010,8 @@ class Desk:
                           f"and the target ₹{gtt.target:,.2f}.")
         if mode == "paper":
             held = self.paper.quantity(gtt.instrument)
+            if protective and derivative and source.startswith("chart:"):
+                held -= self.held_by_others(gtt.instrument, source, mode)     # its own position, not the account's net
             closing = protective or gtt.kind == "oco" or (gtt.side == "SELL" and not derivative)
             if closing and gtt.side == "SELL" and gtt.quantity > held:
                 errors.append(f"The paper book holds {max(held, 0)} {gtt.tradingsymbol}; a GTT cannot sell {gtt.quantity}.")
@@ -1031,7 +1033,7 @@ class Desk:
                             "price. " + ("F&O GTTs are overnight (NRML)." if derivative else
                                          "GTTs are for delivery (CNC); a sell needs the shares in your demat when it triggers."))
         result = {"ok": not errors, "mode": mode, "gtt": asdict(gtt), "errors": errors, "warnings": warnings,
-                  "last_price": ltp, "last_price_source": source, "value": round(value, 2),
+                  "last_price": ltp, "last_price_source": price_source, "value": round(value, 2),
                   "phrase": gtt.phrase, "token": None}
         if not errors:
             token = secrets.token_urlsafe(24)
@@ -1045,7 +1047,7 @@ class Desk:
 
     def auto_gtt(self, raw: dict, mode: str, source: str, protective: bool = False) -> dict:
         """Place a GTT for an algo or the scanner: every check, no typed phrase."""
-        review = self.gtt_preview(raw, mode, protective=protective)
+        review = self.gtt_preview(raw, mode, protective=protective, source=source)
         if not review["ok"]:
             raise OrderRejected(review["errors"])
         return self._execute_gtt(self._take(review["token"]), source)
@@ -1099,6 +1101,24 @@ class Desk:
                        and str(row.get("exchange", "")).upper() == order.exchange)
         except (KiteError, ValueError, TypeError):
             return None
+
+    def held_by_others(self, instrument: str, source: str, mode: str) -> int:
+        """The signed quantity of ``instrument`` that owners other than ``source`` hold in ``mode``: the F&O algos'
+        and Pro Scalper's open trades (``algo_claims``, from their own books), plus what every other source the desk
+        placed for (a chart order, a manual or Telegram order) still holds by its fills in the P&L ledger. A trade
+        made outside the desk (in the Kite app) is nobody's here, so it never lets an owner sell more than the
+        account holds."""
+        claimed = self.algo_claims(instrument, source, mode) if self.algo_claims else 0
+        exchange, symbol = instrument.split(":", 1)
+        try:
+            rest = self.ledger.open_by_source(mode, exchange, symbol)
+        except Exception:  # noqa: BLE001 - an unreadable ledger leaves the algos' claims, the stricter check
+            rest = {}
+        # A chart order placed at once is booked as "manual" (the typed order), so to a chart order manual fills
+        # may be its own: it is let close what it and manual hold together, never past the account's own position.
+        own = {source, "manual"} if source.startswith("chart:") else {source}
+        return claimed + sum(quantity for name, quantity in rest.items()
+                             if name not in own and not name.startswith(("fno:", "scalp:")))
 
     def settle_paper_options(self, spot_at) -> list[dict]:
         """Close paper option positions whose expiry has passed, at intrinsic value.

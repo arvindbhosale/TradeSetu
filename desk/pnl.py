@@ -121,6 +121,15 @@ class Ledger:
                 out.append(json.loads(line))
         return out
 
+    def open_by_source(self, mode: str, exchange: str, tradingsymbol: str) -> dict[str, int]:
+        """The signed quantity of one instrument each source (algo, chart order, manual) still holds in ``mode``, from
+        its fills: bought less sold, below zero for a short. Sources that are flat are left out."""
+        out: dict[str, int] = defaultdict(int)
+        for fill in self.fills():
+            if fill.get("mode") == mode and fill.get("exchange") == exchange and fill.get("tradingsymbol") == tradingsymbol:
+                out[str(fill.get("source") or "manual")] += int(fill.get("quantity") or 0) * (1 if fill.get("side") == "BUY" else -1)
+        return {source: quantity for source, quantity in out.items() if quantity}
+
     # -- reports -------------------------------------------------------------
 
     def _walk(self, mode: str) -> tuple[dict, dict, dict, list]:
