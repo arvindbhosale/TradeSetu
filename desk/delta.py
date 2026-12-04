@@ -180,13 +180,28 @@ class DeltaClient:
                             {"resolution": interval, "symbol": symbol.upper(), "start": start, "end": end}) or []
         if not rows:
             raise DeltaError(f"Delta sent no {interval} candles for {symbol}.", "no_candles")
-        frame = pd.DataFrame(rows)
-        frame.index = pd.to_datetime(frame["time"].astype("int64"), unit="s") + IST_OFFSET
-        frame = frame.rename(columns={"open": "Open", "high": "High", "low": "Low", "close": "Close",
-                                      "volume": "Volume"})[["Open", "High", "Low", "Close", "Volume"]]
-        frame = frame[~frame.index.duplicated(keep="last")].sort_index().astype(float)
-        frame.index.name = "Date"
-        return frame
+        return _frame(rows)
+
+    def candles_range(self, symbol: str, interval: str, start: float, end: float, limit: int = 60_000) -> pd.DataFrame:
+        """Candles from ``start`` to ``end`` (UTC seconds), paged 2,000 at a time, oldest first, IST index."""
+        if interval not in RESOLUTIONS:
+            raise DeltaError(f"Delta has no {interval} candles.", "bad_interval")
+        step = RESOLUTIONS[interval] * 60
+        if (end - start) / step > limit:
+            raise DeltaError(f"That is more than {limit:,} {interval} candles. Pick a shorter period or bigger candles.",
+                             "too_many")
+        frames, cursor, end = [], int(start), int(end)
+        while cursor < end:
+            stop = min(end, cursor + step * MAX_CANDLES)
+            rows = self.request("GET", "/v2/history/candles", {"resolution": interval, "symbol": symbol.upper(),
+                                                               "start": cursor, "end": stop}) or []
+            if rows:
+                frames.append(_frame(rows))
+            cursor = stop
+        if not frames:
+            raise DeltaError(f"Delta has no {interval} candles for {symbol} in that period.", "no_candles")
+        frame = pd.concat(frames)
+        return frame[~frame.index.duplicated(keep="last")].sort_index()
 
     # -- account (signed) -------------------------------------------------------------------------
 
@@ -231,6 +246,25 @@ class DeltaClient:
                                                        "cancel_stop_orders": True, "cancel_reduce_only_orders": True},
                      auth=True)
 
+    def positions(self) -> list[dict]:
+        """Every open position on the account (Delta says these can lag up to 10 seconds)."""
+        rows = self.request("GET", "/v2/positions/margined", auth=True) or []
+        return [{"symbol": r.get("product_symbol") or (r.get("product") or {}).get("symbol", ""),
+                 "product_id": r.get("product_id"), "size": int(float(r.get("size") or 0)),
+                 "entry_price": _num(r.get("entry_price")), "margin": _num(r.get("margin")) or 0.0,
+                 "liquidation_price": _num(r.get("liquidation_price")),
+                 "contract_value": _num((r.get("product") or {}).get("contract_value")) or 0.0,
+                 "realized_pnl": _num(r.get("realized_pnl")), "unrealized_pnl": _num(r.get("unrealized_pnl"))}
+                for r in rows if int(float(r.get("size") or 0))]
+
+    def fills(self, page_size: int = 50) -> list[dict]:
+        """The account's newest fills, all contracts."""
+        rows = self.request("GET", "/v2/fills", {"page_size": page_size}, auth=True) or []
+        return [{"symbol": r.get("product_symbol") or (r.get("product") or {}).get("symbol", ""),
+                 "side": r.get("side"), "size": int(float(r.get("size") or 0)), "price": _num(r.get("price")),
+                 "commission": _num(r.get("commission")) or 0.0, "role": r.get("role", ""),
+                 "time_us": _stamp_us(r.get("created_at")), "order_id": r.get("order_id")} for r in rows]
+
     def last_fill(self, product_id: int, since_us: int = 0) -> dict | None:
         """The newest fill in this contract after ``since_us`` (microseconds), or None."""
         rows = self.request("GET", "/v2/fills", {"product_ids": product_id, "page_size": 5}, auth=True) or []
@@ -240,6 +274,16 @@ class DeltaClient:
                 return {"price": _num(row.get("price")), "size": int(float(row.get("size") or 0)),
                         "side": row.get("side"), "time_us": stamp, "commission": _num(row.get("commission")) or 0.0}
         return None
+
+
+def _frame(rows: list[dict]) -> pd.DataFrame:
+    frame = pd.DataFrame(rows)
+    frame.index = pd.to_datetime(frame["time"].astype("int64"), unit="s") + IST_OFFSET
+    frame = frame.rename(columns={"open": "Open", "high": "High", "low": "Low", "close": "Close",
+                                  "volume": "Volume"})[["Open", "High", "Low", "Close", "Volume"]]
+    frame = frame[~frame.index.duplicated(keep="last")].sort_index().astype(float)
+    frame.index.name = "Date"
+    return frame
 
 
 def round_tick(price: float, tick: float) -> float:

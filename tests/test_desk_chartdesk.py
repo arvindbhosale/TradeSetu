@@ -180,10 +180,11 @@ def test_api_india_needs_the_broker_and_never_yahoo(client):
     assert client.get("/api/md/quote?symbol=RELIANCE").json()["price"] > 0
 
 
-def test_csp_allows_only_the_two_crypto_streams(client):
+def test_csp_allows_only_the_crypto_streams(client):
     policy = client.get("/api/state").headers["content-security-policy"]
     connect = next(p for p in policy.split(";") if "connect-src" in p).split()[1:]
-    assert connect == ["'self'", "wss://data-stream.binance.vision", "wss://ws-feed.exchange.coinbase.com"]
+    assert connect == ["'self'", "wss://data-stream.binance.vision", "wss://ws-feed.exchange.coinbase.com",
+                       "wss://socket.india.delta.exchange"]
 
 
 # -- the browser's indicators match the desk's ---------------------------------------------------------

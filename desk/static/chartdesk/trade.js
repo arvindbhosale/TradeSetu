@@ -238,7 +238,7 @@ export function mountTrade(root, deps) {
   function render() {
     const v = venue(), canTrade = (v === "india" && !(isIndex() && st.indexError)) || !!paperPath(v);
     off.hidden = canTrade; form.hidden = !canTrade; summary.hidden = !canTrade;
-    off.textContent = canTrade ? "" : isIndex() ? st.indexError : "Imported prices are not live, so there is nothing to trade. Open NSE / BSE, Crypto or Currencies to trade from the chart.";
+    off.textContent = canTrade ? "" : isIndex() ? st.indexError : venue() === "delta" ? "Buying and selling Delta contracts from the chart is coming in the next update. For now, Delta trades run through Algos → Crypto (Delta)." : "Imported prices are not live, so there is nothing to trade. Open NSE / BSE, Crypto or Currencies to trade from the chart.";
     const fut = isIndex() ? st.future : null;
     futureNote.hidden = !fut || !canTrade;
     futureNote.textContent = fut ? `An index cannot be bought itself: this chart trades ${fut.tradingsymbol} (${fut.lot_size} a lot, expires ${fut.expiry}), overnight (NRML). `

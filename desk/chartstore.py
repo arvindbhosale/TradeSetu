@@ -11,7 +11,7 @@ import re
 import threading
 from pathlib import Path
 
-VENUES = ("crypto", "forex", "india", "imported")
+VENUES = ("crypto", "forex", "delta", "india", "imported")
 # How many points each drawing keeps. A long or short position keeps entry, target and stoploss.
 KINDS = {"trend": 2, "ray": 2, "extended": 2, "hline": 1, "hray": 1, "vline": 1, "rect": 2, "channel": 3,
          "fib": 2, "measure": 2, "long": 3, "short": 3}

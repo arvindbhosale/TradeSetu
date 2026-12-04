@@ -18,6 +18,7 @@ function h(tag, attrs = {}, ...kids) {
 
 /** @param {string} venue @param {number} v */
 export function formatPrice(venue, v) {
+  if (venue === "delta") return "$" + formatPrice("crypto", v);
   if (venue === "forex") return v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: v >= 1000 ? 2 : v >= 100 ? 3 : v >= 10 ? 4 : 5 });
   const dp = venue !== "crypto" || v >= 1000 ? 2 : v >= 1 ? 4 : Math.min(10, Math.max(4, Math.ceil(-Math.log10(v)) + 3));
   const text = v.toLocaleString(venue === "crypto" ? "en-US" : "en-IN", { minimumFractionDigits: Math.min(dp, 2), maximumFractionDigits: dp });
@@ -52,7 +53,7 @@ export function mountWatchlist(root, { api, open, current }) {
         : h("span", { class: "cd-watch-price" }, formatPrice(i.venue, p.price),
           p.change_pct == null ? null : h("small", { class: p.change_pct >= 0 ? "up" : "down", text: ` ${p.change_pct >= 0 ? "+" : ""}${p.change_pct.toFixed(2)}%` }));
       return h("li", { class: active ? "active" : "" },
-        h("button", { type: "button", class: "cd-watch-open", title: p && p.error ? p.error : `${i.symbol} (${i.venue === "india" ? "NSE/BSE" : i.venue === "forex" ? "currency" : i.venue})`,
+        h("button", { type: "button", class: "cd-watch-open", title: p && p.error ? p.error : `${i.symbol} (${i.venue === "india" ? "NSE/BSE" : i.venue === "forex" ? "currency" : i.venue === "delta" ? "Delta India" : i.venue})`,
           onclick: () => open(i.venue, i.symbol) },
           h("span", { class: "cd-watch-sym", text: i.symbol }), value),
         h("button", { type: "button", class: "cd-x", "aria-label": `Remove ${i.symbol} from the watchlist`, text: "×", onclick: () => remove(i) }));

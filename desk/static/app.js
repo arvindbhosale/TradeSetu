@@ -191,6 +191,7 @@
     if (name === "mcx") { loadMcx(true); refreshMcxPositions(); }
     if (name === "fno") { refreshFno(); if (!oc.underlyings.length) loadUnderlyings(); loadMarginUnderlyings(); refreshOptionPositions(); loadFutures(true); }
     if (name === "pnl") refreshPnl();
+    if (name === "cryptopnl") refreshCryptoPnl();
     if (name === "indices") refreshIndices();
     try { history.replaceState(null, "", "#" + name); } catch (err) { /* not allowed in this frame */ }
     if (name === "trade") refreshTrade();
@@ -453,7 +454,7 @@
 
   // -- one Backtest screen: what to test, then one set of dates and capital ----------------
 
-  const BT_PANES = { strategy: "#bt-strategy", aiscan: "#bt-aiscan", structures: "#bt-structures", options: "#bt-options", prevday: "#bt-prevday", emaretest: "#bt-emaretest", futures: "#bt-futures",
+  const BT_PANES = { strategy: "#bt-strategy", aiscan: "#bt-aiscan", structures: "#bt-structures", options: "#bt-options", prevday: "#bt-prevday", emaretest: "#bt-emaretest", futures: "#bt-futures", delta: "#bt-delta",
     optimise: "#bt-optimise", portfolio: "#bt-portfolio", agents: "#bt-agents", pairs: "#bt-pairs", signal: "#bt-signal" };
   const BT_SHARED = ["#form-bt", "#form-sbt", "#form-obt", "#form-pdbt", "#form-erbt", "#form-fbt"];     // these take From, To and Capital from the top
 
@@ -2240,6 +2241,111 @@
       showError("#dalgo-list-error", null);
     } catch (err) { showError("#dalgo-list-error", err); } finally { busy(button, false); refreshDeltaAlgos(); }
   }
+
+
+  // -- Delta backtest and the crypto P&L page -------------------------------------------
+
+  function startDeltaBacktest() {
+    const form = $("#form-dbt");
+    strategyOptions(form.strategy, (s) => s.key !== "buy_hold");
+    const params = () => {
+      const strategy = state.app.strategies.find((s) => s.key === form.strategy.value);
+      $("#dbt-params").replaceChildren(...(strategy ? paramFields(strategy) : []));
+    };
+    form.strategy.addEventListener("change", params); params();
+    const today = new Date(), ago = new Date(Date.now() - 90 * 86400000);
+    form.to.value = today.toISOString().slice(0, 10); form.from.value = ago.toISOString().slice(0, 10);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = $("button[type=submit]", form); showError("#dbt-error", null);
+      const body = { symbol: form.symbol.value.trim().toUpperCase(), strategy: form.strategy.value, strategy_params: readParams("#dbt-params"),
+        interval: form.interval.value, direction: form.direction.value, budget: Number(form.budget.value), leverage: Number(form.leverage.value),
+        stop_loss_pct: Number(form.stop_loss_pct.value || 0), target_pct: Number(form.target_pct.value || 0),
+        day_loss_limit: Number(form.day_loss_limit.value || 0), from: form.from.value, to: form.to.value };
+      busy(button, true, "Testing…");
+      try { renderDeltaBacktest(await api("/delta/backtest", { method: "POST", body }), body); }
+      catch (err) { showError("#dbt-error", err); $("#dbt-result").replaceChildren(); }
+      finally { busy(button, false); }
+    });
+  }
+
+  function equitySvg(points) {
+    if (points.length < 2) return null;
+    const vals = points.map((p) => p.value), lo = Math.min(0, ...vals), hi = Math.max(0, ...vals), span = hi - lo || 1;
+    const W = 600, H = 140, x = (i) => (i / (points.length - 1)) * W, y = (v) => H - ((v - lo) / span) * H;
+    const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("preserveAspectRatio", "none"); svg.setAttribute("class", "equity-svg"); svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "Equity curve in rupees");
+    const zero = document.createElementNS(ns, "line");
+    Object.entries({ x1: 0, x2: W, y1: y(0), y2: y(0), stroke: "currentColor", "stroke-opacity": 0.25 }).forEach(([k, v]) => zero.setAttribute(k, v));
+    const path = document.createElementNS(ns, "polyline");
+    path.setAttribute("points", points.map((p, i) => `${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(" "));
+    path.setAttribute("fill", "none"); path.setAttribute("stroke", vals[vals.length - 1] >= 0 ? "var(--good, #16a34a)" : "var(--bad, #dc2626)"); path.setAttribute("stroke-width", "2"); path.setAttribute("vector-effect", "non-scaling-stroke");
+    svg.append(zero, path);
+    return svg;
+  }
+
+  function renderDeltaBacktest(out, body) {
+    const tile = (label, value, cls) => h("div", { class: "tile" }, h("div", { class: "k", text: label }), h("div", { class: "v " + (cls || ""), text: value }));
+    $("#dbt-result").replaceChildren(...[
+      h("p", { class: "hint", text: `${out.config.strategy_name} on ${out.config.symbol}, ${out.config.interval} candles, ${out.candles.toLocaleString()} candles from ${out.first} to ${out.last} IST (Delta Exchange India). ₹${out.rate} a dollar.` }),
+      h("div", { class: "tiles" }, tile("Net P&L", rupees(out.total_inr), tone(out.total_inr)), tile("Return on margin", pct(out.return_pct)),
+        tile("Trades", String(out.count)), tile("Win rate", `${out.win_rate}%`), tile("Worst drawdown", rupees(out.max_drawdown_inr), "neg"),
+        tile("Best / worst trade", `${rupees(out.best_inr)} / ${rupees(out.worst_inr)}`)),
+      out.skipped_small ? h("p", { class: "hint warn", text: `${out.skipped_small} signal(s) skipped: the budget was below one contract's margin.` }) : null,
+      equitySvg(out.equity),
+      h("div", { class: "row" }, h("button", { type: "button", class: "primary", text: "Create crypto algo from this", onclick: () => {
+        selectTab("algos"); $("#algo-kind button[data-kind=crypto]").click();
+        const form = $("#form-dalgo");
+        for (const k of ["symbol", "interval", "direction", "budget", "leverage", "stop_loss_pct", "target_pct", "day_loss_limit"]) form[k].value = body[k];
+        form.strategy.value = body.strategy; form.strategy.dispatchEvent(new Event("change"));
+        Object.entries(body.strategy_params || {}).forEach(([k, v]) => { const el = form.querySelector(`[name="p_${k}"]`); if (el) el.value = v; });
+        form.name.value = `${body.symbol} ${out.config.strategy_name}`.slice(0, 40).replace(/[^A-Za-z0-9 \-_&.]/g, " ");
+        form.mode.value = "paper"; loadDeltaContract(); form.scrollIntoView({ behavior: "smooth" });
+      } })),
+      out.trades.length ? h("details", {}, h("summary", { text: `Trades (${out.count}${out.count > out.trades.length ? `, newest ${out.trades.length} shown` : ""})` }), h("div", { class: "scroll" }, table(
+        [{ label: "Side", get: (t) => t.side }, { label: "Contracts", get: (t) => t.contracts, num: true },
+          { label: "Entry", get: (t) => usd(t.entry, 4), num: true }, { label: "Exit", get: (t) => usd(t.exit, 4), num: true },
+          { label: "Opened (IST)", get: (t) => t.opened }, { label: "Closed (IST)", get: (t) => t.closed },
+          { label: "P&L", get: (t) => rupees(t.pnl_inr), num: true, tone: (t) => tone(t.pnl_inr) }, { label: "Why", get: (t) => t.reason }],
+        out.trades.slice().reverse(), ""))) : h("p", { class: "hint", text: "No trades in this period." })].filter(Boolean));
+  }
+
+  async function refreshCryptoPnl() {
+    let out;
+    try { out = await api("/delta/pnl"); } catch (err) { showError("#cpnl-error", err); return; }
+    showError("#cpnl-error", null);
+    $("#cpnl-rate").textContent = `₹${out.rate} a dollar`;
+    const tile = (label, value, cls) => h("div", { class: "tile" }, h("div", { class: "k", text: label }), h("div", { class: "v " + (cls || ""), text: value }));
+    const by = Object.fromEntries(out.totals.map((t) => [t.mode, t]));
+    const acc = out.account;
+    $("#cpnl-tiles").replaceChildren(...[
+      tile("Live algos booked", rupees(by.live.booked_inr), tone(by.live.booked_inr)), tile("Live today", rupees(by.live.today_inr), tone(by.live.today_inr)),
+      tile("Paper algos booked", rupees(by.paper.booked_inr), tone(by.paper.booked_inr)), tile("Paper today", rupees(by.paper.today_inr), tone(by.paper.today_inr)),
+      acc && !acc.error ? tile("Delta wallet", rupees(acc.balance_inr)) : null, acc && !acc.error ? tile("Free margin", rupees(acc.available_inr)) : null].filter(Boolean));
+    const host = $("#cpnl-account");
+    if (!acc) host.replaceChildren(h("p", { class: "hint", text: "No Delta API key saved. Add it in Settings → Delta Exchange India to see the account here." }));
+    else if (acc.error) host.replaceChildren(h("p", { class: "error", text: acc.error }));
+    else host.replaceChildren(...[
+      acc.testnet ? h("p", { class: "hint warn", text: "Testnet account (play money)." }) : null,
+      h("h3", { text: "Open positions" }),
+      table([{ label: "Contract", get: (p) => p.symbol }, { label: "Contracts", get: (p) => p.size, num: true, tone: (p) => tone(p.size) },
+        { label: "Entry", get: (p) => usd(p.entry_price, 4), num: true }, { label: "Mark", get: (p) => usd(p.mark, 4), num: true },
+        { label: "Open P&L", get: (p) => rupees(p.open_inr), num: true, tone: (p) => tone(p.open_inr) }, { label: "Margin", get: (p) => rupees(p.margin_inr), num: true },
+        { label: "Liquidation", get: (p) => usd(p.liquidation_price, 4), num: true }], acc.positions, "No open positions on Delta."),
+      h("h3", { text: "Latest fills" }),
+      table([{ label: "Time (IST)", get: (f) => new Date(f.time_us / 1000).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) },
+        { label: "Contract", get: (f) => f.symbol }, { label: "Side", get: (f) => (f.side === "buy" ? "Buy" : "Sell"), tone: (f) => (f.side === "buy" ? "pos" : "neg") },
+        { label: "Contracts", get: (f) => f.size, num: true }, { label: "Price", get: (f) => usd(f.price, 4), num: true },
+        { label: "Fee", get: (f) => rupees(f.commission_inr, 2), num: true }], acc.fills, "No fills yet.")].filter(Boolean));
+    $("#cpnl-algos").replaceChildren(table(
+      [{ label: "Algo", get: (a) => a.name }, { label: "Mode", get: (a) => (a.mode === "live" ? "LIVE" : "Paper") }, { label: "Contract", get: (a) => a.symbol },
+        { label: "Position", get: (a) => (a.position ? `${a.position > 0 ? "Long" : "Short"} ${Math.abs(a.position)}` : "flat") },
+        { label: "Trades", get: (a) => a.trades.length, num: true }, { label: "Today", get: (a) => rupees(a.day_inr), num: true, tone: (a) => tone(a.day_inr) },
+        { label: "Booked", get: (a) => rupees(a.realised_inr), num: true, tone: (a) => tone(a.realised_inr) }, { label: "Status", get: (a) => a.status }],
+      out.algos, "No crypto algos yet (Algos → Crypto (Delta))."));
+  }
+  $("#cpnl-refresh").addEventListener("click", refreshCryptoPnl);
 
   // -- F&O algos: option strategies and index futures ---------------------------------
 
@@ -6178,7 +6284,7 @@
     bta.start.value = iso(month); bta.end.value = today; bta.end.max = today;
     $("#form-order").product.value = state.app.settings.product;
     $("#form-order").risk_pct.value = state.app.settings.risk_per_trade_pct;
-    fillSettings(); setMode("paper"); startSectors(); startCharts(); startSecurity(); startOptimiser(); startPairs(); startSignalTest(); startPriceAlerts(); startAiScan(); startOptionsBacktest(); startPrevdayBacktest(); startEmaRetestBacktest(); startFuturesBacktest(); startStructures(); startPortfolios(); startScreens(); startOptionChain(); startMarginCalc(); startAlgos(); startFnoAlgos(); startDeltaAlgos(); startBuilder(); startScanner(); startGtt(); startMarketTools(); renderTheme(); startTicker();
+    fillSettings(); setMode("paper"); startSectors(); startCharts(); startSecurity(); startOptimiser(); startPairs(); startSignalTest(); startPriceAlerts(); startAiScan(); startOptionsBacktest(); startPrevdayBacktest(); startEmaRetestBacktest(); startFuturesBacktest(); startStructures(); startPortfolios(); startScreens(); startOptionChain(); startMarginCalc(); startAlgos(); startFnoAlgos(); startDeltaAlgos(); startDeltaBacktest(); startBuilder(); startScanner(); startGtt(); startMarketTools(); renderTheme(); startTicker();
     syncSharedDates(); showBacktestPane($("#bt-what").value);
     if (state.app.hosted) { $("#logout").hidden = false; $("#logout-2").hidden = false; $("#logout").title = "Signed in as " + state.app.user; }
     const wanted = location.hash.slice(1);        // an app shortcut or a reload opens the same section
