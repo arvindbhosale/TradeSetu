@@ -493,3 +493,20 @@ tr.st-sub td:first-child { padding-left: 1.5rem; color: var(--text2); }
 .of-sw.zone { background: var(--good-bg); border-top: 1.5px dashed var(--good); }
 .tgc-preset { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 6px; }
 .equity-svg { width: 100%; height: 140px; display: block; margin: 8px 0 12px; color: var(--muted, #888); }
+
+/* risk disclaimer, accepted once per version */
+dialog#disclaimer-dialog { width: min(660px, 96vw); max-height: 94vh; border: 1px solid var(--line-strong); border-radius: 14px; padding: 0; background: var(--surface); color: var(--text); box-shadow: 0 20px 60px rgba(0,0,0,.45); display: none; flex-direction: column; }
+dialog#disclaimer-dialog[open] { display: flex; }
+dialog#disclaimer-dialog::backdrop { background: rgba(8, 11, 18, .7); }
+.dis-head { display: flex; gap: 12px; align-items: center; padding: 18px 22px 6px; }
+.dis-head h2 { margin: 0; font-size: 19px; } .dis-head .hint { margin: 0; }
+.dis-icon { width: 36px; height: 36px; flex: none; border-radius: 10px; display: grid; place-items: center; font-weight: 700; font-size: 20px; background: #3a2a10; color: #f5b84a; }
+.dis-text { margin: 8px 22px; padding: 12px 14px 12px 34px; overflow: auto; min-height: 120px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; font-size: 13.2px; }
+.dis-text li { margin: 0 0 8px; } .dis-text li:last-child { margin: 0; }
+.dis-agree { display: flex !important; flex-direction: row !important; gap: 10px; align-items: flex-start; margin: 10px 22px 4px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 10px; background: var(--accent-soft); font-weight: 500; cursor: pointer; }
+.dis-agree input { margin-top: 3px; flex: none; }
+#dis-error { margin: 6px 22px 0; }
+.dis-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 22px 18px; }
+.dis-foot .hint { margin: 0; font-size: 12px; }
+.dis-foot .actions { display: flex; gap: 8px; margin-left: auto; }
+@media (max-width: 600px) { .dis-head { padding: 16px 14px 4px; } .dis-text, .dis-agree, #dis-error { margin-left: 12px; margin-right: 12px; } .dis-foot { padding: 10px 12px 16px; } .dis-foot .actions { width: 100%; } .dis-foot .actions button { flex: 1; } }
