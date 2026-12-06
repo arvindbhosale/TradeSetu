@@ -46,6 +46,7 @@ from . import (
     charts,
     custom as custom_module,
     data,
+    deltatrade,
     indicators,
     jobs as jobs_module,
     margin as zerodha_margin,
@@ -82,6 +83,7 @@ from .cryptopaper import CryptoPaper
 from .custom import OPS as RULE_OPS, TIME_OPS as RULE_TIME_OPS, CustomStrategies
 from .delta import DeltaClient, DeltaError
 from .deltaalgo import DeltaAlgos
+from .deltapaper import DeltaPaper
 from .disclaimer import Disclaimer
 from .emaretest import EmaRetestWatch
 from .financials import Financials, peer_rows
@@ -349,6 +351,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     app.state.delta_algos = delta_algos
     app.state.delta_feed = delta_feed
     app.state.delta_public = DeltaClient()
+    # Delta paper trading from the chart: Delta's public mark prices, rupees at the Settings rate.
+    app.state.dpaper = DeltaPaper(home() / "delta_paper.json", lambda: app.state.delta_public, delta_algos.rate)
     app.state.supervisor = supervisor
     app.state.reminder, app.state.remembered = reminder, remembered
     app.state.telegram_control = telegram_control
@@ -2121,6 +2125,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
 
     paper_routes("cpaper", lambda: app.state.cpaper)
     paper_routes("fxpaper", lambda: app.state.fxpaper)
+    paper_routes("dpaper", lambda: app.state.dpaper)
 
     # -- orders from the chart (NSE/BSE): a buy with its stoploss and target, moved by dragging its lines ------
     app.state.chart_orders = chart_orders
@@ -2390,18 +2395,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             account = {"error": None}
             try:
                 wallet = client.wallet()
-                positions = client.positions()
-                for p in positions:
-                    try:
-                        mark = client.price(p["symbol"])
-                    except DeltaError:
-                        mark = None
-                    p["mark"] = mark
-                    if mark and p["entry_price"] and p["contract_value"]:
-                        p["open_inr"] = round((mark - p["entry_price"]) * p["size"] * p["contract_value"] * rate, 2)
-                    else:
-                        p["open_inr"] = None
-                    p["margin_inr"] = round(p["margin"] * rate, 2)
+                positions = deltatrade.positions(client, rate)
                 fills = client.fills(50)
                 for f in fills:
                     f["commission_inr"] = round(f["commission"] * rate, 2)
@@ -2416,7 +2410,35 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             rows.append({"mode": mode, "booked_inr": round(sum(a["realised_inr"] for a in mine), 2),
                          "today_inr": round(sum(a["day_inr"] for a in mine), 2),
                          "trades": sum(len(a["trades"]) for a in mine), "algos": len(mine)})
-        return {"rate": rate, "totals": rows, "algos": algos_now, "account": account}
+        book = app.state.dpaper.view()
+        chart_paper = {k: book.get(k) for k in ("equity", "pnl", "pnl_pct", "realized", "fees", "start")}
+        chart_paper["positions"] = len(book["positions"])
+        return {"rate": rate, "totals": rows, "algos": algos_now, "account": account, "chart_paper": chart_paper}
+
+    @app.get("/api/delta/positions")
+    def delta_positions():
+        """The Delta account's open positions, for the chart's live ticket."""
+        client = delta_algos.client()
+        try:
+            return {"positions": deltatrade.positions(client, delta_algos.rate()), "keys": client.has_keys,
+                    "live_enabled": bool(settings.get("live_enabled"))}
+        except DeltaError as exc:
+            return {"positions": [], "keys": client.has_keys, "error": str(exc)}
+
+    @app.post("/api/delta/order/preview")
+    def delta_order_preview(payload: dict):
+        return deltatrade.preview(delta_algos.client(), delta_algos.list(), body_of(payload), delta_algos.rate())
+
+    @app.post("/api/delta/order")
+    def delta_order(payload: dict):
+        """A real Delta order from the chart (typed phrase required)."""
+        return deltatrade.place(delta_algos.client(), delta_algos.list(), body_of(payload), delta_algos.rate(),
+                                bool(settings.get("live_enabled")))
+
+    @app.post("/api/delta/close")
+    def delta_close(payload: dict):
+        return deltatrade.close(delta_algos.client(), delta_algos.list(), str(body_of(payload).get("symbol", "")),
+                                bool(settings.get("live_enabled")))
 
     @app.post("/api/delta-algos")
     def delta_algo_create(payload: dict):

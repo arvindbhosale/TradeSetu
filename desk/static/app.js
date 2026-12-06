@@ -2322,6 +2322,7 @@
     $("#cpnl-tiles").replaceChildren(...[
       tile("Live algos booked", rupees(by.live.booked_inr), tone(by.live.booked_inr)), tile("Live today", rupees(by.live.today_inr), tone(by.live.today_inr)),
       tile("Paper algos booked", rupees(by.paper.booked_inr), tone(by.paper.booked_inr)), tile("Paper today", rupees(by.paper.today_inr), tone(by.paper.today_inr)),
+      out.chart_paper && out.chart_paper.pnl != null ? tile(`Chart paper P&L (${out.chart_paper.positions} open)`, rupees(out.chart_paper.pnl), tone(out.chart_paper.pnl)) : null,
       acc && !acc.error ? tile("Delta wallet", rupees(acc.balance_inr)) : null, acc && !acc.error ? tile("Free margin", rupees(acc.available_inr)) : null].filter(Boolean));
     const host = $("#cpnl-account");
     if (!acc) host.replaceChildren(h("p", { class: "hint", text: "No Delta API key saved. Add it in Settings → Delta Exchange India to see the account here." }));

@@ -67,6 +67,10 @@ class FakeDelta:
             self.orders.append(data)
             return ok({"id": len(self.orders), "state": "closed", "unfilled_size": 0,
                        "average_fill_price": str(self.price)})
+        if path == "/v2/positions/margined":
+            return ok([{"product_symbol": "BTCUSD", "product_id": 27, "size": self.position,
+                        "entry_price": str(self.entry), "margin": "10", "product": {"contract_value": "0.001"}}]
+                      if self.position else [])
         if path == "/v2/orders/bracket":
             if self.fail_bracket:
                 return 400, {"success": False, "error": {"code": "bracket_order_position_exists"}}
@@ -400,3 +404,74 @@ def test_chart_feed_and_routes(tmp_path, monkeypatch):
     assert {"total_inr", "trades", "equity", "win_rate"} <= set(bt.json())
     pnl = client.get("/api/delta/pnl", headers=headers).json()
     assert pnl["account"] is None and [t["mode"] for t in pnl["totals"]] == ["paper", "live"]
+    order = client.post("/api/dpaper/order", headers=headers, json={"symbol": "BTCUSD", "side": "BUY", "quantity": 0.002})
+    assert order.status_code == 200, order.text
+    assert order.json()["book"]["positions"][0]["quantity"] == 0.002
+    assert client.get("/api/delta/pnl", headers=headers).json()["chart_paper"]["positions"] == 1
+    refused = client.post("/api/delta/order/preview", headers=headers, json={"symbol": "BTCUSD", "side": "buy", "quantity": 0.001})
+    assert refused.status_code == 400 and "API key" in refused.json()["error"]
+    assert client.get("/api/delta/positions", headers=headers).json() == {"positions": [], "keys": False, "live_enabled": False}
+
+
+def test_delta_paper_book_in_rupees(tmp_path):
+    from desk.deltapaper import DeltaPaper, PaperError, whole_contracts
+
+    clock = Clock()
+    fake = FakeDelta(lambda: clock.now.timestamp())
+    client = DeltaClient(transport=fake, clock=lambda: clock.now.timestamp())
+    book = DeltaPaper(tmp_path / "dp.json", lambda: client, lambda: 90.0, start_worker=False)
+    assert whole_contracts(0.005, 0.001) == 5 and whole_contracts(0.0055, 0.001) is None
+    with pytest.raises(PaperError, match="multiple of 0.001"):
+        book.place({"symbol": "BTCUSD", "side": "BUY", "quantity": 0.0055})
+    book.place({"symbol": "btcusd", "side": "SHORT", "quantity": 0.01, "stop": 51_000, "target": 49_000})
+    fake.price = 49_500.0
+    view = book.view()
+    pos = view["positions"][0]
+    assert view["account"] == "INR" and pos["side"] == "short" and pos["quantity"] == 0.01
+    assert pos["unrealized"] == pytest.approx(500 * 0.01 * 90)          # $5 at ₹90
+    assert pos["margin"] == pytest.approx(0.01 * 49_500 * 90 * 0.10)
+    fake.price = 48_900.0
+    book.check()                                                        # the target buys it back
+    assert book.view()["positions"] == [] and book.view()["realized"] == pytest.approx(0.01 * 1_000 * 90)   # filled at the target
+
+
+def test_live_chart_order_and_close(rig):
+    from desk import deltatrade
+    from desk.deltatrade import DeltaTradeError
+
+    engine, fake, _, _ = rig
+    client = engine.client()
+    fake.price = 50_000.0
+    plan = deltatrade.preview(client, [], {"symbol": "BTCUSD", "side": "buy", "quantity": 0.003, "stop": 49_000,
+                                           "target": 52_000}, 90.0)
+    assert plan["contracts"] == 3 and plan["phrase"] == "BUY 3 BTCUSD" and plan["value_inr"] == 13_500
+    with pytest.raises(DeltaTradeError, match="Live trading is off"):
+        deltatrade.place(client, [], {"symbol": "BTCUSD", "side": "buy", "quantity": 0.003}, 90.0, False)
+    with pytest.raises(DeltaTradeError, match='Type "BUY 3 BTCUSD"'):
+        deltatrade.place(client, [], {"symbol": "BTCUSD", "side": "buy", "quantity": 0.003}, 90.0, True)
+    assert deltatrade.preview(client, [], {"symbol": "BTCUSD", "side": "buy", "quantity": 0.001,
+                                           "stop": 49_000.3}, 90.0)["stop"] == 49_000.5       # tick 0.5
+    with pytest.raises(DeltaTradeError, match="stoploss must be below"):
+        deltatrade.preview(client, [], {"symbol": "BTCUSD", "side": "buy", "quantity": 0.003, "stop": 50_500}, 90.0)
+    owned = [{"mode": "live", "symbol": "BTCUSD", "enabled": True, "name": "BTC trend"}]
+    with pytest.raises(DeltaTradeError, match="BTC trend"):
+        deltatrade.preview(client, owned, {"symbol": "BTCUSD", "side": "buy", "quantity": 0.003}, 90.0)
+    out = deltatrade.place(client, [], {"symbol": "BTCUSD", "side": "buy", "quantity": 0.003, "stop": 49_000,
+                                        "target": 52_000, "confirm": "buy 3 btcusd"}, 90.0, True)
+    assert fake.position == 3 and out["bracket"] == {"stop": 49_000, "target": 52_000} and out["warning"] is None
+    assert fake.brackets[-1]["stop_loss_order"]["stop_price"] == "49000"
+    fake.price = 50_100.0
+    rows = deltatrade.positions(client, 90.0)
+    assert rows[0]["size"] == 3 and rows[0]["open_inr"] == pytest.approx(100 * 3 * 0.001 * 90)
+    deltatrade.close(client, [], "BTCUSD", True)
+    assert fake.position == 0 and fake.orders[-1]["reduce_only"] and fake.cancels
+
+
+def test_live_order_bracket_refused_is_reported(rig):
+    from desk import deltatrade
+
+    engine, fake, _, _ = rig
+    fake.fail_bracket = True
+    out = deltatrade.place(engine.client(), [], {"symbol": "BTCUSD", "side": "sell", "quantity": 0.002,
+                                                 "stop": 51_000, "confirm": "SELL 2 BTCUSD"}, 90.0, True)
+    assert fake.position == -2 and out["bracket"] is None and "without them" in out["warning"]

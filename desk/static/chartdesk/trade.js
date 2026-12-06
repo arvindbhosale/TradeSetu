@@ -62,7 +62,7 @@ function saveRR(rr) { try { localStorage.setItem(RR_KEY, JSON.stringify(rr)); } 
 const PAST = { buy: "Bought", sell: "Sold", short: "Sold short", cover: "Bought back" };
 
 /** The paper book that takes a market's orders, or null for NSE/BSE and imported files. @param {string} venue */
-export function paperPath(venue) { return venue === "crypto" ? "/cpaper" : venue === "forex" ? "/fxpaper" : null; }
+export function paperPath(venue) { return venue === "crypto" ? "/cpaper" : venue === "forex" ? "/fxpaper" : venue === "delta" ? "/dpaper" : null; }
 
 /** What the order line, the trade ticket and the paper book call an instrument: a share's name, a coin without
  * its USDT, a currency pair as it is. @param {string} venue @param {string} symbol */
@@ -128,14 +128,14 @@ export function nearest(lines, y) {
  *   lastPrice: () => number|null, decimals: () => number, mode: () => string, money: (v: number) => string,
  *   chart: () => ({ main: any, price: any, box: HTMLElement }|null), onBook: (book: any) => void,
  *   bars?: () => {high: number, low: number, close: number}[],
- *   pairOf?: () => ({ base: string, quote: string, unit?: string|null }|null) }} deps
+ *   pairOf?: () => ({ base: string, quote: string, unit?: string|null }|null), contract?: () => number|null }} deps
  */
 export function mountTrade(root, deps) {
   const { api } = deps;
   const st = {
     side: "BUY", type: "LIMIT", product: "MIS", visible: false, timer: /** @type {any} */ (null),
     stop: /** @type {number|null} */ (null), target: /** @type {number|null} */ (null), price: /** @type {number|null} */ (null),
-    items: /** @type {any[]} */ ([]), book: /** @type {any} */ (null), lines: /** @type {any[]} */ ([]),
+    items: /** @type {any[]} */ ([]), live: /** @type {any[]} */ ([]), book: /** @type {any} */ (null), lines: /** @type {any[]} */ ([]),
     drag: /** @type {any} */ (null), busy: false, scaled: /** @type {any} */ (null), levels: /** @type {number[]} */ ([]),
     rr: loadRR(), target1: /** @type {number|null} */ (null), future: /** @type {any} */ (null), indexError: "",
     sized: /** @type {any} */ (null), sizeTimer: /** @type {any} */ (null), sizeSeq: 0,
@@ -208,6 +208,11 @@ export function mountTrade(root, deps) {
   const venue = () => deps.venue();
   const india = () => venue() === "india";
   const forex = () => venue() === "forex";
+  const delta = () => venue() === "delta";
+  /** Real Delta orders: the Delta chart while the desk is in live mode. */
+  const deltaLive = () => delta() && deps.mode() === "live";
+  /** The coin a Delta contract is in (BTC for BTCUSD, XAUT for XAUTUSD). */
+  const coin = () => deps.symbol().replace(/USDT?$/, "");
   const path = () => paperPath(venue()) || "/cpaper";
   const fmt = (/** @type {number} */ v) => deps.money(v);
   const num = (/** @type {HTMLInputElement} */ el) => { const v = Number(el.value); return el.value !== "" && Number.isFinite(v) && v > 0 ? v : null; };
@@ -223,7 +228,7 @@ export function mountTrade(root, deps) {
   /** A currency pair's (or gold's) first and price currency, from the catalog; split from the symbol if missing. */
   const fx = () => { const p = deps.pairOf ? deps.pairOf() : null, s = deps.symbol(); return p || { base: s.slice(0, 3), quote: s.slice(3), unit: null }; };
   const cap = (/** @type {string} */ t) => t.charAt(0).toUpperCase() + t.slice(1);
-  const unit = () => (india() ? "" : forex() ? ` ${fx().quote}` : " USDT");
+  const unit = () => (india() ? "" : forex() ? ` ${fx().quote}` : delta() ? "" : " USDT");   // Delta prices already carry their "$"
   const signedMoney = (/** @type {number} */ v) => `${v >= 0 ? "+" : "−"}${fmt(Math.abs(v))}${unit()}`;
   const shorting = () => st.side === "SHORT";
   const withLevels = () => st.side === "BUY" || shorting();
@@ -238,20 +243,21 @@ export function mountTrade(root, deps) {
   function render() {
     const v = venue(), canTrade = (v === "india" && !(isIndex() && st.indexError)) || !!paperPath(v);
     off.hidden = canTrade; form.hidden = !canTrade; summary.hidden = !canTrade;
-    off.textContent = canTrade ? "" : isIndex() ? st.indexError : venue() === "delta" ? "Buying and selling Delta contracts from the chart is coming in the next update. For now, Delta trades run through Algos → Crypto (Delta)." : "Imported prices are not live, so there is nothing to trade. Open NSE / BSE, Crypto or Currencies to trade from the chart.";
+    off.textContent = canTrade ? "" : isIndex() ? st.indexError : "Imported prices are not live, so there is nothing to trade. Open NSE / BSE, Crypto or Currencies to trade from the chart.";
     const fut = isIndex() ? st.future : null;
     futureNote.hidden = !fut || !canTrade;
     futureNote.textContent = fut ? `An index cannot be bought itself: this chart trades ${fut.tradingsymbol} (${fut.lot_size} a lot, expires ${fut.expiry}), overnight (NRML). `
       + `Lines are drawn on the index and moved onto the future by the basis${fut.basis != null ? ` (now ${fut.basis >= 0 ? "+" : ""}${fut.basis.toFixed(2)})` : ""}. Zerodha holds its stoploss and target as GTTs.` : "";
-    const live = india() && deps.mode() === "live";
-    modePill.textContent = !canTrade ? "" : india() ? (live ? "LIVE · real money" : "Paper · practice money")
+    const live = (india() || delta()) && deps.mode() === "live";
+    modePill.textContent = !canTrade ? "" : india() || delta() ? (live ? `LIVE · real money${delta() ? " on Delta" : ""}` : "Paper · practice money")
       : `Paper · practice money (${forex() ? (fx().unit ? "gold is" : "currencies are") : "crypto is"} paper only)`;
     modePill.className = "pill " + (live ? "bad" : "");
     help.textContent = "Drag the Stoploss, Target or Limit price line on the chart to set it. Drag a placed order's line to move its stoploss or target; you are asked to confirm first. "
       + (isIndex() ? "Lines here are index levels; the order, its GTTs and its profit and loss are on the future."
         : india() ? "Short sell of shares is intraday only: it sells first and is bought back the same day."
+        : deltaLive() ? "Real Delta orders are market orders. Sell opens a short (or reduces a long); Delta holds the stoploss and target on the mark price. Close in the list below closes the whole position."
         : "Short sell sells first, to buy back later with Buy: it gains when the price falls. A paper short can stay open for days.");
-    seg(sideSeg, isIndex() ? { BUY: "Buy", SHORT: "Sell" } : { BUY: "Buy", SELL: "Sell", SHORT: "Short sell" }, st.side, (k) => {
+    seg(sideSeg, isIndex() || deltaLive() ? { BUY: "Buy", SHORT: "Sell" } : { BUY: "Buy", SELL: "Sell", SHORT: "Short sell" }, st.side, (k) => {
       const flipped = (k === "SHORT") !== (st.side === "SHORT");
       st.side = k;
       if (k === "SELL" || flipped) { st.stop = st.target = null; stopIn.value = targetIn.value = ""; }
@@ -259,7 +265,9 @@ export function mountTrade(root, deps) {
       applyRR(); render(); drawLines();
     });
     if (st.type === "TRIGGER" && !india()) st.type = "LIMIT";
-    seg(typeSeg, india() ? { MARKET: "Market", LIMIT: "Limit", TRIGGER: "When price reaches" } : { MARKET: "Market", LIMIT: "Limit" }, st.type, (k) => {
+    if (deltaLive() && st.side === "SELL") st.side = "SHORT";
+    if (deltaLive()) st.type = "MARKET";
+    seg(typeSeg, india() ? { MARKET: "Market", LIMIT: "Limit", TRIGGER: "When price reaches" } : deltaLive() ? { MARKET: "Market" } : { MARKET: "Market", LIMIT: "Limit" }, st.type, (k) => {
       st.type = k;
       if (k !== "MARKET" && !priceIn.value && deps.lastPrice()) priceIn.value = String(round(/** @type {number} */ (deps.lastPrice())));
       applyRR(); render(); drawLines();
@@ -278,14 +286,15 @@ export function mountTrade(root, deps) {
     /** @type {Node} */ (qtyLabel.firstChild).textContent = isIndex() ? `Lots (${lot()} each)` : "Quantity";
     stopLabel.hidden = targetLabel.hidden = levelsBtn.hidden = rrBox.hidden = !withLevels();
     splitRow.hidden = trailRow.hidden = !india();
-    /** @type {Node} */ (riskLabel.firstChild).textContent = `Risk per trade${unit() ? unit() : " ₹"}`;
+    /** @type {Node} */ (riskLabel.firstChild).textContent = `Risk per trade${unit() ? unit() : delta() ? " $" : " ₹"}`;
     for (const el of [splitPctIn, ratio1In, beBox]) el.disabled = !rr.split;
     for (const el of [trailIn, trailBySel]) el.disabled = !rr.trail;
     levelsBtn.textContent = st.stop || st.target ? "Remove lines" : "Add stoploss and target on chart";
     const name = shortName(venue(), deps.symbol());
-    submit.textContent = `Review ${buy ? "buy" : short ? (isIndex() ? "sale" : "short sale") : "sell"}`;
+    submit.textContent = `Review ${deltaLive() ? "LIVE " : ""}${buy ? "buy" : short ? (isIndex() || deltaLive() ? "sale" : "short sale") : "sell"}`;
     submit.className = "primary " + (buy ? "cd-buy" : "cd-sell");
-    qtyIn.placeholder = india() ? "Shares" : forex() ? (fx().unit ? cap(String(fx().unit).replace(/ \(.*$/, "")) : `${fx().base} amount`) : `${name} amount`;
+    const cv = delta() && deps.contract ? deps.contract() : null;
+    qtyIn.placeholder = india() ? "Shares" : delta() ? `${coin()} amount${cv ? `, ${cv} a contract` : ""}` : forex() ? (fx().unit ? cap(String(fx().unit).replace(/ \(.*$/, "")) : `${fx().base} amount`) : `${name} amount`;
     qtyIn.step = india() ? "1" : "any";
     qtyIn.readOnly = !!(num(riskIn) && withLevels() && st.stop);
     const q = units(), p = entry();
@@ -309,6 +318,8 @@ export function mountTrade(root, deps) {
     if (india() && buy && st.product === "MIS" && !isIndex()) parts.push("If you are short this share intraday, Buy buys it back.");
     if (isIndex() && short) parts.push("Sell opens a short future (it gains when the price falls) unless you hold this future; it needs a stoploss.");
     if (!india() && buy) parts.push("If you are short, Buy buys it back first.");
+    if (delta() && q && cv && Math.abs(Math.round(q / cv) * cv - q) > cv * 1e-6) parts.push(`Delta trades in contracts of ${cv} ${coin()}: enter a multiple of ${cv}`);
+    else if (delta() && q && cv) parts.push(`${Math.round(q / cv)} contract${Math.round(q / cv) === 1 ? "" : "s"}`);
     summary.textContent = parts.join(" · ") + (parts.length && withLevels() && (st.stop || st.target) ? " (profit and loss before charges)" : "");
   }
 
@@ -337,7 +348,7 @@ export function mountTrade(root, deps) {
     if (!withLevels() || !p || !st.stop) { st.sized = null; return; }
     const risk = num(riskIn);
     if (!india()) {
-      const fee = (st.book && st.book.fee_pct) || (forex() ? 0.02 : 0.1);
+      const fee = (st.book && st.book.fee_pct) || (forex() ? 0.02 : delta() ? 0.059 : 0.1);
       if (risk) { const q = sizeForRisk(risk, p, st.stop, fee); if (q > 0) qtyIn.value = String(Number(q.toPrecision(6))); }
       st.sized = null; render(); return;
     }
@@ -435,7 +446,7 @@ export function mountTrade(root, deps) {
     if (st.type === "LIMIT" && !num(priceIn)) { show("Enter a limit price, or choose Market.", true); return; }
     if (st.type === "TRIGGER" && !num(priceIn)) { show("Enter the price to wait for.", true); return; }
     show("", false);
-    if (india()) await reviewIndia(q); else reviewPaper(q);
+    if (india()) await reviewIndia(q); else if (deltaLive()) await reviewDeltaLive(q); else reviewPaper(q);
   }
 
   async function reviewIndia(q) {
@@ -493,18 +504,18 @@ export function mountTrade(root, deps) {
 
   /** A crypto or currency paper order: reviewed here, booked by the paper book on the server. */
   function reviewPaper(q) {
-    const p = /** @type {number} */ (entry()), book = st.book && st.book.account === (forex() ? "INR" : "USDT") ? st.book : null;
-    const fee = (p * q) * ((book && book.fee_pct) || (forex() ? 0.02 : 0.1)) / 100, short = shorting();
+    const p = /** @type {number} */ (entry()), book = st.book && st.book.account === (forex() || delta() ? "INR" : "USDT") ? st.book : null;
+    const fee = (p * q) * ((book && book.fee_pct) || (forex() ? 0.02 : delta() ? 0.059 : 0.1)) / 100, short = shorting();
     const name = shortName(venue(), deps.symbol()), what = short ? "Short sell" : st.side === "BUY" ? "Buy" : "Sell";
-    const margin = forex() ? (book ? book.margin_pct : 5) : 100, levels = st.side === "BUY" || short;
+    const margin = forex() ? (book ? book.margin_pct : 5) : delta() ? (book ? book.margin_pct : 10) : 100, levels = st.side === "BUY" || short;
     const lines = [h("dl", { class: "kv" },
       row("Order", `${what} ${q} ${name}`),
       row("Price", st.type === "MARKET" ? `Market, about ${fmt(p)}${unit()}` : `Limit ${fmt(p)}${unit()}`),
       row("Order value", `${fmt(q * p)}${unit()}`), row("Fee (about)", `${fmt(fee)}${unit()}`),
-      forex() && st.side !== "SELL" ? row("Margin held", `${margin}% of the value, in rupees at the live rate`) : null,
+      (forex() || delta()) && st.side !== "SELL" ? row("Margin held", `${margin}% of the value, in rupees at ${delta() ? "the rupee rate in Settings" : "the live rate"}`) : null,
       levels && st.stop ? row("Stoploss", `${fmt(st.stop)}: ${signedMoney(outcome(q, p, st.stop, short))}`, "down") : null,
       levels && st.target ? row("Target", `${fmt(st.target)}: ${signedMoney(outcome(q, p, st.target, short))}`, "up") : null),
-    short ? h("p", { class: "hint", text: `A short sale gains when the price falls and loses when it rises. Buy buys it back. ${forex() ? "If the loss reaches the margin held, the position is closed (a margin call)." : "The sale's value is set aside from your cash; if the price doubles the short is bought back (a margin call)."}` }) : null,
+    short ? h("p", { class: "hint", text: `A short sale gains when the price falls and loses when it rises. Buy buys it back. ${forex() || delta() ? "If the loss reaches the margin held, the position is closed (a margin call)." : "The sale's value is set aside from your cash; if the price doubles the short is bought back (a margin call)."}` }) : null,
     levels && (st.stop || st.target) ? h("p", { class: "hint", text: `Once the order fills, the stoploss ${short ? "buys back at the last price when the price rises to it and the target buys back when the price falls to it" : "sells at the last price when the price falls to it and the target sells when the price reaches it"}. Whichever goes first cancels the other. Checked every few seconds on the server.` }) : null];
     ask(`Paper order: ${what} ${q} ${name}`, lines, { label: "Place paper order", run: async () => {
       const body = { symbol: deps.symbol(), side: short ? "SELL" : st.side, short, type: st.type, quantity: q, price: st.type === "LIMIT" ? p : undefined,
@@ -514,6 +525,32 @@ export function mountTrade(root, deps) {
       show(r.filled ? `${done} at ${fmt(r.trade.price)}${unit()}.${r.bracket ? " Stoploss and target are set." : ""}`
         : `Limit order placed at ${fmt(r.order.price)}${unit()}. It fills when the price gets there${r.order.stop || r.order.target ? ", then its stoploss and target start" : ""}.`, false);
       clearDraft(); bookChanged(r.book); deps.onBook(r.book);
+    } });
+  }
+
+  /** A real Delta order: the desk checks it and shows contracts, value and fee; the typed phrase sends it. */
+  async function reviewDeltaLive(q) {
+    const side = shorting() ? "sell" : "buy";
+    const body = { symbol: deps.symbol(), side, quantity: q, stop: st.stop, target: st.target };
+    let r;
+    submit.disabled = true;
+    try { r = await api("/delta/order/preview", { method: "POST", body }); }
+    catch (err) { show(/** @type {Error} */ (err).message, true); submit.disabled = false; return; }
+    submit.disabled = false;
+    const rupees = (/** @type {number} */ v) => `₹${v.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+    const lines = [h("dl", { class: "kv" },
+      row("Order", `${side === "buy" ? "Buy" : "Sell"} ${r.contracts} contract${r.contracts === 1 ? "" : "s"} of ${r.symbol} (${r.quantity} ${coin()}) at market`),
+      row("Price now", `${fmt(r.price)} (mark)`), row("Order value", `${fmt(r.value_usd)} ≈ ${rupees(r.value_inr)}`),
+      row("Fee with GST (about)", rupees(r.fee_inr)),
+      r.stop ? row("Stoploss", `${fmt(r.stop)}: ${signedMoney(outcome(q, r.price, r.stop, side === "sell"))}`, "down") : null,
+      r.target ? row("Target", `${fmt(r.target)}: ${signedMoney(outcome(q, r.price, r.target, side === "sell"))}`, "up") : null),
+    h("p", { class: "warnbox", text: "This is a REAL order on your Delta Exchange account. It fills at market at once. Margin comes from your Delta wallet at the leverage set on Delta." }),
+    r.stop || r.target ? h("p", { class: "hint", text: "Delta holds the stoploss and target for the whole position and triggers them on the mark price." }) : null];
+    ask(`LIVE Delta order: ${side === "buy" ? "Buy" : "Sell"} ${r.contracts} ${r.symbol}`, lines, { label: "Send to Delta", cls: "danger", phrase: r.phrase, run: async () => {
+      const out = await api("/delta/order", { method: "POST", body: { ...body, confirm: r.phrase } });
+      const avg = out.order && out.order.average_price;
+      show(`Delta took the order: ${side === "buy" ? "bought" : "sold"} ${out.contracts} ${out.symbol}${avg ? ` at ${fmt(avg)}` : ""}.${out.bracket ? " Stoploss and target are on Delta." : ""}${out.warning ? " " + out.warning : ""}`, !!out.warning);
+      clearDraft(); refresh();
     } });
   }
 
@@ -544,6 +581,12 @@ export function mountTrade(root, deps) {
       });
     }
     const sym = deps.symbol();
+    if (deltaLive()) {
+      return st.live.filter((p) => p.symbol === sym).map((p) => ({
+        id: p.symbol, quantity: Math.abs(p.size), entry: p.entry_price, stop: null, target: null, mode: "live", short: p.size < 0, delta: true,
+        label: `LIVE Delta ${p.size < 0 ? "short" : "long"} of ${Math.abs(p.size)} contract${Math.abs(p.size) === 1 ? "" : "s"}`,
+        state: `entry ${fmt(p.entry_price || 0)}${p.open_inr != null ? `, open P&L ₹${p.open_inr.toLocaleString("en-IN")}` : ""}`, bad: false, note: "" }));
+    }
     return ((st.book && st.book.brackets) || []).filter((b) => b.symbol === sym).map((b) => ({
       id: b.id, quantity: b.quantity, entry: b.entry, stop: b.stop, target: b.target, mode: "paper", short: b.side === "short",
       label: `Paper ${b.side === "short" ? "short sale" : "buy"} of ${b.quantity} ${shortName(venue(), sym)}`, state: "Stoploss and target set", bad: false, note: "" }));
@@ -553,13 +596,22 @@ export function mountTrade(root, deps) {
     const rows = placed();
     const done = india() ? st.items.filter((i) => !["waiting", "protected", "unprotected"].includes(i.state)).slice(0, 3) : [];
     list.replaceChildren(
-      ...(rows.length ? [h("div", { class: "lbl", text: "Your stoploss and target orders" })] : []),
+      ...(rows.length ? [h("div", { class: "lbl", text: deltaLive() ? "Your Delta position (stoploss and target are on Delta)" : "Your stoploss and target orders" })] : []),
       ...rows.map((r) => h("div", { class: "cd-t-row" + (r.bad ? " bad" : "") + (r.trigger ? " armed" : "") },
         h("span", {}, h("strong", { text: r.label }), ` · ${r.stop ? "Stoploss " + fmt(r.stop) : "no stoploss"} · ${r.target ? "Target " + fmt(r.target) : "no target"} · `,
           h("span", { class: r.bad ? "down" : "hint", text: r.state })),
         r.note ? h("span", { class: "hint cd-t-note", text: r.note }) : null,
-        h("button", { type: "button", class: "cd-cancel", text: "Remove", onclick: () => removePlaced(r) }))),
+        h("button", { type: "button", class: "cd-cancel", text: r.delta ? "Close" : "Remove", onclick: () => (r.delta ? closeDelta(r) : removePlaced(r)) }))),
       ...done.map((i) => h("div", { class: "cd-t-row done" }, h("span", { class: "hint", text: `${i.mode === "live" ? "LIVE" : "Paper"} ${i.side === "short" ? "short sale" : "buy"} of ${i.quantity}: ${i.closed || i.state}` }))));
+  }
+
+  /** Close the whole Delta position at market and cancel its stoploss and target. */
+  function closeDelta(r) {
+    const words = `CLOSE ${r.id}`;
+    ask(`Close your LIVE Delta ${r.short ? "short" : "long"} in ${r.id}?`, [h("p", { class: "warnbox", text: `Sends a real market order on Delta that ${r.short ? "buys back" : "sells"} all ${r.quantity} contracts, and cancels their stoploss and target.` })],
+      { label: "Close on Delta", cls: "danger", phrase: words, run: async () => {
+        await api("/delta/close", { method: "POST", body: { symbol: r.id } }); show(`${r.id} closed on Delta.`, false); refresh();
+      } });
   }
 
   function removePlaced(r) {
@@ -778,6 +830,10 @@ export function mountTrade(root, deps) {
       }
       if (wasError !== st.indexError || hadFuture !== !!st.future) { if (st.future && st.side === "SELL") st.side = "SHORT"; render(); drawLines(); }
     }
+    if (deltaLive()) {
+      try { const r = await api("/delta/positions"); st.live = r.positions || []; if (r.error) show(r.error, true); }
+      catch (err) { st.live = []; }
+    }
     renderList(); if (!st.drag && !dialog.open) drawLines();
   }
 
@@ -787,7 +843,7 @@ export function mountTrade(root, deps) {
   return {
     show() {
       st.visible = true; root.hidden = false; render(); refresh();
-      if (!st.timer) st.timer = setInterval(() => { if (india()) refresh(); }, POLL_MS);
+      if (!st.timer) st.timer = setInterval(() => { if (india() || deltaLive()) refresh(); }, POLL_MS);
     },
     hide() { st.visible = false; root.hidden = true; clearLines(); if (st.timer) { clearInterval(st.timer); st.timer = null; } },
     symbolChanged() {
@@ -798,7 +854,7 @@ export function mountTrade(root, deps) {
     /** The chart was drawn again (new symbol, candle size, theme): its lines went with the old series. */
     chartDrawn() { st.lines = []; bind(); fillPrice(); drawLines(); },
     priceChanged() { if (st.type === "MARKET") { if (rr.auto && st.stop && !st.drag) { applyRR(); drawLines(); } render(); } },
-    modeChanged() { render(); },
+    modeChanged() { render(); refresh(); },
     /** Whether a press at this height on the price chart is on one of the order lines (they take the press). @param {number} y */
     claims(y) { return st.visible && st.lines.length > 0 && hit(y) >= 0; },
     /** Fill the ticket from a Long or Short position drawing: entry as the limit price, its stoploss, target and
