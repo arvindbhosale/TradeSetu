@@ -39,6 +39,7 @@
       <button role="tab" data-tab="algos"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="8" width="14" height="11" rx="2"/><path d="M12 8V4M9 13h0M15 13h0M9 17h6M2 13h3M19 13h3"/></svg><span>Algos</span></button>
       <button role="tab" data-tab="trade"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16M7 4L3 8M7 4l4 4M17 20V4M17 20l-4-4M17 20l4-4"/></svg><span>Trade</span></button>
       <button role="tab" data-tab="pnl"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M17 7.5c0-1.9-2.2-3-5-3s-5 1.1-5 3 2 2.7 5 3.5 5 1.6 5 3.5-2.2 3-5 3-5-1.1-5-3"/></svg><span>P&amp;L &amp; alerts</span></button>
+      <button role="tab" data-tab="cryptoopt"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18l5-6 4 3 7-9"/><path d="M4 20h16"/></svg><span>Crypto options</span></button>
       <button role="tab" data-tab="cryptopnl"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 8h4.5a2 2 0 0 1 0 4H9h5a2 2 0 0 1 0 4H9M9 8v8M11 6v2M11 16v2"/></svg><span>Crypto P&amp;L</span></button>
       <button role="tab" data-tab="mcx"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18h16l-2.5-6h-11z"/><path d="M8 12l1.5-5h5L16 12"/></svg><span>Gold &amp; silver</span></button>
       <button role="tab" data-tab="fno"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M8 14h2M14 14h2M8 18h2"/></svg><span>F&amp;O expiries</span></button>
@@ -1474,6 +1475,49 @@
   <div class="panel">
     <div class="jobhead"><h2>Alerts</h2><span class="hint" id="alerts-state"></span></div>
     <div class="scroll" id="alerts-list"></div>
+  </div>
+</section>
+
+<section id="tab-cryptoopt" class="tab" hidden>
+  <div class="panel">
+    <div class="jobhead"><h2>Crypto options (Delta Exchange India)</h2>
+      <span class="actions"><span class="pill" id="copt-mode"></span><button type="button" id="copt-refresh">Refresh</button></span></div>
+    <div class="row">
+      <label>Coin <select id="copt-under"><option>BTC</option><option>ETH</option></select></label>
+      <label>Expiry <select id="copt-expiry"></select></label>
+      <span class="hint" id="copt-info"></span>
+    </div>
+    <div id="copt-error" class="error" hidden></div>
+    <h3>Quick trade</h3>
+    <div class="row">
+      <label>Contracts <input id="copt-qty" type="number" min="1" step="1" value="1"></label>
+      <label>Strike <select id="copt-offset"><option value="-2">2 below ATM</option><option value="-1">1 below ATM</option><option value="0" selected>ATM</option><option value="1">1 above ATM</option><option value="2">2 above ATM</option></select></label>
+      <label>Stoploss, % of premium <input id="copt-sl" type="number" min="0" step="any" value="30"></label>
+      <label>Target, % of premium <input id="copt-tp" type="number" min="0" step="any" value="60"></label>
+    </div>
+    <div class="row">
+      <button type="button" class="primary" data-quick="buy C">Buy Call</button>
+      <button type="button" class="primary" data-quick="buy P">Buy Put</button>
+      <button type="button" data-quick="sell C">Sell Call</button>
+      <button type="button" data-quick="sell P">Sell Put</button>
+    </div>
+    <p class="hint">Uses the paper book in Paper mode and your Delta account in Live mode (switch at the top). Buy pays the best ask, Sell gets the best bid; a live order fills what it can at once and cancels the rest. Each contract is 0.001 BTC (or ETH). Selling an option can lose far more than the premium.</p>
+    <div id="copt-msg" class="hint" role="status"></div>
+  </div>
+  <div class="panel">
+    <h2>Option chain</h2>
+    <p class="hint">Press a Bid to add a Sell, or an Ask to add a Buy, to the strategy below. Prices in US dollars per coin; IV in %.</p>
+    <div id="copt-chain" class="scroll"></div>
+  </div>
+  <div class="panel">
+    <div class="jobhead"><h2>Strategy and payoff at expiry</h2><span class="actions"><button type="button" id="copt-clear">Clear</button><button type="button" class="primary" id="copt-place">Place these orders</button></span></div>
+    <div id="copt-legs"></div>
+    <div class="tiles" id="copt-pay-tiles"></div>
+    <div id="copt-pay"></div>
+  </div>
+  <div class="panel">
+    <h2>Open option positions</h2>
+    <div id="copt-positions"></div>
   </div>
 </section>
 
