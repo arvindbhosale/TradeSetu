@@ -1,0 +1,19 @@
+Before you use TradeSetu
+
+Version 1, 6 Dec 2026
+
+1. Not advice. TradeSetu is software for learning and research. Nothing in it (backtests, signals, AI reports, built-in strategies) is advice to buy, sell or hold anything.
+
+2. Not SEBI registered. The makers and contributors of TradeSetu are not registered with SEBI as investment advisers, research analysts, stock brokers or algo providers.
+
+3. Your trades, your decision. Every order goes from your own broker account and API keys, and you set up and switch on every algo. You must follow SEBI, exchange and broker rules (static IP, algo approval where needed).
+
+4. You can lose money. Futures and options can lose more than you put in. SEBI found that about 9 out of 10 individual F&O traders lost money. Trade only money you can afford to lose.
+
+5. Backtests and paper trades are not real results. Past results do not promise future profit.
+
+6. Software can fail. Bugs, wrong data, internet, broker or exchange outages can cause wrong, late or missed orders. Keep a Stoploss at your broker and watch your positions.
+
+7. No warranty, no liability. TradeSetu is free and given "as is" (MIT licence). To the fullest extent the law allows, the makers and contributors are not responsible for any loss or damage from using it.
+
+By clicking I Agree you confirm: I have read and understood this. I take all the risk of my trades and agree that the makers and contributors of TradeSetu are not responsible for my losses.

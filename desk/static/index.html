@@ -1848,6 +1848,13 @@
 </main>
 </div>
 </div>
+<dialog id="disclaimer-dialog" aria-labelledby="dis-title">
+  <div class="dis-head"><div class="dis-icon" aria-hidden="true">!</div><div><h2 id="dis-title">Before you use TradeSetu</h2><p class="hint">Please read. You must agree once before you use the app.</p></div></div>
+  <ol class="dis-text" id="dis-points"></ol>
+  <label class="dis-agree"><input type="checkbox" id="dis-tick" autofocus> <span id="dis-agree-text"></span></label>
+  <div class="error" id="dis-error" hidden></div>
+  <div class="dis-foot"><div class="hint" id="dis-version"></div><div class="actions"><button type="button" id="dis-exit">Exit</button><button type="button" id="dis-ok" class="primary" disabled>I agree, continue</button></div></div>
+</dialog>
 <dialog id="stock-dialog" aria-labelledby="sd-title">
   <div class="dialog-head"><h2 id="sd-title"></h2><span class="actions"><button type="button" id="sd-chart">Open in Charts</button><button type="button" id="sd-trade">Trade</button><button type="button" id="sd-close" aria-label="Close">✕</button></span></div>
   <div id="sd-body"></div>

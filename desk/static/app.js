@@ -6253,11 +6253,38 @@
     return [...before, ...ticked.filter((id) => !before.includes(id))];      // newly ticked go at the end
   }
 
+  // -- risk disclaimer: shown until this version is accepted ------------------------
+
+  function askDisclaimer(info) {
+    const dlg = $("#disclaimer-dialog"), tick = $("#dis-tick"), ok = $("#dis-ok"), err = $("#dis-error");
+    $("#dis-title").textContent = info.title;
+    $("#dis-points").replaceChildren(...info.points.map((p) => h("li", {}, [h("b", { text: p.head }), " " + p.body])));
+    $("#dis-agree-text").textContent = info.agree;
+    $("#dis-version").textContent = `Disclaimer version ${info.version} · ${info.dated}. Shown again only if this text changes.`;
+    tick.checked = false; ok.disabled = true; err.hidden = true;
+    tick.onchange = () => { ok.disabled = !tick.checked; };
+    dlg.addEventListener("cancel", (e) => e.preventDefault());       // Esc must not skip it
+    $("#dis-exit").onclick = async () => {
+      if (state.app.hosted) { try { await api("/logout", { method: "POST" }); } catch { /* already out */ } window.location.replace("/login"); return; }
+      window.close();
+      err.textContent = "You can close TradeSetu now. It opens only after you agree."; err.hidden = false;
+    };
+    return new Promise((done) => {
+      ok.onclick = async () => {
+        ok.disabled = true;
+        try { state.app.disclaimer = await api("/disclaimer/accept", { method: "POST", body: { version: info.version } }); dlg.close(); done(); }
+        catch (e) { err.textContent = e.message; err.hidden = false; ok.disabled = !tick.checked; }
+      };
+      dlg.showModal();
+    });
+  }
+
   // -- start -------------------------------------------------------------------
 
   (async () => {
     try { await loadState(); }
     catch (err) { $("#banner").textContent = err.message; $("#banner").hidden = false; return; }
+    if (state.app.disclaimer && !state.app.disclaimer.accepted) await askDisclaimer(state.app.disclaimer);
     const today = state.app.today, back = new Date(today); back.setFullYear(back.getFullYear() - 3);
     const iso = (d) => d.toISOString().slice(0, 10);
     $("#form-analyze").date.value = today; $("#form-analyze").date.max = today;
