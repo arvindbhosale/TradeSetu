@@ -537,6 +537,12 @@
           <label>Leverage <input name="leverage" type="number" min="1" max="50" step="1" required value="5"></label>
           <label>Mode <select name="mode"><option value="paper">Paper</option><option value="live">Live · real money</option></select></label>
         </div>
+        <div class="row">
+          <label>Instrument <select name="instrument"><option value="future">The future (contract above)</option><option value="option">Options: buy a call on Buy, a put on Sell</option></select></label>
+          <label class="dalgo-opt" hidden>Strike <select name="option_offset"><option value="-1">1 in the money</option><option value="0" selected>ATM</option><option value="1">1 out of the money</option><option value="2">2 out of the money</option></select></label>
+          <label class="dalgo-opt" hidden>Expiry at least (hours away) <input name="option_min_hours" type="number" min="2" max="720" step="1" value="12"></label>
+        </div>
+        <p class="hint dalgo-opt" hidden>Options: the signal comes from the contract's candles (BTCUSD or ETHUSD); the algo only buys options, so the budget per trade is the most it can lose. Stoploss and Target below are % of the premium. Leverage is not used. A held option is sold an hour before it expires.</p>
         <p class="hint" id="dalgo-size"></p>
         <div class="row" id="dalgo-params"></div>
         <h3>Exit rules</h3>

@@ -2113,6 +2113,7 @@
     const contract = () => { clearTimeout(timer); timer = setTimeout(loadDeltaContract, 400); };
     form.symbol.addEventListener("input", contract);
     ["budget", "leverage", "stop_loss_pct", "target_pct"].forEach((n) => form[n].addEventListener("input", paintDeltaSize));
+    form.instrument.addEventListener("change", paintDeltaInstrument);
     $("#dalgo-edit-cancel").addEventListener("click", () => resetDeltaForm());
     $("#dalgo-refresh").addEventListener("click", refreshDeltaAlgos);
     $("#dalgo-check").addEventListener("click", async (e) => {
@@ -2129,6 +2130,7 @@
       const body = { name: form.name.value, symbol: form.symbol.value.trim().toUpperCase(), strategy: form.strategy.value,
         strategy_params: readParams("#dalgo-params"), interval: form.interval.value, direction: form.direction.value,
         mode: form.mode.value, budget: Number(form.budget.value), leverage: Number(form.leverage.value),
+        instrument: form.instrument.value, option_offset: Number(form.option_offset.value), option_min_hours: Number(form.option_min_hours.value),
         stop_loss_pct: Number(form.stop_loss_pct.value || 0), target_pct: Number(form.target_pct.value || 0),
         day_loss_limit: Number(form.day_loss_limit.value || 0) };
       busy(button, true, dalgo.editing ? "Saving…" : "Creating…");
@@ -2160,8 +2162,22 @@
     paintDeltaSize();
   }
 
+  function paintDeltaInstrument() {
+    const form = $("#form-dalgo"), option = form.instrument.value === "option";
+    document.querySelectorAll(".dalgo-opt").forEach((el) => { el.hidden = !option; });
+    form.leverage.disabled = option;
+    form.stop_loss_pct.max = option ? "90" : "50"; form.target_pct.max = option ? "1000" : "500";
+    paintDeltaSize();
+  }
+
   function paintDeltaSize() {
     const form = $("#form-dalgo"), c = dalgo.contract;
+    if (form.instrument.value === "option") {
+      $("#dalgo-size").textContent = `Each trade spends up to ${rupees(Number(form.budget.value || 0))} on option premium (contracts of ${c && c.underlying === "ETH" ? "0.01 ETH" : "0.001 BTC"} are bought at the ask; the count depends on the premium then).`;
+      const stop = Number(form.stop_loss_pct.value || 0), target = Number(form.target_pct.value || 0), budget = Number(form.budget.value || 0);
+      $("#dalgo-risk").textContent = (stop ? `Stoploss ${stop}% of the premium is about ${rupees(budget * stop / 100)} plus fees. ` : "No stoploss: the whole premium can be lost. ") + (target ? `Target ${target}% is about ${rupees(budget * target / 100)}.` : "");
+      return;
+    }
     if (!c) return;
     const lev = Math.max(1, Number(form.leverage.value || 1)), budget = Number(form.budget.value || 0);
     const n = Math.floor((budget / c.inr_rate) * lev / c.one_contract_usd + 1e-9);
@@ -2187,7 +2203,7 @@
     host.replaceChildren(...notes, ...data.algos.map((a) => {
       const act = (label, action, cls) => h("button", { class: cls || null, type: "button", text: label, onclick: (e) => deltaAction(a, action, e.target) });
       const blocked = /^Blocked/.test(a.status);
-      const pos = a.position ? `${a.position > 0 ? "Long" : "Short"} ${Math.abs(a.position)} contract(s) at ${usd(a.entry_price, 4)} since ${a.entry_at} IST` +
+      const pos = a.position ? `${a.held ? `Holding ${Math.abs(a.position)} ${a.held}` : `${a.position > 0 ? "Long" : "Short"} ${Math.abs(a.position)} contract(s)`} at ${usd(a.entry_price, 4)} since ${a.entry_at} IST` +
         (a.stop ? ` · Stoploss ${usd(a.stop, 4)}` : "") + (a.target ? ` · Target ${usd(a.target, 4)}` : "") + (a.mode === "live" && a.position ? (a.bracket ? " · on Delta" : " · watched by the app") : "") : "flat";
       return h("div", { class: "algo" },
         h("div", { class: "head" },
@@ -2201,7 +2217,7 @@
             !a.enabled && a.position && a.mode === "paper" ? act("Clear position", "clear") : null,
             !a.position ? act("Delete", "delete") : null)),
         h("dl", { class: "kv" },
-          h("dt", { text: "Trades" }), h("dd", { text: `${a.strategy_name} on ${a.symbol}, ${a.interval} candles · ${DIRECTION_WORDS[a.direction]} · ${rupees(a.budget)} margin at ${a.leverage}x` }),
+          h("dt", { text: "Trades" }), h("dd", { text: a.instrument === "option" ? `${a.strategy_name} on ${a.symbol}, ${a.interval} candles · buys ${a.direction === "long" ? "calls" : a.direction === "short" ? "puts" : "calls and puts"} (${a.option_offset ? `${Math.abs(a.option_offset)} ${a.option_offset > 0 ? "out of" : "in"} the money` : "ATM"}, expiry ${a.option_min_hours}h+ away) · ${rupees(a.budget)} a trade` : `${a.strategy_name} on ${a.symbol}, ${a.interval} candles · ${DIRECTION_WORDS[a.direction]} · ${rupees(a.budget)} margin at ${a.leverage}x` }),
           h("dt", { text: "Exit rules" }), h("dd", { text: [a.stop_loss_pct ? `Stoploss ${a.stop_loss_pct}%` : "no Stoploss", a.target_pct ? `Target ${a.target_pct}%` : "no Target", a.day_loss_limit ? `daily loss limit ${rupees(a.day_loss_limit)}` : null].filter(Boolean).join(" · ") }),
           h("dt", { text: "Position" }), h("dd", { text: pos }),
           h("dt", { text: "P&L" }), h("dd", { text: `${rupees(a.realised_inr)} booked (${a.trades.length} trade(s)), today ${rupees(a.day_inr)}, after fees, at ₹${data.inr_rate} a dollar` })),
@@ -2219,6 +2235,8 @@
     const form = $("#form-dalgo");
     dalgo.editing = a.id;
     for (const k of ["name", "symbol", "interval", "direction", "mode", "budget", "leverage", "stop_loss_pct", "target_pct", "day_loss_limit"]) form[k].value = a[k];
+    form.instrument.value = a.instrument || "future"; form.option_offset.value = String(a.option_offset || 0); form.option_min_hours.value = String(a.option_min_hours || 12);
+    paintDeltaInstrument();
     form.strategy.value = a.strategy; form.strategy.dispatchEvent(new Event("change"));
     Object.entries(a.params || {}).forEach(([k, v]) => { const el = form.querySelector(`[name="p_${k}"]`); if (el) el.value = v; });
     $("#dalgo-editing").hidden = false; $("#dalgo-editing span").textContent = `Editing “${a.name}”`;
@@ -2230,7 +2248,7 @@
     let body;
     if (action === "start" && a.mode === "live") {
       const phrase = `ARM LIVE ${a.name.toUpperCase().split(/\s+/).join(" ")}`;
-      const typed = window.prompt(`This algo will place LIVE orders on Delta Exchange with real money, by itself: ${a.symbol}, ${rupees(a.budget)} margin at ${a.leverage}x leverage.\n\nType  ${phrase}  to start it.`);
+      const typed = window.prompt(`This algo will place LIVE orders on Delta Exchange with real money, by itself: ${a.instrument === "option" ? `${a.symbol.replace("USD", "")} options, up to ${rupees(a.budget)} of premium a trade` : `${a.symbol}, ${rupees(a.budget)} margin at ${a.leverage}x leverage`}.\n\nType  ${phrase}  to start it.`);
       if (typed == null) return;
       body = { phrase: typed };
     }

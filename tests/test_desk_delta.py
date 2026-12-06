@@ -82,10 +82,11 @@ class FakeDelta:
             if data.get("reduce_only"):
                 assert abs(self.position + signed) < abs(self.position) or self.position + signed == 0
             self.position += signed
-            self.entry = self.price if self.position else None
+            fill = float(data["limit_price"]) if data.get("order_type") == "limit_order" else self.price
+            self.entry = fill if self.position else None
             self.orders.append(data)
             return ok({"id": len(self.orders), "state": "closed", "unfilled_size": 0,
-                       "average_fill_price": str(self.price)})
+                       "average_fill_price": str(fill)})
         if path == "/v2/positions/margined":
             return ok([{"product_symbol": "BTCUSD", "product_id": 27, "size": self.position,
                         "entry_price": str(self.entry), "margin": "10", "product": {"contract_value": "0.001"}}]
@@ -588,3 +589,59 @@ def test_live_option_order_and_close(rig):
     done = dop.close(client, "C-BTC-50000-131226", True)
     assert done["closed"] == 4 and fake.position == 0 and fake.orders[-1]["reduce_only"]
     assert fake.orders[-1]["limit_price"] == "480"
+
+
+def test_option_algo_paper_buys_put_then_call_and_exits_on_premium(rig):
+    engine, fake, clock, _ = rig
+    algo = make(engine, instrument="option", direction="both", stop_loss_pct=30, target_pct=60)
+    assert "buys ATM calls and puts" in algo["log"][-1]["message"]
+    engine.set_enabled(algo["id"], True)
+    engine.evaluate(algo["id"])
+    next_candle(clock, fake, 99.0)                                    # sell signal: buy the ATM put
+    out = engine.evaluate(algo["id"])["algo"]
+    # ₹2,000 ÷ 90 = $22.2; one contract at the $510 ask is 0.001 × 510 = $0.51 → 43 contracts
+    assert out["held"] == "P-BTC-50000-061226" and out["position"] == -43 and out["entry_price"] == 510
+    assert out["stop"] == pytest.approx(357) and out["target"] == pytest.approx(816)
+    next_candle(clock, fake, 100.0)                                   # buy signal: sell the put at the bid, buy a call
+    out = engine.evaluate(algo["id"])["algo"]
+    assert out["held"] == "C-BTC-50000-061226" and out["position"] == 43
+    put = out["trades"][-1]
+    assert put["side"].startswith("Put") and put["exit"] == 490 and put["pnl_usd"] < 0
+    fake.option_quotes = {"best_bid": "350", "best_ask": "360"}       # premium falls through the stoploss
+    out = engine.evaluate(algo["id"])["algo"]
+    assert out["position"] == 0 and out["held"] is None and "stoploss" in out["trades"][-1]["reason"]
+
+
+def test_option_algo_settings(rig):
+    engine, fake, clock, _ = rig
+    with pytest.raises(DeltaAlgoError, match="BTCUSD or ETHUSD"):
+        make(engine, instrument="option", symbol="XAUTUSD")
+    algo = make(engine, instrument="option", option_min_hours=24, option_offset=1, direction="long")
+    engine.set_enabled(algo["id"], True)
+    engine.evaluate(algo["id"])
+    next_candle(clock, fake, 99.0)
+    next_candle(clock, fake, 100.0)                                   # buy signal
+    out = engine.evaluate(algo["id"])["algo"]
+    assert out["held"] == "C-BTC-51000-131226"                        # next week, one strike out of the money
+
+
+def test_option_algo_live_ioc_order_bracket_and_close(rig):
+    engine, fake, clock, settings = rig
+    settings.update({"live_enabled": True})
+    algo = make(engine, instrument="option", direction="long", mode="live", budget=900)
+    engine.set_enabled(algo["id"], True, arm_phrase(algo["name"]))
+    engine.evaluate(algo["id"])
+    next_candle(clock, fake, 99.0)
+    engine.evaluate(algo["id"])
+    next_candle(clock, fake, 100.0)
+    out = engine.evaluate(algo["id"])["algo"]
+    order = fake.orders[-1]
+    # ₹900 ÷ 90 = $10 ÷ $0.51 → 19 contracts, at the ask, fill-or-cancel
+    assert order["order_type"] == "limit_order" and order["time_in_force"] == "ioc" and order["size"] == 19
+    assert order["limit_price"] == "510" and out["position"] == 19 and fake.position == 19
+    assert out["entry_price"] == 510 and fake.brackets[-1]["stop_loss_order"]["stop_price"] == "504.9"
+    engine.request_exit(algo["id"])
+    out = engine.evaluate(algo["id"])["algo"]
+    sell = fake.orders[-1]
+    assert sell["side"] == "sell" and sell["reduce_only"] and sell["limit_price"] == "490"
+    assert fake.position == 0 and out["position"] == 0 and not out["enabled"]
