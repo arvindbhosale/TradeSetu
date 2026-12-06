@@ -85,6 +85,7 @@ from .custom import OPS as RULE_OPS, TIME_OPS as RULE_TIME_OPS, CustomStrategies
 from .delta import DeltaClient, DeltaError
 from .deltaalgo import DeltaAlgos
 from .deltapaper import DeltaPaper
+from .disclaimer import Disclaimer
 from .emaretest import EmaRetestWatch
 from .financials import Financials, peer_rows
 from .fno import BSE_INDICES, Derivatives, exchange_of
@@ -760,9 +761,22 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
 
     # -- state and settings ---------------------------------------------------
 
+    disclaimer = Disclaimer(home() / "disclaimer.json")
+
+    @app.post("/api/disclaimer/accept")
+    def disclaimer_accept(payload: dict, request: Request):
+        try:
+            version = int(body_of(payload).get("version", 0))
+        except (TypeError, ValueError):
+            version = 0
+        return disclaimer.accept(version, who=auth.username if hosted else "local",
+                                 client=request.client.host if request.client else "",
+                                 agent=request.headers.get("user-agent", ""))
+
     @app.get("/api/state")
     def state():
         return {
+            "disclaimer": disclaimer.status(),
             "app": APP_NAME, "version": __version__, "engine": tradingagents.__version__,
             "today": get_current_date(), "settings": settings.public(),
             "providers": dict(PROVIDER_API_KEY_ENV.items()),
