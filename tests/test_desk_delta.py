@@ -30,6 +30,14 @@ class FakeDelta:
         self.error: dict | None = None
         self.headers: list[dict] = []
 
+    option_mark = 500.0
+    option_quotes = {"best_bid": "490", "best_ask": "510"}
+
+    def option_ticker(self, sym):
+        return {"symbol": sym, "product_id": 900 + len(sym), "mark_price": str(self.option_mark),
+                "spot_price": str(self.price), "quotes": {**self.option_quotes, "mark_iv": "0.55"},
+                "greeks": {"delta": "0.5" if sym[0] == "C" else "-0.5", "theta": "-40"}, "oi_contracts": "120"}
+
     def __call__(self, method, url, headers, body):
         self.headers.append(headers)
         parsed = urllib.parse.urlparse(url)
@@ -41,6 +49,17 @@ class FakeDelta:
                                                      "?" + parsed.query if parsed.query else "", body)
         data = json.loads(body) if body else {}
         ok = lambda result: (200, {"success": True, "result": result})  # noqa: E731
+        if path.startswith("/v2/products/C-BTC-") or path.startswith("/v2/products/P-BTC-"):
+            sym = path.rsplit("/", 1)[1]
+            return ok({"id": 900 + len(sym), "symbol": sym, "contract_value": "0.001", "tick_size": "0.1",
+                       "contract_type": "call_options" if sym[0] == "C" else "put_options", "state": "live",
+                       "initial_margin": "0.5", "taker_commission_rate": "0.0001", "strike_price": sym.split("-")[2],
+                       "underlying_asset": {"symbol": "BTC"}, "product_specs": {"premium_commission_rate": "0.035"}})
+        if path == "/v2/tickers" and query.get("contract_types") == "call_options,put_options":
+            return ok([self.option_ticker(f"{k}-BTC-{strike}-{day}") for day in ("061226", "131226")
+                       for strike in (49000, 50000, 51000) for k in ("C", "P")] + [self.option_ticker("C-BTC-50000-011226")])
+        if path.startswith("/v2/tickers/C-BTC-") or path.startswith("/v2/tickers/P-BTC-"):
+            return ok(self.option_ticker(path.rsplit("/", 1)[1]))
         if path == "/v2/products/BTCUSD":
             return ok({"id": 27, "symbol": "BTCUSD", "contract_value": "0.001", "tick_size": "0.5",
                        "contract_type": "perpetual_futures", "state": "live", "initial_margin": "0.5",
@@ -63,10 +82,11 @@ class FakeDelta:
             if data.get("reduce_only"):
                 assert abs(self.position + signed) < abs(self.position) or self.position + signed == 0
             self.position += signed
-            self.entry = self.price if self.position else None
+            fill = float(data["limit_price"]) if data.get("order_type") == "limit_order" else self.price
+            self.entry = fill if self.position else None
             self.orders.append(data)
             return ok({"id": len(self.orders), "state": "closed", "unfilled_size": 0,
-                       "average_fill_price": str(self.price)})
+                       "average_fill_price": str(fill)})
         if path == "/v2/positions/margined":
             return ok([{"product_symbol": "BTCUSD", "product_id": 27, "size": self.position,
                         "entry_price": str(self.entry), "margin": "10", "product": {"contract_value": "0.001"}}]
@@ -411,6 +431,18 @@ def test_chart_feed_and_routes(tmp_path, monkeypatch):
     refused = client.post("/api/delta/order/preview", headers=headers, json={"symbol": "BTCUSD", "side": "buy", "quantity": 0.001})
     assert refused.status_code == 400 and "API key" in refused.json()["error"]
     assert client.get("/api/delta/positions", headers=headers).json() == {"positions": [], "keys": False, "live_enabled": False}
+    chain = client.get("/api/delta/options/chain?underlying=BTC", headers=headers)
+    assert chain.status_code == 200, chain.text
+    assert chain.json()["rows"] and chain.json()["rate"] == 85
+    pay = client.post("/api/delta/options/payoff", headers=headers, json={"spot": 50000, "legs": [
+        {"kind": "C", "side": "buy", "strike": 50000, "premium": 500, "coins": 0.01}]}).json()
+    assert pay["max_loss"] == -5
+    paper = client.post("/api/dopaper/order", headers=headers, json={"symbol": "C-BTC-50000-131226", "side": "BUY",
+                                                                     "contracts": 2})
+    assert paper.status_code == 200, paper.text
+    assert client.get("/api/delta/pnl", headers=headers).json()["options_paper"]["positions"] == 1
+    assert client.post("/api/delta/options/order/preview", headers=headers,
+                       json={"symbol": "C-BTC-50000-131226", "side": "buy", "contracts": 1}).status_code == 400
 
 
 def test_delta_paper_book_in_rupees(tmp_path):
@@ -475,3 +507,141 @@ def test_live_order_bracket_refused_is_reported(rig):
     out = deltatrade.place(engine.client(), [], {"symbol": "BTCUSD", "side": "sell", "quantity": 0.002,
                                                  "stop": 51_000, "confirm": "SELL 2 BTCUSD"}, 90.0, True)
     assert fake.position == -2 and out["bracket"] is None and "without them" in out["warning"]
+
+
+def test_option_chain_payoff_and_fee():
+    from desk import deltaoptions as dop
+
+    clock = Clock()
+    fake = FakeDelta(lambda: clock.now.timestamp())
+    client = DeltaClient(transport=fake, clock=lambda: clock.now.timestamp())
+    assert dop.parse_symbol("P-ETH-3000-131226") == {"kind": "P", "underlying": "ETH", "strike": 3000.0,
+                                                    "expiry": "2026-12-13"}
+    # 6 Dec 2026 03:00 IST: the 1 Dec expiry is gone, the 6 Dec one (17:30 IST) is the nearest
+    out = dop.chain(client, "btc", now=clock.now.timestamp())
+    assert out["expiries"] == ["2026-12-06", "2026-12-13"] and out["expiry"] == "2026-12-06"
+    assert [r["strike"] for r in out["rows"]] == [49000, 50000, 51000] and out["atm"] == 50000
+    call = out["rows"][1]["call"]
+    assert call["bid"] == 490 and call["ask"] == 510 and call["iv"] == 55.0 and call["delta"] == 0.5
+    assert dop.chain(client, "BTC", "2026-12-13", now=clock.now.timestamp())["expiry"] == "2026-12-13"
+    with pytest.raises(dop.OptionError):
+        dop.chain(client, "SOL")
+    # notional fee 0.01% x 50,000 = $5 per coin; cap 3.5% x $100 premium = $3.5 per coin -> cap, plus GST
+    assert dop.fee_usd(50_000, 100, 0.01, 0.0001, 0.035) == pytest.approx(3.5 * 0.01 * 1.18)
+    # long straddle at 50,000 for 500 + 500: max loss 1,000 a coin, unlimited profit, breakevens 49,000 / 51,000
+    legs = [{"kind": "C", "side": "buy", "strike": 50000, "premium": 500, "coins": 1},
+            {"kind": "P", "side": "buy", "strike": 50000, "premium": 500, "coins": 1}]
+    pay = dop.payoff(legs, 50_000)
+    assert pay["max_loss"] == -1000 and pay["max_profit"] is None and pay["net_premium"] == -1000
+    assert pay["breakevens"] == pytest.approx([49_000, 51_000])
+    short_call = dop.payoff([{"kind": "C", "side": "sell", "strike": 50000, "premium": 500, "coins": 2}], 50_000)
+    assert short_call["max_profit"] == 1000 and short_call["max_loss"] is None
+
+
+def test_option_paper_book(tmp_path):
+    from desk.deltaoptions import DeltaOptionsPaper, PaperError
+
+    clock = Clock()
+    fake = FakeDelta(lambda: clock.now.timestamp())
+    client = DeltaClient(transport=fake, clock=lambda: clock.now.timestamp())
+    book = DeltaOptionsPaper(tmp_path / "o.json", lambda: client, lambda: 90.0, start_worker=False)
+    out = book.place({"symbol": "C-BTC-50000-131226", "side": "BUY", "contracts": 10, "target": 700})
+    assert out["filled"] and out["trade"]["quantity"] == 0.01 and out["trade"]["price"] == 500
+    fee = out["trade"]["fee"]
+    assert fee == pytest.approx(min(0.0001 * 50_000, 0.035 * 500) * 0.01 * 1.18 * 90)
+    view = book.view()
+    assert view["positions"][0]["margin"] == pytest.approx(500 * 0.01 * 90)          # the premium
+    fake.option_mark = 720.0
+    book.check()                                                                     # the target sells
+    assert book.view()["positions"] == [] and book.view()["realized"] == pytest.approx(200 * 0.01 * 90)
+    # writing a put holds its premium plus 10% of spot as margin
+    fake.option_mark = 500.0
+    book.place({"symbol": "P-BTC-50000-131226", "side": "SHORT", "contracts": 10})
+    pos = book.view()["positions"][0]
+    assert pos["side"] == "short" and pos["margin"] == pytest.approx((500 + 5_000) * 0.01 * 90)
+    with pytest.raises(PaperError):
+        book.place({"symbol": "BTCUSD", "side": "BUY", "contracts": 1})
+
+
+def test_live_option_order_and_close(rig):
+    from desk import deltaoptions as dop
+
+    engine, fake, _, _ = rig
+    client = engine.client()
+    plan = dop.preview(client, {"symbol": "C-BTC-50000-131226", "side": "buy", "contracts": 4, "stop": 300}, 90.0)
+    assert plan["price"] == 510 and plan["phrase"] == "BUY 4 C-BTC-50000-131226" and plan["stop"] == 300
+    assert plan["premium_inr"] == pytest.approx(510 * 0.004 * 90)
+    with pytest.raises(dop.OptionError, match="stoploss must be below"):
+        dop.preview(client, {"symbol": "C-BTC-50000-131226", "side": "buy", "contracts": 1, "stop": 600}, 90.0)
+    with pytest.raises(dop.OptionError, match="Live trading is off"):
+        dop.place(client, {"symbol": "C-BTC-50000-131226", "side": "buy", "contracts": 1}, 90.0, False)
+    with pytest.raises(dop.OptionError, match="Type"):
+        dop.place(client, {"symbol": "C-BTC-50000-131226", "side": "buy", "contracts": 1}, 90.0, True)
+    out = dop.place(client, {"symbol": "C-BTC-50000-131226", "side": "buy", "contracts": 4, "stop": 300,
+                             "confirm": "buy 4 c-btc-50000-131226"}, 90.0, True)
+    sent = fake.orders[-1]
+    assert sent["order_type"] == "limit_order" and sent["time_in_force"] == "ioc" and sent["limit_price"] == "510"
+    assert out["filled"] == 4 and out["bracket"] == {"stop": 300, "target": None} and out["warning"] is None
+    fake.option_quotes = {"best_bid": None, "best_ask": "520"}
+    with pytest.raises(dop.OptionError, match="Nobody is buying"):
+        dop.preview(client, {"symbol": "C-BTC-50000-131226", "side": "sell", "contracts": 1}, 90.0)
+    fake.option_quotes = {"best_bid": "480", "best_ask": "520"}
+    done = dop.close(client, "C-BTC-50000-131226", True)
+    assert done["closed"] == 4 and fake.position == 0 and fake.orders[-1]["reduce_only"]
+    assert fake.orders[-1]["limit_price"] == "480"
+
+
+def test_option_algo_paper_buys_put_then_call_and_exits_on_premium(rig):
+    engine, fake, clock, _ = rig
+    algo = make(engine, instrument="option", direction="both", stop_loss_pct=30, target_pct=60)
+    assert "buys ATM calls and puts" in algo["log"][-1]["message"]
+    engine.set_enabled(algo["id"], True)
+    engine.evaluate(algo["id"])
+    next_candle(clock, fake, 99.0)                                    # sell signal: buy the ATM put
+    out = engine.evaluate(algo["id"])["algo"]
+    # ₹2,000 ÷ 90 = $22.2; one contract at the $510 ask is 0.001 × 510 = $0.51 → 43 contracts
+    assert out["held"] == "P-BTC-50000-061226" and out["position"] == -43 and out["entry_price"] == 510
+    assert out["stop"] == pytest.approx(357) and out["target"] == pytest.approx(816)
+    next_candle(clock, fake, 100.0)                                   # buy signal: sell the put at the bid, buy a call
+    out = engine.evaluate(algo["id"])["algo"]
+    assert out["held"] == "C-BTC-50000-061226" and out["position"] == 43
+    put = out["trades"][-1]
+    assert put["side"].startswith("Put") and put["exit"] == 490 and put["pnl_usd"] < 0
+    fake.option_quotes = {"best_bid": "350", "best_ask": "360"}       # premium falls through the stoploss
+    out = engine.evaluate(algo["id"])["algo"]
+    assert out["position"] == 0 and out["held"] is None and "stoploss" in out["trades"][-1]["reason"]
+
+
+def test_option_algo_settings(rig):
+    engine, fake, clock, _ = rig
+    with pytest.raises(DeltaAlgoError, match="BTCUSD or ETHUSD"):
+        make(engine, instrument="option", symbol="XAUTUSD")
+    algo = make(engine, instrument="option", option_min_hours=24, option_offset=1, direction="long")
+    engine.set_enabled(algo["id"], True)
+    engine.evaluate(algo["id"])
+    next_candle(clock, fake, 99.0)
+    next_candle(clock, fake, 100.0)                                   # buy signal
+    out = engine.evaluate(algo["id"])["algo"]
+    assert out["held"] == "C-BTC-51000-131226"                        # next week, one strike out of the money
+
+
+def test_option_algo_live_ioc_order_bracket_and_close(rig):
+    engine, fake, clock, settings = rig
+    settings.update({"live_enabled": True})
+    algo = make(engine, instrument="option", direction="long", mode="live", budget=900)
+    engine.set_enabled(algo["id"], True, arm_phrase(algo["name"]))
+    engine.evaluate(algo["id"])
+    next_candle(clock, fake, 99.0)
+    engine.evaluate(algo["id"])
+    next_candle(clock, fake, 100.0)
+    out = engine.evaluate(algo["id"])["algo"]
+    order = fake.orders[-1]
+    # ₹900 ÷ 90 = $10 ÷ $0.51 → 19 contracts, at the ask, fill-or-cancel
+    assert order["order_type"] == "limit_order" and order["time_in_force"] == "ioc" and order["size"] == 19
+    assert order["limit_price"] == "510" and out["position"] == 19 and fake.position == 19
+    assert out["entry_price"] == 510 and fake.brackets[-1]["stop_loss_order"]["stop_price"] == "504.9"
+    engine.request_exit(algo["id"])
+    out = engine.evaluate(algo["id"])["algo"]
+    sell = fake.orders[-1]
+    assert sell["side"] == "sell" and sell["reduce_only"] and sell["limit_price"] == "490"
+    assert fake.position == 0 and out["position"] == 0 and not out["enabled"]
