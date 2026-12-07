@@ -135,6 +135,7 @@
   const tone = (v) => (v > 0 ? "pos" : v < 0 ? "neg" : "");
   // Where a fill came from, in words: "algo:Name" is a stock algo, "fno:Name" an F&O algo.
   const sourceLabel = (source) => (source.startsWith("algo:") ? "Algo: " + source.slice(5) : source.startsWith("fno:") ? "F&O algo: " + source.slice(4)
+    : source.startsWith("overnight:") ? "Overnight Option Buying"
     : source === "manual" ? "Manual" : source.charAt(0).toUpperCase() + source.slice(1));
 
   // A small, safe Markdown renderer: text is only ever set as text nodes.
@@ -2551,10 +2552,81 @@
     $("#algo-fno").hidden = b.dataset.kind !== "fno";
     $("#algo-supervisor").hidden = b.dataset.kind !== "supervisor";
     $("#algo-crypto").hidden = b.dataset.kind !== "crypto";
+    $("#algo-overnight").hidden = b.dataset.kind !== "overnight";
     if (b.dataset.kind === "crypto") refreshDeltaAlgos();
+    if (b.dataset.kind === "overnight") refreshOvernight();
     if (b.dataset.kind === "fno") refreshFnoAlgos();
     if (b.dataset.kind === "supervisor") refreshSupervisor();
   }));
+
+  // -- Overnight Option Buying (paper): desk/overnightbuy.py ---------------------------------------------------------
+  const OB_STATES = { waiting: "Waiting for the buy price", bought: "Bought", out_of_range: "Not traded: price out of range",
+    skipped: "Skipped", refused: "Refused", no_price: "No price" };
+  async function refreshOvernight(fill = true) {
+    let d;
+    try { d = await api("/overnight-buy"); } catch (err) { showError("#ob-error", err); return; }
+    showError("#ob-error", d.day_error ? new Error(`Marking failed at ${d.day_error}. Retrying.`) : null);
+    $("#ob-window").textContent = d.window_warning || ""; $("#ob-window").hidden = !d.window_warning;
+    const rs = (v) => `${v < 0 ? "−" : ""}₹${inr.format(Math.abs(v))}`;
+    const form = $("#form-overnight"), s = d.settings, r = s.rules;
+    if (fill) {
+      form.enabled.checked = s.enabled; form.lots.value = s.lots; form.skip_vix_rise.checked = s.skip_vix_rise;
+      form.skip_before_expiry.checked = s.skip_before_expiry; form.one_stop_a_day.checked = s.one_stop_a_day;
+      ["target_price", "low", "high", "rise_pct", "stop_pct", "vix_rise_pct", "mark_at", "exit_at"].forEach((k) => { form[k].value = r[k]; });
+    }
+    const day = d.day || {};
+    if (day.date !== d.today) {
+      $("#ob-today").replaceChildren(h("p", { class: "hint", text: s.enabled ? `Nothing marked yet today. The options are marked at ${r.mark_at} on a trading day.` : "Switched off." }));
+    } else {
+      const lines = [day.skip, day.vix, ...(day.notes || []), day.expiry ? `Expiry ${day.expiry} (${day.days_to_expiry} trading days away), marked at ${day.marked_at}.` : null].filter(Boolean);
+      const sides = Object.entries(day.sides || {}).map(([kind, x]) => ({ kind, ...x }));
+      $("#ob-today").replaceChildren(...lines.map((t) => h("p", { class: "hint", text: t })), table([
+        { label: "Side", get: (x) => (x.kind === "CE" ? "Call" : "Put") },
+        { label: "Option", get: (x) => x.tradingsymbol },
+        { label: `Price at ${r.mark_at}`, num: true, get: (x) => (x.price_at_mark != null ? inr2.format(x.price_at_mark) : null) },
+        { label: "Buy at", num: true, get: (x) => (x.trigger != null ? inr2.format(x.trigger) : null) },
+        { label: "State", get: (x) => x.note || OB_STATES[x.state] || x.state }], sides, "No options marked."));
+    }
+    $("#ob-open").replaceChildren(table([
+      { label: "Option", get: (p) => p.tradingsymbol },
+      { label: "Bought", get: (p) => p.bought_at },
+      { label: "Buy price", num: true, get: (p) => inr2.format(p.fill) },
+      { label: "Stoploss", num: true, get: (p) => inr2.format(p.stop) },
+      { label: "Now", num: true, get: (p) => (p.ltp != null ? inr2.format(p.ltp) : null) },
+      { label: "P&L ₹", num: true, get: (p) => (p.pnl != null ? inr.format(p.pnl) : null), tone: (p) => tone(p.pnl) },
+      { label: "", get: (p) => h("button", { type: "button", class: "small", text: "Exit", onclick: async (e) => {
+        busy(e.target, true, "Selling…");
+        try { await api("/overnight-buy/exit", { method: "POST", body: { id: p.id } }); await refreshOvernight(false); }
+        catch (err) { showError("#ob-error", err); busy(e.target, false); } } }) }], d.positions, "No open trades."));
+    const m = d.summary;
+    $("#ob-summary").textContent = m.trades ? `${m.trades} paper trades · net ${rs(m.net)} after charges · ${m.win_rate}% won · calls ${rs(m.calls_net)}, puts ${rs(m.puts_net)} · bought on average ₹${inr2.format(m.avg_slippage)} above the buy price set` : "No paper trades yet.";
+    $("#ob-closed").replaceChildren(table([
+      { label: "Bought", get: (c) => c.bought_at },
+      { label: "Option", get: (c) => c.tradingsymbol },
+      { label: "Buy price set", num: true, get: (c) => inr2.format(c.trigger) },
+      { label: "Bought at", num: true, get: (c) => inr2.format(c.fill) },
+      { label: "Sold", get: (c) => c.sold_at },
+      { label: "Sold at", num: true, get: (c) => inr2.format(c.exit_price) },
+      { label: "Why", get: (c) => c.reason },
+      { label: "Charges ₹", num: true, get: (c) => inr.format(c.charges) },
+      { label: "Net ₹", num: true, get: (c) => inr.format(c.net), tone: (c) => tone(c.net) }], d.closed, "Closed trades show here."));
+  }
+  $("#form-overnight").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.target, button = form.querySelector("button[type=submit]");
+    busy(button, true, "Saving…");
+    try {
+      const rules = {};
+      ["target_price", "low", "high", "rise_pct", "stop_pct", "vix_rise_pct"].forEach((k) => { rules[k] = Number(form[k].value); });
+      rules.mark_at = form.mark_at.value; rules.exit_at = form.exit_at.value;
+      await api("/overnight-buy", { method: "PUT", body: { enabled: form.enabled.checked, lots: Number(form.lots.value),
+        skip_vix_rise: form.skip_vix_rise.checked, skip_before_expiry: form.skip_before_expiry.checked,
+        one_stop_a_day: form.one_stop_a_day.checked, rules } });
+      await refreshOvernight();
+    } catch (err) { showError("#ob-error", err); }
+    busy(button, false);
+  });
+  setInterval(() => { if (!$("#algo-overnight").hidden && !$("#tab-algos").hidden && !document.hidden) refreshOvernight(false); }, 10000);
 
   let fnoLegs = null;                                  // the F&O algo form's leg editor, made in startFnoAlgos
   function fnoBody(form) {

@@ -374,6 +374,7 @@
     <button data-kind="stocks" aria-pressed="true">Stocks</button>
     <button data-kind="fno" aria-pressed="false">Options &amp; Futures</button>
     <button data-kind="crypto" aria-pressed="false">Crypto (Delta)</button>
+    <button data-kind="overnight" aria-pressed="false">Overnight buying</button>
     <button data-kind="supervisor" aria-pressed="false">Supervisor</button>
   </div>
   <div id="algo-stocks">
@@ -522,6 +523,47 @@
     <div class="panel note">
       <strong>Before you run one live.</strong> Option prices come only from Kite, so a paper F&amp;O algo needs Kite too. <strong>MCX metals</strong> run in the MCX session (09:00 to 23:30, or 23:55 while the US is on winter time) with entry and exit times up to 23:25, take funds from Kite's commodity segment, and close every contract once it is within the delivery cut-off in Settings (8 days by default): gold and silver contracts are physically delivered and Zerodha does not take retail positions into delivery. Since 1 April 2026 Kite accepts API orders only from a static IP registered on your Kite Connect app (IP Whitelist), at most 10 a second: run kite-mcp-server on a machine with that IP. A live algo needs a maximum loss; when the position's loss with charges reaches it every leg is closed and the algo waits for the next day. Structures that sell options with no bought option to cover them run live only when Settings allows naked F&amp;O shorts. Margin is Zerodha's own figure for the legs (SPAN plus exposure, with the hedge benefit) when the Kite server has the margin calculator, as the desk's own kite-mcp-server does; otherwise it is the desk's estimate, and says so. Zerodha decides at order time, and a refused leg unwinds the entry. Every leg is closed at the exit time on its expiry day. <strong>Exit</strong> closes everything now, even with the kill switch on.
     </div>
+  </div>
+  <div id="algo-overnight" hidden>
+    <div class="panel">
+      <h2>Overnight Option Buying <span class="pill">Paper only</span></h2>
+      <p class="hint">Nifty weekly options. At <strong>9:20</strong> the desk marks the call and the put priced closest to <strong>₹62.5</strong> (a side priced outside ₹50 to ₹75 is not traded that day; on expiry day next week's expiry is used). It <strong>buys</strong> a side when its price rises <strong>50%</strong> from the 9:20 price (₹60 → ₹90), places the <strong>stoploss 50% below</strong> the buy price, and <strong>sells at 9:25 the next trading day</strong>. Each side is bought at most once a day. Paper buys fill at the best ask and sells at the best bid, so the log below shows the real slippage. The desk must be running at 9:20 and 9:25 (a carried trade is sold as soon as the desk is back). The backtest made money but leaned on modelled option prices: paper-trade it before any thought of real money.</p>
+      <form id="form-overnight">
+        <div class="row">
+          <label class="check"><input type="checkbox" name="enabled"> Switched on</label>
+          <label>Lots <input name="lots" type="number" min="1" max="20" step="1" value="1"></label>
+        </div>
+        <div class="row">
+          <label class="check"><input type="checkbox" name="skip_vix_rise"> Skip if India VIX rose over 5% the day before</label>
+          <label class="check"><input type="checkbox" name="skip_before_expiry"> Skip the day before expiry</label>
+        </div>
+        <details class="advanced"><summary>Advanced</summary>
+          <div class="row">
+            <label class="check"><input type="checkbox" name="one_stop_a_day"> One stoploss a day (no new buys after a stoploss)</label>
+          </div>
+          <div class="row">
+            <label>Option price to look for (₹) <input name="target_price" type="number" min="1" step="0.5"></label>
+            <label>Lowest price (₹) <input name="low" type="number" min="1" step="0.5"></label>
+            <label>Highest price (₹) <input name="high" type="number" min="1" step="0.5"></label>
+          </div>
+          <div class="row">
+            <label>Buy after it rises (%) <input name="rise_pct" type="number" min="5" max="300" step="1"></label>
+            <label>Stoploss below the buy price (%) <input name="stop_pct" type="number" min="5" max="95" step="1"></label>
+            <label>VIX rise that skips the day (%) <input name="vix_rise_pct" type="number" min="0.5" max="50" step="0.5"></label>
+          </div>
+          <div class="row">
+            <label>Mark the options at <input name="mark_at" type="time"></label>
+            <label>Sell next day at <input name="exit_at" type="time"></label>
+          </div>
+        </details>
+        <button type="submit">Save</button>
+      </form>
+      <p class="warnbox" id="ob-window" hidden></p>
+      <p class="error" id="ob-error" hidden></p>
+    </div>
+    <div class="panel"><h3>Today</h3><div class="scroll" id="ob-today"></div></div>
+    <div class="panel"><h3>Open trades</h3><div class="scroll" id="ob-open"></div></div>
+    <div class="panel"><h3>Paper results</h3><p class="hint" id="ob-summary"></p><div class="scroll" id="ob-closed"></div></div>
   </div>
   <div id="algo-crypto" hidden>
     <div class="panel">
