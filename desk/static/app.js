@@ -1861,7 +1861,7 @@
     }
     if (a.strategy) { form.strategy.value = a.strategy; fire(form.strategy); }
     Object.entries(a.params || {}).forEach(([k, v]) => { const input = form.elements["p_" + k]; if (input) input.value = v; });
-    ["entry_time", "exit_time", "exit_days_before", "min_days", "k", "w", "lots", "max_loss", "target", "stop_pct", "target_pct", "mode", "limit_buffer_pct", "margin_pct", "leg_scope"]
+    ["entry_time", "exit_time", "exit_days_before", "min_days", "k", "w", "lots", "max_loss", "target", "stop_pct", "target_pct", "mode", "limit_buffer_pct", "margin_pct", "max_spread_pct", "spread_cost_pct", "leg_scope"]
       .forEach((key) => { if (a[key] != null && form.elements[key]) form.elements[key].value = a[key]; });
     form.elements.rr.value = a.rr || 0;
     form.elements.hedge_exit.value = a.hedge_exit || "all";
@@ -1873,7 +1873,7 @@
     ["stop_pct", "target_pct"].forEach((key) => { form.elements[key].value = a[key] || 0; });
     const note = a.book ? `“${a.name}” has open legs, so only the whole position's stoploss and target, each leg's exit rules, the profit steps, the adds and the limit buffer can change. Exit, or clear the legs, to change the rest.`
       : `Editing “${a.name}”. ${a.enabled ? "It keeps running with the new settings." : "It stays stopped."} Changing Paper/Live stops it.`;
-    beginAlgoEdit("fno", a, note, a.book ? ["max_loss", "target", "stop_pct", "target_pct", "rr", "hedge_exit", "leg_rules", "limit_buffer_pct", "leg_scope", "exits", "steps", "adds"] : null);
+    beginAlgoEdit("fno", a, note, a.book ? ["max_loss", "target", "stop_pct", "target_pct", "rr", "hedge_exit", "leg_rules", "limit_buffer_pct", "max_spread_pct", "spread_cost_pct", "leg_scope", "exits", "steps", "adds"] : null);
     if (form.rrSync) form.rrSync();                    // the target boxes stay off while a risk:reward is set
     fnoLegs.lock(Boolean(a.book));                     // open legs cannot change; Add leg and Remove are off too
   }
@@ -2374,7 +2374,7 @@
       exit_days_before: num("exit_days_before"), min_days: num("min_days"), strategy: form.strategy.value, strategy_params: params,
       weekdays: $$("input[name=fwd]", form).filter((c) => c.checked).map((c) => Number(c.value)),
       k: num("k"), w: num("w"), lots: num("lots"), leg_exits: legExitsOf(form, "fno-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, max_loss: num("max_loss"), target: num("target"),
-      stop_pct: num("stop_pct"), target_pct: num("target_pct"), ...rrFields(form, ["target", "target_pct"]), limit_buffer_pct: num("limit_buffer_pct"), margin_pct: num("margin_pct"), mode: form.mode.value, steps: $("#fno-steps").read(), adds: $("#fno-adds").read(),
+      stop_pct: num("stop_pct"), target_pct: num("target_pct"), ...rrFields(form, ["target", "target_pct"]), limit_buffer_pct: num("limit_buffer_pct"), margin_pct: num("margin_pct"), max_spread_pct: num("max_spread_pct"), spread_cost_pct: num("spread_cost_pct"), mode: form.mode.value, steps: $("#fno-steps").read(), adds: $("#fno-adds").read(),
       ...(form.kind.value === "structure" && fnoLegs ? { legs: fnoLegs.own() || null } : {}),
       ...(form.kind.value === "structure" && form.structure.value === "custom" ? { bias: form.bias.value || null } : {}),
       ...(form.kind.value === "futures" ? { expiry: null, expiry_ahead: 0 } : readExpiryPick(form.expiry_pick)) };
@@ -2463,10 +2463,11 @@
       try {
         const r = await api("/fno-algos/preview", { method: "POST", body: { ...fnoBody(form), name: form.name.value || "Preview" } });
         box.replaceChildren(h("h3", { text: `If it entered now: ${form.underlying.value} ${rupees(r.spot, 2)}, ATM ${r.atm}` }),
-          h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["#", "Side", "Contract", "Expiry", "Lots", "Qty", "Last"].map((t) => h("th", { text: t })))),
+          h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["#", "Side", "Contract", "Expiry", "Lots", "Qty", "Last", "Buyers", "Sellers"].map((t) => h("th", { text: t })))),
             h("tbody", {}, r.legs.map((g) => h("tr", {}, h("td", { text: g.order }), h("td", { class: g.side === "BUY" ? "up" : "down", text: g.side }),
               h("td", { text: g.tradingsymbol }), h("td", { text: g.expiry }), h("td", { class: "num", text: g.lots }), h("td", { class: "num", text: g.quantity }),
-              h("td", { class: "num", text: rupees(g.ltp, 2) })))))),
+              h("td", { class: "num", text: rupees(g.ltp, 2) }), h("td", { class: "num", text: g.bid ? rupees(g.bid, 2) : "–" }),
+              h("td", { class: "num", text: g.ask ? rupees(g.ask, 2) : "–" })))))),
           h("p", {}, `Premium ${r.net_premium >= 0 ? "received" : "paid"}: ${rupees(Math.abs(r.net_premium))}. `,
             r.margin_source === "kite" ? `Margin needed (Zerodha): ${rupees(r.margin)}${r.hedge_benefit ? `, after a hedge benefit of ${rupees(r.hedge_benefit)}` : ""}`
               : `Margin about ${rupees(r.margin)} (desk's estimate${r.expiry_day_margin ? ", with the 2% expiry-day extra" : ""})`,

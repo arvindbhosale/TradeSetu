@@ -1791,7 +1791,7 @@ How exit rules work in an algo: an algo on minute or hourly candles checks them 
 | Button | What it does |
 |---|---|
 | **Details** (or click the name) | Each stock or leg the algo traded: buy price, sell price, realised P&L (booked, after charges), unrealised P&L (at the current price), whether it is **Active** or **Closed**, the orders still out, and every fill. |
-| **Edit** | Changes the algo in the form above (**Save changes**). Shown unless the algo is running live: stop a live algo to edit it. The name cannot change, because its profit/loss history is filed under it. While the algo holds a position, only the budget, the exit rules and the holding limit can change (for an F&O algo: maximum loss, target, each leg's exit rules and the limit buffer); a live daily algo whose target and stoploss sit at the broker as a GTT can change only its budget. Changing Paper/Live stops the algo, so it goes live only through Start and the typed phrase. |
+| **Edit** | Changes the algo in the form above (**Save changes**). Shown unless the algo is running live: stop a live algo to edit it. The name cannot change, because its profit/loss history is filed under it. While the algo holds a position, only the budget, the exit rules and the holding limit can change (for an F&O algo: maximum loss, target, each leg's exit rules, the limit buffer and the price checks); a live daily algo whose target and stoploss sit at the broker as a GTT can change only its budget. Changing Paper/Live stops the algo, so it goes live only through Start and the typed phrase. |
 | **Start** | Starts it. A live algo asks you to type `ARM LIVE <NAME>`. |
 | **Stop** | Stops it. It does not sell what it holds. |
 | **Run now** | Checks the market immediately instead of waiting. |
@@ -1910,6 +1910,17 @@ Which exit comes first? Every rule is checked on every price, and whichever leve
 | **Allow naked F&O shorts** (Settings) | Off by default. Without it, a structure that sells an option no bought option covers (short straddle, strangle, guts, ratio spreads, jade lizard, synthetics) runs only in paper. |
 
 **Margin.** Before each entry the algo asks Zerodha's margin calculator for its legs (SPAN plus exposure and the premium of bought options, with the hedge benefit) and compares it with the funds Kite reports, or, in paper, the paper cash not used by other paper F&O algos. An entry that does not fit is skipped for the day. **Start** shows the margin needed and the funds first, and warns when they fall short. Zerodha's figure needs a Kite login (in paper too) and the desk's own kite-mcp-server (`deploy/kite-mcp`), which adds the margin calculator; with any other Kite server the desk uses its estimate (the backtest's, plus SEBI's 2% on a sold leg on its expiry day) and says so. Zerodha's own check at order time decides.
+
+**Price checks before entry.** Just before entering, the algo takes one snapshot of every leg's buyers (bid), sellers (ask) and last price from Kite, and holds the entry if:
+
+- a leg has no buyers or no sellers, or its quote has not updated for a minute;
+- the gap between buyers and sellers is more than **5% of the price** (a gap of 4 ticks or less always passes, so cheap far options are not blocked);
+- options are out of strike order: a further-out option must be cheaper than the one next to it, and by no more than the strike gap (on 2 Dec 2026 a sold 25450 PE showed an old last price of ₹139.75 while the 25500 PE was ₹238.90, ₹99 apart for strikes 50 apart);
+- buying at the sellers' price and selling at the buyers' price starts the trade down by more than **25% of the maximum loss**.
+
+A held entry is checked again every 20 seconds and goes ahead once prices are fine; if they stay bad for 5 minutes, the entry is skipped for the day and the Activity says why. Both limits are under **Advanced settings** (0 turns the second one off). **Preview entry now** shows the buyers' and sellers' prices and any check that would hold the entry. A Kite server that gives no quotes gets only the strike-order check, on last prices.
+
+**Fill prices.** Paper buys fill at the sellers' price (ask) and paper sells at the buyers' price (bid), as a real order would, not at the last price. Live orders are limit orders at the ask (buy) or bid (sell) plus the **Limit price buffer %**. Bought legs go first and sold legs only after every bought leg has filled. An entry leg not filled by the next check (about 20 seconds) is cancelled and sent once more at the new price; if that does not fill either, the entry is given up and the legs already bought are sold. Open legs are valued at the last price, or at the middle of bid and ask when the last trade is outside them, so an old trade cannot trip the maximum loss or target.
 
 **Margin calculator** (F&O tab). Add legs (an index, F&O stock or MCX metal, the expiry, Call, Put or Future, the strike, Buy or Sell, lots) and press **Work out margin** for Zerodha's margin: the total with the hedge benefit, what the legs would need as separate orders, and the benefit, against your funds (Kite's in live, paper cash in paper). **Breakdown by leg** shows SPAN, exposure and premium for each. The product (carry forward or intraday) is under **Advanced**. Your open positions are not counted. It needs a Kite login and the desk's kite-mcp-server.
 

@@ -74,7 +74,7 @@ from datetime import datetime, timedelta
 import numpy as np
 import pandas as pd
 
-from . import data, market, mcx, optstrat, risk, scalein, scaleout
+from . import data, market, mcx, optstrat, quotecheck, risk, scalein, scaleout
 from .algo import AlgoError
 from .broker import Desk, OrderRejected, fees
 from .fno import INDICES
@@ -86,9 +86,11 @@ from .settings import home
 logger = logging.getLogger(__name__)
 
 MAX_ALGOS = 20
-UNFILLED_AFTER = timedelta(minutes=2)    # a live leg still open after this is cancelled and sent again at a new price
+UNFILLED_AFTER = timedelta(minutes=2)    # a live closing leg still open after this is cancelled and sent again
+ENTRY_UNFILLED_AFTER = timedelta(seconds=15)   # a live entry leg: cancelled at the next check, sent once more at the
+                                               # new bid or ask, then the entry is given up and unwound
 MAX_SLICES = 10                          # SEBI's algo rules: an order split at the freeze quantity, at most 10 slices
-ENTRY_TRIES = 3                          # unfilled attempts on one entry leg before the entry is given up and unwound
+ENTRY_TRIES = 2                          # unfilled attempts on one entry leg before the entry is given up and unwound
 SCHEDULES = ("intraday", "positional", "signal")
 DIRECTIONS = ("long", "short", "both")
 WEEKLY = ("NIFTY", "SENSEX")             # the only index weeklies left after SEBI's November 2024 rules
@@ -237,6 +239,8 @@ class FnoAlgoEngine:
                "max_loss": number("max_loss", 0, 0, 1e8, "Maximum loss (₹)"),
                "target": number("target", 0, 0, 1e8, "Target (₹)"),
                "limit_buffer_pct": number("limit_buffer_pct", 2.0, 0.1, 10, "Limit buffer %"),
+               "max_spread_pct": number("max_spread_pct", 5.0, 0.5, 50, "Largest gap between buyers and sellers %"),
+               "spread_cost_pct": number("spread_cost_pct", 25.0, 0, 100, "Largest starting loss, % of maximum loss"),
                "margin_pct": number("margin_pct", 12.0, 5, 50, "Margin %")}
         if mode == "live" and not out["max_loss"]:
             raise AlgoError("A live F&O algo needs a maximum loss in rupees: it is what closes the position on a bad day.")
@@ -409,7 +413,8 @@ class FnoAlgoEngine:
             return _copy(algo)
 
     # While legs are open, only these can change: they are read afresh on every check and touch no leg's state.
-    OPEN_EDITABLE = ("max_loss", "target", "stop_pct", "target_pct", "rr", "hedge_exit", "limit_buffer_pct", "leg_exits", "leg_scope",
+    OPEN_EDITABLE = ("max_loss", "target", "stop_pct", "target_pct", "rr", "hedge_exit", "limit_buffer_pct",
+                     "max_spread_pct", "spread_cost_pct", "leg_exits", "leg_scope",
                      "steps", "adds")
     _DERIVED = ("exchange", "structure_name", "naked", "leg_sl_pct", "strategy_name", "legs_text")
 
@@ -599,6 +604,28 @@ class FnoAlgoEngine:
                 if price and "yahoo" not in source.lower():        # a delayed close would pick the wrong strikes
                     out[name] = price
         return out
+
+    def _quotes(self, instruments: list[str]) -> dict[str, dict]:
+        """Bid, ask and last price for each instrument (see quotecheck.parse); empty when Kite gives no quotes."""
+        kite = self.desk.kite
+        self._quote_error = None
+        if not instruments or not kite.connected or "get_quotes" not in kite.tools:
+            self._quote_error = "the connected Kite server gives no quotes (bid and ask)"
+            return {}
+        try:
+            raw = kite.quotes(instruments)
+        except KiteError as exc:
+            self._quote_error = f"Kite did not give quotes ({str(exc).rstrip('.')})"
+            return {}
+        return {name: quotecheck.parse(raw[name]) for name in instruments if isinstance(raw.get(name), dict)}
+
+    def _marks(self, instruments: list[str]) -> dict[str, float]:
+        """Prices to value open legs at: the last trade, or the middle of bid and ask when the last trade sits outside
+        them (an old trade would show a loss or profit that is not there and trip the maximum loss or target)."""
+        prices = self._prices(instruments)
+        quotes = self._quotes(instruments) if prices else {}
+        return {name: quotecheck.mark(quotes.get(name), prices.get(name)) or prices.get(name) for name in instruments
+                if prices.get(name) or quotecheck.mid(quotes.get(name) or {})}
 
     @staticmethod
     def _metal(algo: dict) -> bool:
@@ -809,8 +836,11 @@ class FnoAlgoEngine:
         if missing:
             raise AlgoError(f"No live price for {', '.join(missing)}. "
                             f"{self._price_error or 'Kite did not return these contracts; trying again'}.")
+        quotes = self._quotes([g["instrument"] for g in legs])
         for g in legs:
             g["ltp"] = prices[g["instrument"]]
+            q = quotes.get(g["instrument"])
+            g["bid"], g["ask"] = (q["bid"], q["ask"]) if q else (None, None)
         lot, factor = legs[0]["lot_size"], legs[0]["mult"]
         today = self._now().strftime("%Y-%m-%d")
         expiry_day = not metal and any(g["action"] < 0 and g["type"] != "FUT" and g["expiry"] == today for g in legs)
@@ -818,7 +848,7 @@ class FnoAlgoEngine:
         margin = optstrat.estimate_margin([{**g, "entry": g["ltp"]} for g in legs], spot, algo["lots"] * lot,
                                           margin_pct) * factor
         net = sum(-g["action"] * g["ratio"] * g["ltp"] for g in legs if g["type"] != "FUT") * algo["lots"] * lot * factor
-        out = {"spot": spot, "atm": atm, "near": near, "far": far, "legs": legs, "margin": round(margin, 0),
+        out = {"spot": spot, "atm": atm, "near": near, "far": far, "legs": legs, "margin": round(margin, 0), "quotes": quotes,
                "net_premium": round(net, 2), "expiry_day_margin": expiry_day, "margin_source": "estimate",
                "margin_estimate": round(margin, 0), "hedge_benefit": None, "margin_note": None}
         if exact:
@@ -862,8 +892,10 @@ class FnoAlgoEngine:
                 "hedge_benefit": plan["hedge_benefit"], "margin_note": plan["margin_note"],
                 "legs": [{"order": n + 1, "side": "BUY" if g["action"] > 0 else "SELL", "tradingsymbol": g["tradingsymbol"],
                           "type": g["type"], "strike": g["strike"], "expiry": g["expiry"], "quantity": g["quantity"],
-                          "lots": g["quantity"] // g["lot_size"], "ltp": g["ltp"]} for n, g in enumerate(order)],
-                "warnings": self.exit_checks(algo, [{**g, "price": g["ltp"]} for g in plan["legs"] if g.get("ltp")]),
+                          "lots": g["quantity"] // g["lot_size"], "ltp": g["ltp"], "bid": g.get("bid"),
+                          "ask": g.get("ask")} for n, g in enumerate(order)],
+                "warnings": [f"Entry would be held now: {p}." for p in self.entry_problems(algo, plan)]
+                + self.exit_checks(algo, [{**g, "price": g["ltp"]} for g in plan["legs"] if g.get("ltp")]),
                 "notes": ["Bought legs are sent first; sold legs only after every bought leg has filled.",
                           ("Margin is Zerodha's figure for these legs now, with the hedge benefit. "
                            if plan["margin_source"] == "kite" else "Margin is the desk's estimate. ")
@@ -1148,6 +1180,10 @@ class FnoAlgoEngine:
         if cfg["enforce_trade_window"] and not window["entries"]:
             return f"Running: waiting for the trade window ({window['trade_start']}-{window['trade_end']})", True
         plan = self.plan(algo, direction, exact=True)
+        problems = self.entry_problems(algo, plan)
+        if problems:
+            return self._wait_for_prices(algo, problems)
+        algo.pop("guard_since", None)
         funds = self._funds(algo)
         if funds is None:
             raise AlgoError("Could not read your available funds from Kite")
@@ -1162,11 +1198,55 @@ class FnoAlgoEngine:
                         "margin": plan["margin"], "legs": plan["legs"], "reason": None, "peak": 0.0,
                         "lots_open": algo["lots"], "steps_done": 0, "partials": [], "adds_done": 0, "adds": [],
                         "floor": None}
-        legs = ", ".join(f"{'+' if g['action'] > 0 else '−'}{g['quantity']} {g['tradingsymbol']} @ {g['ltp']:,.2f}" for g in plan["legs"])
+        legs = ", ".join(f"{'+' if g['action'] > 0 else '−'}{g['quantity']} {g['tradingsymbol']} @ "
+                         f"{(g['ask'] if g['action'] > 0 else g['bid']) or g['ltp']:,.2f}" for g in plan["legs"])
         margin = (f"Zerodha's margin ₹{plan['margin']:,.0f}" if plan["margin_source"] == "kite"
                   else f"Margin about ₹{plan['margin']:,.0f} (estimate)")
         self._log(algo, f"Entering at {algo['underlying']} {plan['spot']:,.2f}: {legs}. {margin}.")
         return self._work_open(algo)
+
+    def entry_problems(self, algo: dict, plan: dict) -> list[str]:
+        """Why the prices in ``plan`` are not good enough to enter on; empty when they are. With Kite's quotes: every
+        leg has buyers and sellers, a fresh quote and a narrow gap between them; options are priced in strike order
+        (at the middle of bid and ask); and the gap does not start the trade too far down. Without quotes (a Kite server
+        that gives none) the strike order is checked on the last prices."""
+        legs, quotes = plan["legs"], plan.get("quotes") or {}
+        if not quotes and "get_quotes" in self.desk.kite.tools:
+            return [f"no bid and ask for the legs: {self._quote_error or 'Kite gave no quotes'}"]
+        if quotes:
+            out = quotecheck.quote_problems(legs, quotes, self._now(), float(algo.get("max_spread_pct") or 5.0))
+            if out:
+                return out
+            price = {g["instrument"]: quotecheck.mid(quotes[g["instrument"]]) for g in legs}
+        else:
+            price = {g["instrument"]: g["ltp"] for g in legs}
+        out = quotecheck.strike_problems(legs, price)
+        share = float(algo.get("spread_cost_pct", 25.0) or 0)
+        if quotes and not out and share and algo.get("max_loss"):
+            cost = quotecheck.spread_cost(legs, quotes)
+            if cost > algo["max_loss"] * share / 100:
+                out.append(f"the gap between buyers and sellers starts the trade about ₹{cost:,.0f} down, more than "
+                           f"{share:g}% of the ₹{algo['max_loss']:,.0f} maximum loss")
+        return out
+
+    def _wait_for_prices(self, algo: dict, problems: list[str]) -> tuple[str, bool]:
+        """Hold the entry while the prices are bad; skip it for the day when they stay bad."""
+        now = self._now()
+        today, why = now.strftime("%Y-%m-%d"), "; ".join(problems[:3])
+        since = algo.get("guard_since")
+        if not since or since[:10] != today:
+            since = algo["guard_since"] = now.strftime("%Y-%m-%d %H:%M:%S")
+            self._log(algo, f"Entry held, prices not safe to trade on: {why}. Checking again for "
+                            f"{quotecheck.GUARD_WAIT_MIN} minutes.")
+        first = datetime.strptime(since, "%Y-%m-%d %H:%M:%S").replace(tzinfo=market.IST)
+        if now - first >= timedelta(minutes=quotecheck.GUARD_WAIT_MIN):
+            algo["blocked_day"] = today
+            algo.pop("guard_since", None)
+            text = f"Entry skipped today: prices stayed unsafe for {quotecheck.GUARD_WAIT_MIN} minutes ({why})."
+            self._log(algo, text)
+            self.desk.notifier.notify(f"F&O algo “{algo['name']}”: entry skipped", text, "warn")
+            return "Running: done for today", True
+        return f"Running: entry held, {problems[0]}", True
 
     def _work_open(self, algo: dict) -> tuple[str, bool]:
         book = algo["book"]
@@ -1306,7 +1386,7 @@ class FnoAlgoEngine:
             # Before the prices: an intraday position is closed at its exit time even when Kite gives no price now.
             return self._begin_close(algo, f"exit time {algo['exit_time']}", block=False, ready=True)
         open_legs = [g for g in book["legs"] if g["open_qty"]]
-        prices = self._prices([g["instrument"] for g in open_legs])
+        prices = self._marks([g["instrument"] for g in open_legs])
         for g in open_legs:
             if prices.get(g["instrument"]):
                 g["seen"] = prices[g["instrument"]]          # the last price seen, for a paper square-off without one
@@ -1757,7 +1837,8 @@ class FnoAlgoEngine:
     def _send(self, algo: dict, leg: dict, side: str, quantity: int, intent: str) -> None:
         """Send ``quantity`` of a leg as LIMIT orders near the last price, split at the freeze quantity.
         Paper fills at once; a live order is recorded as pending. Raises OrderRejected."""
-        last = self._prices([leg["instrument"]]).get(leg["instrument"])
+        best = quotecheck.fill_price(self._quotes([leg["instrument"]]).get(leg["instrument"]), side)
+        last = best or self._prices([leg["instrument"]]).get(leg["instrument"])     # the ask to buy, the bid to sell
         buffer, tick = algo["limit_buffer_pct"] / 100, leg.get("tick") or 0.05
         if not last and algo["mode"] == "paper" and intent == "close" and same_day(algo) and leg.get("seen") \
                 and self._now().strftime("%H:%M") >= algo["exit_time"]:
@@ -1781,7 +1862,9 @@ class FnoAlgoEngine:
             size = min(quantity, biggest)
             order = {"exchange": leg["exchange"], "tradingsymbol": leg["tradingsymbol"], "side": side, "quantity": size,
                      "product": product, "order_type": "LIMIT", "price": price, "variety": "regular", "intent": intent}
-            placed = self.desk.auto_place(order, algo["mode"], source, allow_short=intent == "open" and side == "SELL")
+            # Paper fills where a real order would: at the ask for a buy, the bid for a sell (the last price without quotes).
+            placed = self.desk.auto_place(order, algo["mode"], source, allow_short=intent == "open" and side == "SELL",
+                                          fill_price=best or None)
             if algo["mode"] == "live":
                 leg["pending"].append({"order_id": str(placed.get("order_id")), "side": side, "quantity": size, "price": price,
                                        "intent": intent, "product": product,
@@ -1832,11 +1915,15 @@ class FnoAlgoEngine:
                         self._log(algo, f"Order {pending['order_id']} {status.lower()} with {filled} of "
                                         f"{pending['quantity']} filled ({row.get('status_message') or 'no reason given'}).")
                     continue
-                if now - placed > UNFILLED_AFTER:
+                wait = ENTRY_UNFILLED_AFTER if pending.get("intent") == "open" else UNFILLED_AFTER
+                if now - placed > wait and not pending.get("cancel_sent"):
                     with contextlib.suppress(KiteError):
                         self.desk.kite.cancel_order(pending["order_id"], "regular")
-                        self._log(algo, f"Order {pending['order_id']} unfilled after {UNFILLED_AFTER.seconds // 60} "
-                                        f"minutes; cancel sent. It is sent again at a new price.")
+                        pending["cancel_sent"] = True
+                        again = ("It is sent once more at the new price, then the entry is given up."
+                                 if pending.get("intent") == "open" else "It is sent again at a new price.")
+                        self._log(algo, f"Order {pending['order_id']} unfilled after {wait.seconds // 60 or wait.seconds} "
+                                        f"{'minutes' if wait.seconds >= 60 else 'seconds'}; cancel sent. {again}")
                 keep.append(pending)
             leg["pending"] = keep
 
