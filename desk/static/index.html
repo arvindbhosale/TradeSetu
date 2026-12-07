@@ -494,6 +494,11 @@
           <label>Limit price buffer % <input name="limit_buffer_pct" type="number" min="0.1" max="10" step="0.1" value="2"></label>
           <label>Margin % (sold options without a hedge, futures) <input name="margin_pct" type="number" min="5" max="50" step="0.5" value="12"></label>
         </div>
+        <div class="row">
+          <label>Skip entry if the gap between buyers and sellers is over (% of price) <input name="max_spread_pct" type="number" min="0.5" max="50" step="0.5" value="5"></label>
+          <label>Skip entry if that gap starts the trade down by over (% of maximum loss, 0 for no check) <input name="spread_cost_pct" type="number" min="0" max="100" step="5" value="25"></label>
+        </div>
+        <p class="hint">Before entering, the algo checks every leg's buyers and sellers, and that further-out options are cheaper. If prices look wrong it waits up to 5 minutes, then skips the day.</p>
         </details>
         <div class="row">
           <button type="button" id="fno-preview">Preview entry now</button>
