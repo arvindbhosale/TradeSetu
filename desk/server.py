@@ -46,6 +46,7 @@ from . import (
     charts,
     custom as custom_module,
     data,
+    deltaoptions,
     deltatrade,
     indicators,
     jobs as jobs_module,
@@ -353,6 +354,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     app.state.delta_public = DeltaClient()
     # Delta paper trading from the chart: Delta's public mark prices, rupees at the Settings rate.
     app.state.dpaper = DeltaPaper(home() / "delta_paper.json", lambda: app.state.delta_public, delta_algos.rate)
+    app.state.dopaper = deltaoptions.DeltaOptionsPaper(home() / "delta_options_paper.json",
+                                                      lambda: app.state.delta_public, delta_algos.rate)
     app.state.supervisor = supervisor
     app.state.reminder, app.state.remembered = reminder, remembered
     app.state.telegram_control = telegram_control
@@ -2126,6 +2129,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     paper_routes("cpaper", lambda: app.state.cpaper)
     paper_routes("fxpaper", lambda: app.state.fxpaper)
     paper_routes("dpaper", lambda: app.state.dpaper)
+    paper_routes("dopaper", lambda: app.state.dopaper)
 
     # -- orders from the chart (NSE/BSE): a buy with its stoploss and target, moved by dragging its lines ------
     app.state.chart_orders = chart_orders
@@ -2410,10 +2414,47 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             rows.append({"mode": mode, "booked_inr": round(sum(a["realised_inr"] for a in mine), 2),
                          "today_inr": round(sum(a["day_inr"] for a in mine), 2),
                          "trades": sum(len(a["trades"]) for a in mine), "algos": len(mine)})
-        book = app.state.dpaper.view()
-        chart_paper = {k: book.get(k) for k in ("equity", "pnl", "pnl_pct", "realized", "fees", "start")}
-        chart_paper["positions"] = len(book["positions"])
-        return {"rate": rate, "totals": rows, "algos": algos_now, "account": account, "chart_paper": chart_paper}
+        def summary(book):
+            out = {k: book.get(k) for k in ("equity", "pnl", "pnl_pct", "realized", "fees", "start")}
+            out["positions"] = len(book["positions"])
+            return out
+        return {"rate": rate, "totals": rows, "algos": algos_now, "account": account,
+                "chart_paper": summary(app.state.dpaper.view()), "options_paper": summary(app.state.dopaper.view())}
+
+    # -- Delta options: chain, payoff, paper and live orders ------------------------------------------------
+    @app.get("/api/delta/options/chain")
+    def delta_option_chain(underlying: str = "BTC", expiry: str = ""):
+        out = deltaoptions.chain(app.state.delta_public, underlying, expiry or None)
+        first = next((side["symbol"] for r in out["rows"] for side in (r["call"], r["put"]) if side), None)
+        try:
+            cv = app.state.delta_public.product(first)["contract_value"] if first else None
+        except DeltaError:
+            cv = None
+        return {**out, "rate": delta_algos.rate(), "contract_value": cv}
+
+    @app.post("/api/delta/options/payoff")
+    def delta_option_payoff(payload: dict):
+        body = body_of(payload)
+        try:
+            spot = float(body.get("spot"))
+        except (TypeError, ValueError):
+            raise ValueError("spot must be a number") from None
+        return {**deltaoptions.payoff(list(body.get("legs") or []), spot), "rate": delta_algos.rate()}
+
+    @app.post("/api/delta/options/order/preview")
+    def delta_option_preview(payload: dict):
+        return deltaoptions.preview(delta_algos.client(), body_of(payload), delta_algos.rate())
+
+    @app.post("/api/delta/options/order")
+    def delta_option_order(payload: dict):
+        """A real Delta option order (typed phrase required)."""
+        return deltaoptions.place(delta_algos.client(), body_of(payload), delta_algos.rate(),
+                                  bool(settings.get("live_enabled")))
+
+    @app.post("/api/delta/options/close")
+    def delta_option_close(payload: dict):
+        return deltaoptions.close(delta_algos.client(), str(body_of(payload).get("symbol", "")),
+                                  bool(settings.get("live_enabled")))
 
     @app.get("/api/delta/positions")
     def delta_positions():

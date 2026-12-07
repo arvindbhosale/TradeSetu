@@ -157,6 +157,15 @@ class PaperBook:
         return prices, rates
 
     # -- what is held and what is spoken for ------------------------------------------------------------------
+    # -- margin and fee: one rate for the whole book, unless a book needs its own (options) -----------------------
+    def _margin_frac(self, symbol: str, quantity: float, price: float) -> float:
+        """Margin held for a position of ``quantity`` (signed) at ``price``, as a fraction of its value."""
+        return self.margin_pct
+
+    def _fee_of(self, symbol: str, quantity: float, price: float, rate: float) -> float:
+        """The fee on a fill, in the account's currency."""
+        return quantity * price * rate * self.fee
+
     def _held(self, symbol: str) -> float:
         """Signed: above zero a long position, below zero a short one."""
         return self._state["positions"].get(symbol, {}).get("quantity", 0.0)
@@ -189,7 +198,7 @@ class PaperBook:
                 last = last if last is not None else p["avg"]
                 rate = rate if rate is not None else 0.0
             unrealized += (last - p["avg"]) * p["quantity"] * rate
-            margin += abs(p["quantity"]) * last * rate * self.margin_pct
+            margin += abs(p["quantity"]) * last * rate * self._margin_frac(symbol, p["quantity"], last)
         equity = self._state["cash"] + unrealized
         return {"equity": equity, "margin": margin, "unrealized": unrealized, "missing": missing,
                 "free": equity - margin - self._reserved_cash()}
@@ -283,7 +292,9 @@ class PaperBook:
             if notional < self.min_order:
                 raise PaperError(f"The order is worth {notional:,.2f} {self.account}; the smallest is "
                                  f"{self.min_order:,.0f} {self.account}.")
-            need = opening * price * rate * (self.margin_pct + self.fee)
+            signed = opening if side == "BUY" else -opening
+            need = (opening * price * rate * self._margin_frac(symbol, signed, price)
+                    + self._fee_of(symbol, opening, price, rate))
             if opening > EPS:
                 prices, rates = self._snapshot(set(self._state["positions"]))
                 free_cash = self._account_now(prices, rates)["free"]
@@ -337,7 +348,7 @@ class PaperBook:
             parts.append((quantity, None, "buy" if side == "BUY" else "short"))
         trades = []
         for part, realized_quote, action in parts:
-            fee = part * price * rate * self.fee
+            fee = self._fee_of(symbol, part, price, rate)
             realized = None if realized_quote is None else realized_quote * rate
             state["cash"] += (realized or 0.0) - fee
             state["realized"] += realized or 0.0
@@ -422,7 +433,8 @@ class PaperBook:
                 if last is None:
                     continue
                 loss = (p["avg"] - last) * p["quantity"] * rate
-                if loss > 0 and loss >= abs(p["quantity"]) * p["avg"] * rate * self.margin_pct * (1 - 1e-9):
+                held_margin = abs(p["quantity"]) * p["avg"] * rate * self._margin_frac(symbol, p["quantity"], p["avg"])
+                if loss > 0 and loss >= held_margin * (1 - 1e-9):
                     fills.extend(self._fill(symbol, "SELL" if p["quantity"] > 0 else "BUY", abs(p["quantity"]), last,
                                             "margin call", rate))
                     self._state["orders"] = [o for o in self._state["orders"] if o["symbol"] != symbol or not o["close"]]
@@ -532,7 +544,7 @@ class PaperBook:
                    "last": last, "error": got.get("error") or (None if rate is not None else f"no {info['quote']} rate")}
             if last is not None and rate is not None:
                 row["value"] = abs(p["quantity"]) * last * rate
-                row["margin"] = row["value"] * self.margin_pct
+                row["margin"] = row["value"] * self._margin_frac(symbol, p["quantity"], last)
                 row["unrealized"] = (last - p["avg"]) * p["quantity"] * rate
                 row["unrealized_pct"] = ((last / p["avg"] - 1) * 100 * (1 if p["quantity"] > 0 else -1)
                                          if p["avg"] else None)

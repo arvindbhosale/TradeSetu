@@ -145,7 +145,9 @@ class DeltaClient:
                "contract_type": raw.get("contract_type", ""), "state": raw.get("state", ""),
                "trading_status": raw.get("trading_status", ""), "description": raw.get("description", ""),
                "taker_fee": float(raw.get("taker_commission_rate") or 0.0005),
-               "max_leverage": _max_leverage(raw), "underlying": (raw.get("underlying_asset") or {}).get("symbol", "")}
+               "max_leverage": _max_leverage(raw), "underlying": (raw.get("underlying_asset") or {}).get("symbol", ""),
+               "strike": _num(raw.get("strike_price")),
+               "premium_fee_cap": _num((raw.get("product_specs") or {}).get("premium_commission_rate"))}
         if out["contract_value"] <= 0 or out["tick_size"] <= 0:
             raise DeltaError(f"Delta sent no contract size for {symbol}.", "bad_product")
         with self._lock:
@@ -160,6 +162,16 @@ class DeltaClient:
                for r in rows if r.get("symbol")]
         return sorted(out, key=lambda r: (FEATURED.index(r["symbol"]) if r["symbol"] in FEATURED else len(FEATURED),
                                           -r["turnover_usd"]))
+
+    def option_tickers(self, underlying: str, expiry: str | None = None) -> list[dict]:
+        """Every live call and put on ``underlying`` (BTC, ETH), or one expiry's (``expiry`` as DD-MM-YYYY)."""
+        query = {"contract_types": "call_options,put_options", "underlying_asset_symbols": underlying.upper()}
+        if expiry:
+            query["expiry_date"] = expiry
+        return self.request("GET", "/v2/tickers", query) or []
+
+    def ticker(self, symbol: str) -> dict:
+        return self.request("GET", f"/v2/tickers/{urllib.parse.quote(symbol.upper())}") or {}
 
     def price(self, symbol: str) -> float:
         """The mark price (Delta's fair price; stoplosses and liquidation use it)."""
@@ -228,6 +240,17 @@ class DeltaClient:
             "reduce_only": bool(reduce_only), "client_order_id": client_id[:32]}, auth=True) or {}
         return {"id": raw.get("id"), "state": raw.get("state", ""), "unfilled": int(raw.get("unfilled_size") or 0),
                 "average_price": _num(raw.get("average_fill_price"))}
+
+    def limit_order(self, product_id: int, side: str, size: int, price: float, client_id: str,
+                    reduce_only: bool = False) -> dict:
+        """A limit order that fills what it can at once and cancels the rest (immediate or cancel): for options,
+        whose order books are thin, so a market order could fill far from the price shown."""
+        raw = self.request("POST", "/v2/orders", body={
+            "product_id": product_id, "size": int(size), "side": side, "order_type": "limit_order",
+            "limit_price": _price_text(price), "time_in_force": "ioc", "reduce_only": bool(reduce_only),
+            "client_order_id": client_id[:32]}, auth=True) or {}
+        return {"id": raw.get("id"), "state": raw.get("state", ""), "unfilled": int(raw.get("unfilled_size") or 0),
+                "size": int(raw.get("size") or size), "average_price": _num(raw.get("average_fill_price"))}
 
     def bracket(self, product_id: int, stop: float | None, target: float | None) -> None:
         """Stoploss and target for the whole position, held by Delta (market orders when triggered, on the mark

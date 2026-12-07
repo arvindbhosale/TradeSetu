@@ -192,6 +192,7 @@
     if (name === "fno") { refreshFno(); if (!oc.underlyings.length) loadUnderlyings(); loadMarginUnderlyings(); refreshOptionPositions(); loadFutures(true); }
     if (name === "pnl") refreshPnl();
     if (name === "cryptopnl") refreshCryptoPnl();
+    if (name === "cryptoopt") refreshCryptoOptions();
     if (name === "indices") refreshIndices();
     try { history.replaceState(null, "", "#" + name); } catch (err) { /* not allowed in this frame */ }
     if (name === "trade") refreshTrade();
@@ -271,6 +272,7 @@
     renderBanner();
     Object.values(chartDesk.mods).forEach((mod) => { if (mod.modeChanged) mod.modeChanged(); });
     if (scalperTab.mod) scalperTab.mod.modeChanged(mode);
+    if (!$("#tab-cryptoopt").hidden) refreshCryptoOptions();
   }
   $$("#mode button").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
 
@@ -2111,6 +2113,7 @@
     const contract = () => { clearTimeout(timer); timer = setTimeout(loadDeltaContract, 400); };
     form.symbol.addEventListener("input", contract);
     ["budget", "leverage", "stop_loss_pct", "target_pct"].forEach((n) => form[n].addEventListener("input", paintDeltaSize));
+    form.instrument.addEventListener("change", paintDeltaInstrument);
     $("#dalgo-edit-cancel").addEventListener("click", () => resetDeltaForm());
     $("#dalgo-refresh").addEventListener("click", refreshDeltaAlgos);
     $("#dalgo-check").addEventListener("click", async (e) => {
@@ -2127,6 +2130,7 @@
       const body = { name: form.name.value, symbol: form.symbol.value.trim().toUpperCase(), strategy: form.strategy.value,
         strategy_params: readParams("#dalgo-params"), interval: form.interval.value, direction: form.direction.value,
         mode: form.mode.value, budget: Number(form.budget.value), leverage: Number(form.leverage.value),
+        instrument: form.instrument.value, option_offset: Number(form.option_offset.value), option_min_hours: Number(form.option_min_hours.value),
         stop_loss_pct: Number(form.stop_loss_pct.value || 0), target_pct: Number(form.target_pct.value || 0),
         day_loss_limit: Number(form.day_loss_limit.value || 0) };
       busy(button, true, dalgo.editing ? "Saving…" : "Creating…");
@@ -2158,8 +2162,22 @@
     paintDeltaSize();
   }
 
+  function paintDeltaInstrument() {
+    const form = $("#form-dalgo"), option = form.instrument.value === "option";
+    document.querySelectorAll(".dalgo-opt").forEach((el) => { el.hidden = !option; });
+    form.leverage.disabled = option;
+    form.stop_loss_pct.max = option ? "90" : "50"; form.target_pct.max = option ? "1000" : "500";
+    paintDeltaSize();
+  }
+
   function paintDeltaSize() {
     const form = $("#form-dalgo"), c = dalgo.contract;
+    if (form.instrument.value === "option") {
+      $("#dalgo-size").textContent = `Each trade spends up to ${rupees(Number(form.budget.value || 0))} on option premium (contracts of ${c && c.underlying === "ETH" ? "0.01 ETH" : "0.001 BTC"} are bought at the ask; the count depends on the premium then).`;
+      const stop = Number(form.stop_loss_pct.value || 0), target = Number(form.target_pct.value || 0), budget = Number(form.budget.value || 0);
+      $("#dalgo-risk").textContent = (stop ? `Stoploss ${stop}% of the premium is about ${rupees(budget * stop / 100)} plus fees. ` : "No stoploss: the whole premium can be lost. ") + (target ? `Target ${target}% is about ${rupees(budget * target / 100)}.` : "");
+      return;
+    }
     if (!c) return;
     const lev = Math.max(1, Number(form.leverage.value || 1)), budget = Number(form.budget.value || 0);
     const n = Math.floor((budget / c.inr_rate) * lev / c.one_contract_usd + 1e-9);
@@ -2185,7 +2203,7 @@
     host.replaceChildren(...notes, ...data.algos.map((a) => {
       const act = (label, action, cls) => h("button", { class: cls || null, type: "button", text: label, onclick: (e) => deltaAction(a, action, e.target) });
       const blocked = /^Blocked/.test(a.status);
-      const pos = a.position ? `${a.position > 0 ? "Long" : "Short"} ${Math.abs(a.position)} contract(s) at ${usd(a.entry_price, 4)} since ${a.entry_at} IST` +
+      const pos = a.position ? `${a.held ? `Holding ${Math.abs(a.position)} ${a.held}` : `${a.position > 0 ? "Long" : "Short"} ${Math.abs(a.position)} contract(s)`} at ${usd(a.entry_price, 4)} since ${a.entry_at} IST` +
         (a.stop ? ` · Stoploss ${usd(a.stop, 4)}` : "") + (a.target ? ` · Target ${usd(a.target, 4)}` : "") + (a.mode === "live" && a.position ? (a.bracket ? " · on Delta" : " · watched by the app") : "") : "flat";
       return h("div", { class: "algo" },
         h("div", { class: "head" },
@@ -2199,7 +2217,7 @@
             !a.enabled && a.position && a.mode === "paper" ? act("Clear position", "clear") : null,
             !a.position ? act("Delete", "delete") : null)),
         h("dl", { class: "kv" },
-          h("dt", { text: "Trades" }), h("dd", { text: `${a.strategy_name} on ${a.symbol}, ${a.interval} candles · ${DIRECTION_WORDS[a.direction]} · ${rupees(a.budget)} margin at ${a.leverage}x` }),
+          h("dt", { text: "Trades" }), h("dd", { text: a.instrument === "option" ? `${a.strategy_name} on ${a.symbol}, ${a.interval} candles · buys ${a.direction === "long" ? "calls" : a.direction === "short" ? "puts" : "calls and puts"} (${a.option_offset ? `${Math.abs(a.option_offset)} ${a.option_offset > 0 ? "out of" : "in"} the money` : "ATM"}, expiry ${a.option_min_hours}h+ away) · ${rupees(a.budget)} a trade` : `${a.strategy_name} on ${a.symbol}, ${a.interval} candles · ${DIRECTION_WORDS[a.direction]} · ${rupees(a.budget)} margin at ${a.leverage}x` }),
           h("dt", { text: "Exit rules" }), h("dd", { text: [a.stop_loss_pct ? `Stoploss ${a.stop_loss_pct}%` : "no Stoploss", a.target_pct ? `Target ${a.target_pct}%` : "no Target", a.day_loss_limit ? `daily loss limit ${rupees(a.day_loss_limit)}` : null].filter(Boolean).join(" · ") }),
           h("dt", { text: "Position" }), h("dd", { text: pos }),
           h("dt", { text: "P&L" }), h("dd", { text: `${rupees(a.realised_inr)} booked (${a.trades.length} trade(s)), today ${rupees(a.day_inr)}, after fees, at ₹${data.inr_rate} a dollar` })),
@@ -2217,6 +2235,8 @@
     const form = $("#form-dalgo");
     dalgo.editing = a.id;
     for (const k of ["name", "symbol", "interval", "direction", "mode", "budget", "leverage", "stop_loss_pct", "target_pct", "day_loss_limit"]) form[k].value = a[k];
+    form.instrument.value = a.instrument || "future"; form.option_offset.value = String(a.option_offset || 0); form.option_min_hours.value = String(a.option_min_hours || 12);
+    paintDeltaInstrument();
     form.strategy.value = a.strategy; form.strategy.dispatchEvent(new Event("change"));
     Object.entries(a.params || {}).forEach(([k, v]) => { const el = form.querySelector(`[name="p_${k}"]`); if (el) el.value = v; });
     $("#dalgo-editing").hidden = false; $("#dalgo-editing span").textContent = `Editing “${a.name}”`;
@@ -2228,7 +2248,7 @@
     let body;
     if (action === "start" && a.mode === "live") {
       const phrase = `ARM LIVE ${a.name.toUpperCase().split(/\s+/).join(" ")}`;
-      const typed = window.prompt(`This algo will place LIVE orders on Delta Exchange with real money, by itself: ${a.symbol}, ${rupees(a.budget)} margin at ${a.leverage}x leverage.\n\nType  ${phrase}  to start it.`);
+      const typed = window.prompt(`This algo will place LIVE orders on Delta Exchange with real money, by itself: ${a.instrument === "option" ? `${a.symbol.replace("USD", "")} options, up to ${rupees(a.budget)} of premium a trade` : `${a.symbol}, ${rupees(a.budget)} margin at ${a.leverage}x leverage`}.\n\nType  ${phrase}  to start it.`);
       if (typed == null) return;
       body = { phrase: typed };
     }
@@ -2311,6 +2331,180 @@
         out.trades.slice().reverse(), ""))) : h("p", { class: "hint", text: "No trades in this period." })].filter(Boolean));
   }
 
+  // -- Crypto options on Delta: chain, payoff, quick trades and positions (paper or live by the desk's mode) --------
+  const copt = { chain: null, legs: [], busy: false };
+  const coptLive = () => state.mode === "live";
+  const coptMsg = (text, bad) => { const el = $("#copt-msg"); el.textContent = text; el.className = bad ? "error" : "hint"; };
+  const optName = (s) => { const m = /^([CP])-([A-Z]+)-(\d+(?:\.\d+)?)-(\d\d)(\d\d)(\d\d)$/.exec(s || ""); return m ? `${m[2]} ${Number(m[3]).toLocaleString("en-US")} ${m[1] === "C" ? "Call" : "Put"} ${m[4]}/${m[5]}` : s; };
+
+  async function refreshCryptoOptions(keepExpiry = true) {
+    const pill = $("#copt-mode");
+    pill.textContent = coptLive() ? "LIVE · real money on Delta" : "Paper · practice money";
+    pill.className = "pill " + (coptLive() ? "bad" : "");
+    const query = new URLSearchParams({ underlying: $("#copt-under").value });
+    if (keepExpiry && $("#copt-expiry").value) query.set("expiry", $("#copt-expiry").value);
+    try { copt.chain = await api("/delta/options/chain?" + query); }
+    catch (err) { showError("#copt-error", err); return; }
+    showError("#copt-error", null);
+    const c = copt.chain;
+    $("#copt-expiry").replaceChildren(...c.expiries.map((e) => h("option", { value: e, text: new Date(e + "T12:00:00Z").toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }), selected: e === c.expiry || null })));
+    $("#copt-info").textContent = `Spot ${usd(c.spot, 2)} · ATM ${c.atm != null ? c.atm.toLocaleString("en-US") : "–"} · expires 17:30 IST, in ${c.hours_left < 48 ? c.hours_left.toFixed(1) + " hours" : (c.hours_left / 24).toFixed(1) + " days"} · ₹${c.rate} a dollar`;
+    renderOptionChain();
+    renderOptionLegs();
+    refreshCoptPositions();
+  }
+
+  function renderOptionChain() {
+    const c = copt.chain;
+    const near = c.rows.filter((r) => c.atm == null || Math.abs(r.strike - c.atm) <= c.spot * 0.15);
+    const price = (side, which, kind, strike) => {
+      const v = side && side[which];
+      if (!v) return "–";
+      return h("button", { type: "button", class: "linkish copt-price " + (which === "ask" ? "pos" : "neg"), text: v.toLocaleString("en-US", { maximumFractionDigits: 2 }),
+        title: `${which === "ask" ? "Buy" : "Sell"} ${optName(side.symbol)} at ${v}`, onclick: () => addOptionLeg(which === "ask" ? "buy" : "sell", kind, strike, side) });
+    };
+    const g = (v, dp = 2) => (v == null ? "–" : v.toFixed(dp));
+    const cols = [
+      { label: "Call OI", get: (r) => (r.call ? r.call.oi : null), num: true }, { label: "IV", get: (r) => (r.call ? g(r.call.iv, 1) : null), num: true },
+      { label: "Delta", get: (r) => (r.call ? g(r.call.delta) : null), num: true }, { label: "Bid", get: (r) => price(r.call, "bid", "C", r.strike), num: true },
+      { label: "Ask", get: (r) => price(r.call, "ask", "C", r.strike), num: true },
+      { label: "Strike", get: (r) => h("strong", { text: r.strike.toLocaleString("en-US") + (r.strike === c.atm ? " ATM" : "") }), num: true },
+      { label: "Bid", get: (r) => price(r.put, "bid", "P", r.strike), num: true }, { label: "Ask", get: (r) => price(r.put, "ask", "P", r.strike), num: true },
+      { label: "Delta", get: (r) => (r.put ? g(r.put.delta) : null), num: true }, { label: "IV", get: (r) => (r.put ? g(r.put.iv, 1) : null), num: true },
+      { label: "Put OI", get: (r) => (r.put ? r.put.oi : null), num: true }];
+    $("#copt-chain").replaceChildren(table(cols, near, "No strikes for this expiry."));
+  }
+
+  function addOptionLeg(side, kind, strike, quote) {
+    const premium = side === "buy" ? quote.ask : quote.bid;
+    copt.legs.push({ symbol: quote.symbol, side, kind, strike, premium, contracts: Math.max(1, Math.round(Number($("#copt-qty").value) || 1)) });
+    renderOptionLegs();
+  }
+
+  async function renderOptionLegs() {
+    const c = copt.chain, cv = (c && c.contract_value) || 0.001;
+    $("#copt-legs").replaceChildren(table([
+      { label: "Option", get: (l) => optName(l.symbol) }, { label: "Side", get: (l) => (l.side === "buy" ? "Buy" : "Sell"), tone: (l) => (l.side === "buy" ? "pos" : "neg") },
+      { label: "Contracts", get: (l, i) => { const inp = h("input", { type: "number", min: "1", step: "1", value: String(l.contracts), style: "width:6em" }); inp.addEventListener("change", () => { l.contracts = Math.max(1, Math.round(Number(inp.value) || 1)); renderOptionLegs(); }); return inp; } },
+      { label: "Premium ($)", get: (l) => l.premium, num: true },
+      { label: "", get: (l) => h("button", { type: "button", class: "linkish", text: "Remove", onclick: () => { copt.legs.splice(copt.legs.indexOf(l), 1); renderOptionLegs(); } }) }],
+    copt.legs, "Press a Bid or Ask in the chain to add an option."));
+    $("#copt-place").disabled = !copt.legs.length;
+    if (!copt.legs.length || !c) { $("#copt-pay").replaceChildren(); $("#copt-pay-tiles").replaceChildren(); return; }
+    let out;
+    try { out = await api("/delta/options/payoff", { method: "POST", body: { spot: c.spot, legs: copt.legs.map((l) => ({ ...l, coins: l.contracts * cv })) } }); }
+    catch (err) { $("#copt-pay").replaceChildren(h("p", { class: "error", text: err.message })); return; }
+    const inr = (v) => (v == null ? "Unlimited" : rupees(v * out.rate));
+    const tile = (label, value, cls) => h("div", { class: "tile" }, h("div", { class: "k", text: label }), h("div", { class: "v " + (cls || ""), text: value }));
+    $("#copt-pay-tiles").replaceChildren(
+      tile(out.net_premium >= 0 ? "Premium received" : "Premium paid", rupees(Math.abs(out.net_premium) * out.rate)),
+      tile("Max profit", inr(out.max_profit), "pos"), tile("Max loss", inr(out.max_loss), "neg"),
+      tile("Breakeven", out.breakevens.length ? out.breakevens.map((b) => usd(b, 0)).join(" / ") : "–"));
+    $("#copt-pay").replaceChildren(payoffSvg(out.curve, c.spot, out.rate));
+  }
+
+  function payoffSvg(curve, spot, rate) {
+    const W = 600, H = 180, ns = "http://www.w3.org/2000/svg";
+    const xs = curve.map((p) => p.price), ys = curve.map((p) => p.pnl);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), lo = Math.min(0, ...ys), hi = Math.max(0, ...ys), span = hi - lo || 1;
+    const x = (v) => ((v - x0) / (x1 - x0 || 1)) * W, y = (v) => H - ((v - lo) / span) * H;
+    const svg = document.createElementNS(ns, "svg");
+    const attrs = (el, a) => { Object.entries(a).forEach(([k, v]) => el.setAttribute(k, String(v))); return el; };
+    attrs(svg, { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", class: "equity-svg", role: "img", "aria-label": "Profit and loss at expiry" });
+    svg.append(attrs(document.createElementNS(ns, "line"), { x1: 0, x2: W, y1: y(0), y2: y(0), stroke: "currentColor", "stroke-opacity": 0.3 }));
+    svg.append(attrs(document.createElementNS(ns, "line"), { x1: x(spot), x2: x(spot), y1: 0, y2: H, stroke: "currentColor", "stroke-dasharray": "4 4", "stroke-opacity": 0.5, "vector-effect": "non-scaling-stroke" }));
+    svg.append(attrs(document.createElementNS(ns, "polyline"), { points: curve.map((p) => `${x(p.price).toFixed(1)},${y(p.pnl).toFixed(1)}`).join(" "),
+      fill: "none", stroke: "var(--accent, #3b5bdb)", "stroke-width": 2, "vector-effect": "non-scaling-stroke" }));
+    const cap = h("p", { class: "hint", text: `At expiry, from ${usd(x0, 0)} to ${usd(x1, 0)} (dashed line: spot now). Best ${rupees(hi * rate)}, worst ${rupees(lo * rate)} in this range, before fees.` });
+    return h("div", {}, svg, cap);
+  }
+
+  /** Send one option order: paper straight away, live after Delta's price and the typed phrase. */
+  async function sendOption(leg, stop, target) {
+    const body = { symbol: leg.symbol, side: leg.side, contracts: leg.contracts, stop, target };
+    if (!coptLive()) {
+      const r = await api("/dopaper/order", { method: "POST", body: { ...body, side: leg.side === "buy" ? "BUY" : "SHORT", type: "MARKET" } });
+      return `Paper: ${leg.side === "buy" ? "bought" : "sold"} ${leg.contracts} ${optName(leg.symbol)} at ${usd(r.trade.price)}${r.bracket ? ", stoploss/target set" : ""}.`;
+    }
+    const p = await api("/delta/options/order/preview", { method: "POST", body });
+    const typed = window.prompt(`REAL order on Delta: ${p.side === "buy" ? "Buy" : "Sell"} ${p.contracts} ${optName(p.symbol)} at ${usd(p.price)} (premium ${rupees(p.premium_inr)}, fee about ${rupees(p.fee_inr, 2)})`
+      + `${p.stop ? `, stoploss ${usd(p.stop)}` : ""}${p.target ? `, target ${usd(p.target)}` : ""}.${p.side === "sell" ? "\n\nSelling an option can lose far more than the premium; Delta holds margin for it." : ""}\n\nType  ${p.phrase}  to send.`);
+    if (typed == null) return "Cancelled.";
+    const r = await api("/delta/options/order", { method: "POST", body: { ...body, confirm: typed } });
+    return `Delta: ${r.filled} of ${r.contracts} ${optName(r.symbol)} ${r.side === "buy" ? "bought" : "sold"} at up to ${usd(r.price)}.${r.warning ? " " + r.warning : ""}`;
+  }
+
+  async function quickOption(side, kind) {
+    const c = copt.chain;
+    if (!c || c.atm == null) { coptMsg("Load the chain first.", true); return; }
+    const i = c.rows.findIndex((r) => r.strike === c.atm) + Number($("#copt-offset").value) * (kind === "C" ? 1 : -1);
+    const row = c.rows[i], quote = row && (kind === "C" ? row.call : row.put);
+    if (!quote) { coptMsg("No such strike in this expiry.", true); return; }
+    const premium = side === "buy" ? quote.ask : quote.bid;
+    if (!premium) { coptMsg(`Nobody is quoting a ${side === "buy" ? "sale" : "bid"} for ${optName(quote.symbol)} now.`, true); return; }
+    const sl = Number($("#copt-sl").value) || 0, tp = Number($("#copt-tp").value) || 0, s = side === "buy" ? 1 : -1;
+    const round = (v) => Math.round(v * 10) / 10;
+    const stop = sl ? round(premium * (1 - s * sl / 100)) : null, target = tp ? round(premium * (1 + s * tp / 100)) : null;
+    const leg = { symbol: quote.symbol, side, kind, strike: row.strike, premium, contracts: Math.max(1, Math.round(Number($("#copt-qty").value) || 1)) };
+    try { coptMsg(await sendOption(leg, stop && stop > 0 ? stop : null, target && target > 0 ? target : null), false); }
+    catch (err) { coptMsg("Not done: " + err.message, true); }
+    refreshCoptPositions();
+  }
+
+  async function placeOptionLegs() {
+    if (!copt.legs.length) return;
+    const done = [];
+    for (const leg of copt.legs) {
+      try { done.push(await sendOption(leg, null, null)); }
+      catch (err) { done.push(`${optName(leg.symbol)}: not done (${err.message}). Stopped here; later options were not sent.`); break; }
+    }
+    coptMsg(done.join(" "), done.some((d) => d.includes("not done")));
+    refreshCoptPositions();
+  }
+
+  async function refreshCoptPositions() {
+    const host = $("#copt-positions");
+    if (!coptLive()) {
+      let book;
+      try { book = await api("/dopaper"); } catch (err) { host.replaceChildren(h("p", { class: "error", text: err.message })); return; }
+      const close = (p) => h("button", { type: "button", text: "Close", onclick: async () => {
+        try { await api("/dopaper/order", { method: "POST", body: { symbol: p.symbol, side: p.side === "long" ? "SELL" : "BUY", type: "MARKET", quantity: p.quantity } }); coptMsg(`Paper: closed ${optName(p.symbol)}.`, false); }
+        catch (err) { coptMsg("Not done: " + err.message, true); }
+        refreshCoptPositions();
+      } });
+      host.replaceChildren(
+        h("p", { class: "hint", text: `Paper book: value ${rupees(book.equity)}, P&L ${rupees(book.pnl)}, fees ${rupees(book.fees)}, free ${rupees(book.free_cash)}. This practice book is for options only (₹1 lakh to start).` }),
+        table([{ label: "Option", get: (p) => optName(p.symbol) }, { label: "Side", get: (p) => (p.side === "long" ? "Bought" : "Sold"), tone: (p) => (p.side === "long" ? "pos" : "neg") },
+          { label: "Size (coins)", get: (p) => p.quantity, num: true }, { label: "Average", get: (p) => usd(p.avg), num: true }, { label: "Mark", get: (p) => usd(p.last), num: true },
+          { label: "Open P&L", get: (p) => rupees(p.unrealized), num: true, tone: (p) => tone(p.unrealized) }, { label: "Margin", get: (p) => rupees(p.margin), num: true }, { label: "", get: close }],
+        book.positions, "No paper option positions."));
+      return;
+    }
+    let out;
+    try { out = await api("/delta/positions"); } catch (err) { host.replaceChildren(h("p", { class: "error", text: err.message })); return; }
+    const mine = (out.positions || []).filter((p) => /^[CP]-/.test(p.symbol));
+    const close = (p) => h("button", { type: "button", class: "danger", text: "Close", onclick: async () => {
+      if (window.prompt(`Close your LIVE ${optName(p.symbol)} position (${p.size} contracts) on Delta at the best price now?\n\nType  CLOSE  to send.`) !== "CLOSE") return;
+      try { const r = await api("/delta/options/close", { method: "POST", body: { symbol: p.symbol } }); coptMsg(`Delta: closed ${r.closed} contracts${r.left ? `, ${r.left} did not fill and are still open` : ""}.`, !!r.left); }
+      catch (err) { coptMsg("Not done: " + err.message, true); }
+      refreshCoptPositions();
+    } });
+    host.replaceChildren(...[out.error ? h("p", { class: "error", text: out.error }) : null, !out.keys ? h("p", { class: "hint", text: "No Delta API key saved (Settings → Delta Exchange India)." }) : null,
+      table([{ label: "Option", get: (p) => optName(p.symbol) }, { label: "Contracts", get: (p) => p.size, num: true, tone: (p) => tone(p.size) },
+        { label: "Entry", get: (p) => usd(p.entry_price), num: true }, { label: "Mark", get: (p) => usd(p.mark), num: true },
+        { label: "Open P&L", get: (p) => rupees(p.open_inr), num: true, tone: (p) => tone(p.open_inr) }, { label: "Margin", get: (p) => rupees(p.margin_inr), num: true }, { label: "", get: close }],
+      mine, "No live option positions on Delta.")].filter(Boolean));
+  }
+
+  function startCryptoOptions() {
+    $("#copt-refresh").addEventListener("click", () => refreshCryptoOptions());
+    $("#copt-under").addEventListener("change", () => { copt.legs = []; refreshCryptoOptions(false); });
+    $("#copt-expiry").addEventListener("change", () => { copt.legs = []; refreshCryptoOptions(); });
+    $("#copt-clear").addEventListener("click", () => { copt.legs = []; renderOptionLegs(); });
+    $("#copt-place").addEventListener("click", () => placeOptionLegs());
+    document.querySelectorAll("[data-quick]").forEach((b) => b.addEventListener("click", () => { const [side, kind] = b.dataset.quick.split(" "); quickOption(side, kind); }));
+  }
+
   async function refreshCryptoPnl() {
     let out;
     try { out = await api("/delta/pnl"); } catch (err) { showError("#cpnl-error", err); return; }
@@ -2323,6 +2517,7 @@
       tile("Live algos booked", rupees(by.live.booked_inr), tone(by.live.booked_inr)), tile("Live today", rupees(by.live.today_inr), tone(by.live.today_inr)),
       tile("Paper algos booked", rupees(by.paper.booked_inr), tone(by.paper.booked_inr)), tile("Paper today", rupees(by.paper.today_inr), tone(by.paper.today_inr)),
       out.chart_paper && out.chart_paper.pnl != null ? tile(`Chart paper P&L (${out.chart_paper.positions} open)`, rupees(out.chart_paper.pnl), tone(out.chart_paper.pnl)) : null,
+      out.options_paper && out.options_paper.pnl != null ? tile(`Options paper P&L (${out.options_paper.positions} open)`, rupees(out.options_paper.pnl), tone(out.options_paper.pnl)) : null,
       acc && !acc.error ? tile("Delta wallet", rupees(acc.balance_inr)) : null, acc && !acc.error ? tile("Free margin", rupees(acc.available_inr)) : null].filter(Boolean));
     const host = $("#cpnl-account");
     if (!acc) host.replaceChildren(h("p", { class: "hint", text: "No Delta API key saved. Add it in Settings → Delta Exchange India to see the account here." }));
@@ -6313,7 +6508,7 @@
     bta.start.value = iso(month); bta.end.value = today; bta.end.max = today;
     $("#form-order").product.value = state.app.settings.product;
     $("#form-order").risk_pct.value = state.app.settings.risk_per_trade_pct;
-    fillSettings(); setMode("paper"); startSectors(); startCharts(); startSecurity(); startOptimiser(); startPairs(); startSignalTest(); startPriceAlerts(); startAiScan(); startOptionsBacktest(); startPrevdayBacktest(); startEmaRetestBacktest(); startFuturesBacktest(); startStructures(); startPortfolios(); startScreens(); startOptionChain(); startMarginCalc(); startAlgos(); startFnoAlgos(); startDeltaAlgos(); startDeltaBacktest(); startBuilder(); startScanner(); startGtt(); startMarketTools(); renderTheme(); startTicker();
+    fillSettings(); setMode("paper"); startSectors(); startCharts(); startSecurity(); startOptimiser(); startPairs(); startSignalTest(); startPriceAlerts(); startAiScan(); startOptionsBacktest(); startPrevdayBacktest(); startEmaRetestBacktest(); startFuturesBacktest(); startStructures(); startPortfolios(); startScreens(); startOptionChain(); startMarginCalc(); startAlgos(); startFnoAlgos(); startDeltaAlgos(); startDeltaBacktest(); startCryptoOptions(); startBuilder(); startScanner(); startGtt(); startMarketTools(); renderTheme(); startTicker();
     syncSharedDates(); showBacktestPane($("#bt-what").value);
     if (state.app.hosted) { $("#logout").hidden = false; $("#logout-2").hidden = false; $("#logout").title = "Signed in as " + state.app.user; }
     const wanted = location.hash.slice(1);        // an app shortcut or a reload opens the same section
