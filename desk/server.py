@@ -18,7 +18,7 @@ import random
 import re
 import secrets
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -117,6 +117,7 @@ from .openpeaks import OpenPeaks
 from .optimiser import OBJECTIVES, optimise
 from .orderflow import OrderFlow
 from .orderwins import OrderWins
+from .overnightbuy import OvernightBuy
 from .passkeys import PasskeyError, Passkeys, relying_party
 from .prevday import PrevDayWatch
 from .scalper import Scalper
@@ -265,6 +266,23 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
 
     emaretest_watch = EmaRetestWatch(scalper, index_candles, path=desk.ledger.path.parent / "emaretest.json")
     algos.extra_ticks.append(emaretest_watch.tick)
+
+    def vix_closes():
+        """India VIX daily closes (date, close), oldest first: Kite first, else Yahoo."""
+        today = market.now_ist().date()
+        start, end = (today - timedelta(days=14)).isoformat(), today.isoformat()
+        frame = None
+        if kite.connected:
+            with contextlib.suppress(KiteError, data.NoData):
+                frame = _kite_range_raw(kite, "NSE:INDIA VIX", "1d", start, end)
+        if frame is None or not len(frame):
+            frame = data.bars_for("^INDIAVIX", "1d", start, end, fetch=fetch)
+        return [(stamp.date(), float(close)) for stamp, close in frame["Close"].dropna().items()]
+
+    overnight_buy = OvernightBuy(scalper, vix_closes, path=desk.ledger.path.parent / "overnightbuy.json")
+    desk.algo_claims = lambda instrument, source, mode: (fno_algos.claimed(instrument, source, mode)
+                                                         + scalper.claimed(instrument, source, mode)
+                                                         + overnight_buy.claimed(instrument, source, mode))
     # Order flow (estimate): records the futures in its list from the stream while the market is open.
     order_flow = OrderFlow(stream, derivatives, desk.ledger.path.parent / "orderflow")
     algos.extra_ticks.append(order_flow.tick)
@@ -361,6 +379,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     app.state.telegram_control = telegram_control
     app.state.order_wins = order_wins
     app.state.stream, app.state.scalper = stream, scalper
+    app.state.overnight_buy = overnight_buy
     app.state.structure_watch = structure_watch
 
     def _secure(request: Request) -> bool:
@@ -1666,6 +1685,18 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     @app.post("/api/scalper/prevday/skip")
     def scalper_prevday_skip(payload: dict | None = None):
         return prevday_watch.skip()
+
+    @app.get("/api/overnight-buy")
+    def overnight_buy_view():
+        return overnight_buy.view()
+
+    @app.put("/api/overnight-buy")
+    def overnight_buy_settings(payload: dict):
+        return {"settings": overnight_buy.set_settings(body_of(payload))}
+
+    @app.post("/api/overnight-buy/exit")
+    def overnight_buy_exit(payload: dict):
+        return overnight_buy.exit_now(str(body_of(payload).get("id") or ""))
 
     @app.get("/api/scalper/emaretest")
     def scalper_emaretest(mode: str = "paper"):
