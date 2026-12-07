@@ -18,6 +18,13 @@ clock, paper or live.
   algo compares its position with Delta's on every check, and stops if they differ.
 
 Paper fills at the mark price and pays Delta's taker fee plus 18% GST. Funding payments are not simulated.
+
+**Options instead of the future** (``instrument`` "option"): the signal still comes from the perpetual's candles, but a
+Buy signal buys a call and a Sell signal buys a put (options are only bought here, never written). The option is the
+nearest expiry at least ``option_min_hours`` away, at the ATM strike or ``option_offset`` strikes out of the money.
+Contracts = budget ÷ rupee rate ÷ (premium × coins per contract): the whole budget is the most it can lose. Stoploss
+and target are % of the premium. Live orders are limit orders at the best ask (buying) or bid (selling) that fill at
+once or cancel, because option books are thin. A held option is sold an hour before it expires.
 """
 from __future__ import annotations
 
@@ -34,7 +41,7 @@ from pathlib import Path
 import pandas as pd
 
 from . import data, market
-from .delta import RESOLUTIONS, DeltaClient, DeltaError, round_tick
+from .delta import RESOLUTIONS, DeltaClient, DeltaError, _num, round_tick
 from .settings import home
 
 logger = logging.getLogger(__name__)
@@ -58,7 +65,9 @@ _BLANK = {
     "target": None, "bracket": False, "last_bar": None, "last_signal": None, "next_check": 0.0, "status": "Stopped",
     "log": [], "trades": [], "realised_usd": 0.0, "day": None, "day_usd": 0.0, "day_stopped": None,
     "exit_requested": False, "blocked": None, "leverage_set": None, "since_us": 0,
+    "instrument": "future", "option_offset": 0, "option_min_hours": 12, "held": None, "spot": None,
 }
+OPTION_EXIT_HOURS = 1.0                # sell a held option this long before it expires
 
 
 class DeltaAlgos:
@@ -162,20 +171,32 @@ class DeltaAlgos:
         leverage = _number(raw.get("leverage", 5), "Leverage", 1, MAX_LEVERAGE)
         if leverage != int(leverage):
             raise DeltaAlgoError("Leverage must be a whole number.")
-        stop = _number(raw.get("stop_loss_pct") or 0, "Stoploss %", 0, 50)
-        target = _number(raw.get("target_pct") or 0, "Target %", 0, 500)
+        instrument = str(raw.get("instrument") or "future")
+        if instrument not in ("future", "option"):
+            raise DeltaAlgoError("Trade must be the future or options.")
+        option = instrument == "option"
+        stop = _number(raw.get("stop_loss_pct") or 0, "Stoploss %", 0, 90 if option else 50)
+        target = _number(raw.get("target_pct") or 0, "Target %", 0, 1000 if option else 500)
         day_limit = _number(raw.get("day_loss_limit") or 0, "Daily loss limit (₹)", 0, 1e8)
-        if stop and leverage * stop >= 100:
+        offset = _number(raw.get("option_offset") or 0, "Strikes from ATM", -3, 3) if option else 0
+        min_hours = _number(raw.get("option_min_hours") or 12, "Hours to expiry at least", 2, 24 * 30) if option else 12
+        if option and offset != int(offset):
+            raise DeltaAlgoError("Strikes from ATM must be a whole number.")
+        if option and symbol not in ("BTCUSD", "ETHUSD"):
+            raise DeltaAlgoError("Delta has options on BTC and ETH: pick BTCUSD or ETHUSD for the signal.")
+        if not option and stop and leverage * stop >= 100:
             raise DeltaAlgoError(f"A {stop:g}% stoploss at {leverage:g}x leverage loses the whole margin before it "
                                  f"triggers: Delta would liquidate first. Lower the stoploss or the leverage.")
         if mode == "live":
             for other in self._algos.values():
-                if other["id"] != own_id and other["mode"] == "live" and other["symbol"] == symbol:
+                if (other["id"] != own_id and other["mode"] == "live" and other["symbol"] == symbol
+                        and not option and other.get("instrument", "future") == "future"):
                     raise DeltaAlgoError(f"The live algo “{other['name']}” already trades {symbol}. Delta keeps one "
                                          f"position per contract, so two live algos on it would trade each other's.")
         return {"name": name, "symbol": symbol, "strategy": strategy.key, "strategy_name": strategy.name,
                 "params": params, "interval": interval, "direction": direction, "mode": mode, "budget": budget,
-                "leverage": int(leverage), "stop_loss_pct": stop, "target_pct": target, "day_loss_limit": day_limit}
+                "leverage": int(leverage), "stop_loss_pct": stop, "target_pct": target, "day_loss_limit": day_limit,
+                "instrument": instrument, "option_offset": int(offset), "option_min_hours": min_hours}
 
     def create(self, raw: dict) -> dict:
         with self._lock:
@@ -193,7 +214,8 @@ class DeltaAlgos:
         with self._lock:
             algo = self.get(algo_id)
             cfg = self._config(raw, own_id=algo_id)
-            if algo["position"] and (cfg["symbol"] != algo["symbol"] or cfg["mode"] != algo["mode"]):
+            if algo["position"] and (cfg["symbol"] != algo["symbol"] or cfg["mode"] != algo["mode"]
+                                     or cfg["instrument"] != algo.get("instrument", "future")):
                 raise DeltaAlgoError("Close the position before changing the contract or the mode.")
             if algo["enabled"] and algo["mode"] == "live":
                 raise DeltaAlgoError("Stop the live algo before editing it.")
@@ -209,8 +231,14 @@ class DeltaAlgos:
 
     @staticmethod
     def _summary(algo: dict) -> str:
-        parts = [f"{algo['strategy_name']} on {algo['symbol']} {algo['interval']}", DIRECTIONS[algo["direction"]],
-                 f"₹{algo['budget']:,.0f} margin at {algo['leverage']}x"]
+        if algo.get("instrument") == "option":
+            where = "ATM" if not algo["option_offset"] else f"{abs(algo['option_offset'])} strike(s) {'out of' if algo['option_offset'] > 0 else 'in'} the money"
+            parts = [f"{algo['strategy_name']} on {algo['symbol']} {algo['interval']}",
+                     f"buys {where} {'calls' if algo['direction'] == 'long' else 'puts' if algo['direction'] == 'short' else 'calls and puts'}",
+                     f"₹{algo['budget']:,.0f} a trade"]
+        else:
+            parts = [f"{algo['strategy_name']} on {algo['symbol']} {algo['interval']}", DIRECTIONS[algo["direction"]],
+                     f"₹{algo['budget']:,.0f} margin at {algo['leverage']}x"]
         if algo["stop_loss_pct"]:
             parts.append(f"stoploss {algo['stop_loss_pct']:g}%")
         if algo["target_pct"]:
@@ -310,10 +338,15 @@ class DeltaAlgos:
         client = self.client()
         if live and not self.settings.get("live_enabled") and not algo["position"]:
             return "Blocked: live orders are off in Settings"
-        product = client.product(algo["symbol"])
-        if product["contract_type"] and product["contract_type"] != "perpetual_futures":
+        option = algo.get("instrument") == "option"
+        signal_product = client.product(algo["symbol"])
+        if signal_product["contract_type"] and signal_product["contract_type"] != "perpetual_futures":
             raise DeltaAlgoError(f"{algo['symbol']} is not a perpetual future.")
-        price = client.price(algo["symbol"])
+        spot = client.price(algo["symbol"])
+        product, price = signal_product, spot
+        if option and algo.get("held"):
+            product, price = client.product(algo["held"]), self._option_exit_price(client, algo["held"], live)
+            algo["spot"] = spot
         self._roll_day(algo, now)
 
         if live and not self._sync(algo, client, product, price):
@@ -332,6 +365,10 @@ class DeltaAlgos:
             if live and not algo["bracket"]:
                 self._place_bracket(algo, client, product)
             hit = self._level_hit(algo, price)
+            if not hit and option and algo.get("held"):
+                from .deltaoptions import hours_to, parse_symbol
+                if hours_to(parse_symbol(algo["held"])["expiry"], now.timestamp()) < OPTION_EXIT_HOURS:
+                    hit = "the option expires within the hour"
             if hit:
                 self._close(algo, client, product, price, hit)
 
@@ -415,7 +452,7 @@ class DeltaAlgos:
     # -- levels ------------------------------------------------------------------------------------------
 
     def _set_levels(self, algo: dict, tick: float | None = None) -> None:
-        entry, side = algo["entry_price"], _sign(algo["position"])
+        entry, side = algo["entry_price"], _held_side(algo)
         stop = entry * (1 - side * algo["stop_loss_pct"] / 100) if algo["stop_loss_pct"] else None
         target = entry * (1 + side * algo["target_pct"] / 100) if algo["target_pct"] else None
         if tick:
@@ -425,7 +462,7 @@ class DeltaAlgos:
 
     @staticmethod
     def _level_hit(algo: dict, price: float) -> str | None:
-        side = _sign(algo["position"])
+        side = _held_side(algo)
         if algo["stop"] and (price - algo["stop"]) * side <= 0:
             return f"stoploss {algo['stop']:,.4g} (entry {algo['entry_price']:,.4g}), price {price:,.4g}"
         if algo["target"] and (price - algo["target"]) * side >= 0:
@@ -453,6 +490,9 @@ class DeltaAlgos:
         return int(math.floor(usd / (product["contract_value"] * price) + 1e-9))
 
     def _open(self, algo: dict, client: DeltaClient, product: dict, price: float, side: int, reason: str) -> None:
+        if algo.get("instrument") == "option":
+            self._open_option(algo, client, product, price, side, reason)
+            return
         leverage = min(algo["leverage"], product["max_leverage"])
         n = self._contracts({**algo, "leverage": leverage}, product, price)
         if n < 1:
@@ -491,6 +531,9 @@ class DeltaAlgos:
         self._place_bracket(algo, client, product)
 
     def _close(self, algo: dict, client: DeltaClient, product: dict, price: float, reason: str) -> None:
+        if algo.get("instrument") == "option" and algo.get("held"):
+            self._close_option(algo, client, product, price, reason)
+            return
         n, side = abs(algo["position"]), _sign(algo["position"])
         if algo["mode"] == "paper":
             self._booked(algo, product, price, reason)
@@ -511,18 +554,143 @@ class DeltaAlgos:
         self._notify(f"Crypto algo “{algo['name']}”", f"Closed {n} {algo['symbol']} at {exit_price:,.4g}: {reason}",
                      "info")
 
+    # -- options ------------------------------------------------------------------------------------------
+
+    def _option_fee(self, algo: dict, product: dict, premium: float, contracts: int) -> float:
+        from .deltaoptions import fee_usd
+        taker = product.get("taker_fee")
+        return fee_usd(algo.get("spot") or premium, premium, contracts * product["contract_value"],
+                       taker if taker and taker < 0.0005 else None, product.get("premium_fee_cap"))
+
+    @staticmethod
+    def _option_exit_price(client: DeltaClient, symbol: str, live: bool) -> float:
+        """What selling the held option would get: the best bid, else the mark price."""
+        raw = client.ticker(symbol)
+        bid = _num((raw.get("quotes") or {}).get("best_bid"))
+        mark = _num(raw.get("mark_price"))
+        price = bid or mark
+        if not price:
+            raise DeltaAlgoError(f"Delta sent no price for {symbol}.")
+        return price
+
+    def _pick_option(self, algo: dict, client: DeltaClient, product: dict, side: int) -> tuple[dict, dict]:
+        """The option a signal buys: a call for Buy, a put for Sell, nearest expiry at least option_min_hours away,
+        at ATM or option_offset strikes out of the money. Returns (chain side quote, product)."""
+        from .deltaoptions import OptionError, chain, hours_to
+        underlying = product.get("underlying") or algo["symbol"].replace("USD", "")
+        now = self._now().timestamp()
+        try:
+            first = chain(client, underlying, now=now)
+            expiry = next((e for e in first["expiries"] if hours_to(e, now) >= algo["option_min_hours"]), None)
+            if expiry is None:
+                raise DeltaAlgoError(f"No {underlying} option expiry is {algo['option_min_hours']:g} hours away or more.")
+            book = first if expiry == first["expiry"] else chain(client, underlying, expiry, now=now)
+        except OptionError as exc:
+            raise DeltaAlgoError(str(exc)) from None
+        rows = [r for r in book["rows"] if r["call" if side > 0 else "put"]]
+        if not rows or book["atm"] is None:
+            raise DeltaAlgoError(f"No {underlying} {'calls' if side > 0 else 'puts'} for {expiry}.")
+        strikes = [r["strike"] for r in rows]
+        atm = min(range(len(strikes)), key=lambda i: abs(strikes[i] - book["spot"]))
+        i = min(max(atm + algo["option_offset"] * (1 if side > 0 else -1), 0), len(rows) - 1)
+        quote = rows[i]["call" if side > 0 else "put"]
+        algo["spot"] = book["spot"]
+        return quote, client.product(quote["symbol"])
+
+    def _open_option(self, algo: dict, client: DeltaClient, signal: dict, spot: float, side: int, reason: str) -> None:
+        quote, product = self._pick_option(algo, client, signal, side)
+        ask = quote["ask"]
+        if not ask:
+            self._log(algo, f"{reason}: nobody is selling {quote['symbol']} now; signal not taken.")
+            return
+        cv = product["contract_value"]
+        n = int(math.floor(algo["budget"] / self.rate() / (ask * cv) + 1e-9))
+        if n < 1:
+            raise DeltaAlgoError(f"The budget is below one contract of {quote['symbol']} (about ₹{ask * cv * self.rate():,.0f}).")
+        what = f"{n} {quote['symbol']}"
+        if algo["mode"] == "paper":
+            algo.update(position=side * n, held=quote["symbol"], entry_price=ask,
+                        entry_at=self._now().strftime("%Y-%m-%d %H:%M"))
+            fee = self._option_fee(algo, product, ask, n)
+            algo["entry_fee_usd"] = fee
+            self._set_levels(algo, product["tick_size"])
+            self._book_fee(algo, fee)
+            self._log(algo, f"Bought {what} at {ask:,.4g} (paper): {reason}.")
+            return
+        if client.position(product["id"])["size"]:
+            raise DeltaAlgoError(f"Delta already has a position in {quote['symbol']}; the algo does not trade into it.")
+        start_us = int(self._now().timestamp() * 1_000_000)
+        order = client.limit_order(product["id"], "buy", n, round_tick(ask, product["tick_size"]),
+                                   f"to{algo['id']}{int(start_us / 1e6)}")
+        filled = n - order["unfilled"]
+        pos = client.position(product["id"])
+        if pos["size"] != filled or filled < 0:
+            algo["blocked"] = (f"After buying {quote['symbol']} Delta shows {pos['size']} contracts, not {filled}. "
+                               f"Check the position on Delta.")
+            algo["enabled"] = False
+            self._log(algo, algo["blocked"])
+            raise DeltaAlgoError(algo["blocked"])
+        if not filled:
+            self._log(algo, f"{reason}: the buy of {quote['symbol']} at {ask:,.4g} did not fill (the price moved); "
+                            f"signal not taken.")
+            return
+        entry = pos["entry_price"] or order["average_price"] or ask
+        algo.update(position=side * filled, held=quote["symbol"], entry_price=entry, since_us=start_us, bracket=False,
+                    entry_at=self._now().strftime("%Y-%m-%d %H:%M"))
+        fee = self._option_fee(algo, product, entry, filled)
+        algo["entry_fee_usd"] = fee
+        self._set_levels(algo, product["tick_size"])
+        self._book_fee(algo, fee)
+        self._log(algo, f"Bought {filled} {quote['symbol']} at {entry:,.4g} on Delta: {reason}"
+                        + (f" ({n - filled} did not fill)." if filled < n else "."))
+        self._notify(f"Crypto algo “{algo['name']}”", f"Bought {filled} {quote['symbol']} at {entry:,.4g}", "info")
+        self._place_bracket(algo, client, product)
+
+    def _close_option(self, algo: dict, client: DeltaClient, product: dict, price: float, reason: str) -> None:
+        n = abs(algo["position"])
+        if algo["mode"] == "paper":
+            self._booked(algo, product, price, reason)
+            return
+        quotes = client.ticker(algo["held"]).get("quotes") or {}
+        bid = _num(quotes.get("best_bid"))
+        if not bid:
+            raise DeltaAlgoError(f"Nobody is buying {algo['held']} on Delta now; selling is tried again on the next check.")
+        order = client.limit_order(product["id"], "sell", n, round_tick(bid, product["tick_size"]),
+                                   f"tx{algo['id']}{int(self._now().timestamp())}", reduce_only=True)
+        left = client.position(product["id"])["size"]
+        if left:
+            sold = n - left
+            if sold > 0:
+                algo["position"] = _sign(algo["position"]) * left
+                gross = (bid - algo["entry_price"]) * sold * product["contract_value"]
+                fee = self._option_fee(algo, product, bid, sold)
+                algo["realised_usd"] += gross - fee
+                algo["day_usd"] += gross - fee
+            raise DeltaAlgoError(f"Sold {sold} of {n} {algo['held']}; {left} still held. Tried again on the next check.")
+        with contextlib.suppress(DeltaError):
+            client.cancel_stops(product["id"])
+        held = algo["held"]
+        exit_price = order["average_price"] or bid
+        self._booked(algo, product, exit_price, reason)
+        self._notify(f"Crypto algo “{algo['name']}”", f"Sold {n} {held} at {exit_price:,.4g}: {reason}", "info")
+
     def _book_fee(self, algo: dict, fee: float) -> None:
         algo["realised_usd"] -= fee
         algo["day_usd"] -= fee
 
     def _booked(self, algo: dict, product: dict, exit_price: float, reason: str) -> None:
-        n, side = abs(algo["position"]), _sign(algo["position"])
+        n, side = abs(algo["position"]), _held_side(algo)
         gross = (exit_price - algo["entry_price"]) * side * n * product["contract_value"]
-        fee = n * product["contract_value"] * exit_price * product["taker_fee"] * (1 + GST)
+        if algo.get("held"):
+            fee = self._option_fee(algo, product, exit_price, n)
+        else:
+            fee = n * product["contract_value"] * exit_price * product["taker_fee"] * (1 + GST)
         algo["realised_usd"] += gross - fee
         algo["day_usd"] += gross - fee
         pnl = gross - fee - algo["entry_fee_usd"]
-        algo["trades"].append({"side": "Long" if side > 0 else "Short", "contracts": n, "entry": algo["entry_price"],
+        held = algo.get("held")
+        label = ("Call " if held.startswith("C") else "Put ") + held if held else "Long" if side > 0 else "Short"
+        algo["trades"].append({"side": label, "contracts": n, "entry": algo["entry_price"],
                                "exit": exit_price, "opened": algo["entry_at"],
                                "closed": self._now().strftime("%Y-%m-%d %H:%M"), "pnl_usd": round(pnl, 4),
                                "reason": reason})
@@ -530,12 +698,15 @@ class DeltaAlgos:
         self._log(algo, f"Closed {algo['position']:+d} at {exit_price:,.4g}: {reason}. "
                         f"P&L ₹{pnl * self.rate():,.0f} after fees.")
         algo.update(position=0, entry_price=0.0, entry_fee_usd=0.0, stop=None, target=None, bracket=False,
-                    entry_at=None)
+                    entry_at=None, held=None)
 
     def _sync(self, algo: dict, client: DeltaClient, product: dict, price: float) -> bool:
         """Live: compare the algo's position with Delta's. Delta closing it (bracket, liquidation) is booked."""
+        if algo.get("instrument") == "option" and not algo.get("held"):
+            return True                          # flat: nothing of the algo's on Delta to compare
         pos = client.position(product["id"])
-        if pos["size"] == algo["position"]:
+        expected = abs(algo["position"]) if algo.get("held") else algo["position"]
+        if pos["size"] == expected:
             if algo["blocked"]:
                 algo["blocked"] = None
             return True
@@ -550,14 +721,19 @@ class DeltaAlgos:
                 client.cancel_stops(product["id"])
             self._notify(f"Crypto algo “{algo['name']}”", f"{algo['symbol']} {why} near {exit_price:,.4g}", "warn")
             return True
-        algo["blocked"] = (f"Delta shows {pos['size']} {algo['symbol']} contracts, the algo expected "
-                           f"{algo['position']}. Trade this contract only through this algo; close or match it on "
+        algo["blocked"] = (f"Delta shows {pos['size']} {algo.get('held') or algo['symbol']} contracts, the algo expected "
+                           f"{expected}. Trade this contract only through this algo; close or match it on "
                            f"Delta, then press Run.")
         self._log(algo, algo["blocked"])
         return False
 
 
 IST_NAIVE_OFFSET = pd.Timedelta(hours=5, minutes=30)
+
+
+def _held_side(algo: dict) -> int:
+    """The way the held thing gains: an option is always bought, so it gains as its premium rises."""
+    return 1 if algo.get("held") else _sign(algo["position"])
 
 
 def _wanted(direction: str, target: int) -> int:
