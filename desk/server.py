@@ -17,6 +17,7 @@ import os
 import random
 import re
 import secrets
+import time
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -132,6 +133,27 @@ from .ticker import Ticker
 from .tradenotes import MISTAKES, TradeNotes
 
 logger = logging.getLogger(__name__)
+
+# Every plain ``def`` route runs on one shared pool of worker threads. Starlette's default is 40. In market hours
+# the pages, phone app, charts and algos keep many of those threads waiting on Kite, NSE, BSE or Yahoo (up to a
+# minute each), and once all 40 wait, every other request queues behind them: the container health check then
+# times out, Docker marks the desk unhealthy and the panel's Traefik drops it, which the browser shows as
+# "404 page not found". Waiting threads cost little memory, so give them room.
+WORKER_THREADS = 200
+SLOW_REQUEST_SECONDS = 15.0       # log any request slower than this, with how many worker threads were busy
+
+
+def worker_threads_busy() -> tuple[int, int]:
+    import anyio.to_thread
+    limiter = anyio.to_thread.current_default_thread_limiter()
+    return int(limiter.borrowed_tokens), int(limiter.total_tokens)
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app):
+    import anyio.to_thread
+    anyio.to_thread.current_default_thread_limiter().total_tokens = WORKER_THREADS
+    yield
 STATIC = Path(__file__).parent / "static"
 MAX_GRID_CELLS = 60
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -354,7 +376,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     local_hosts = ("127.0.0.1", "localhost", "::1", "testserver")
     allowed = {h.strip().lower() for h in (allowed_hosts or []) if h.strip()}
 
-    app = FastAPI(title=APP_NAME, docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title=APP_NAME, docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
     app.state.token, app.state.settings, app.state.kite, app.state.desk = token, settings, kite, desk
     app.state.chain_history = chain_history
     app.state.algos, app.state.auth, app.state.scanner = algos, auth, scanner
@@ -438,7 +460,13 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             sent = request.headers.get("x-desk-token", "")
             if not hmac.compare_digest(sent, token):
                 return JSONResponse({"error": "missing or wrong session token"}, status_code=401)
+        started = time.monotonic()
         response = await call_next(request)
+        took = time.monotonic() - started
+        if took >= SLOW_REQUEST_SECONDS:
+            busy, total = worker_threads_busy()
+            logger.warning("slow request: %s %s took %.1fs (worker threads busy %d/%d)",
+                           request.method, path, took, busy, total)
         fresh = getattr(request.state, "new_session", None) if hosted else None
         if fresh:
             response.set_cookie(COOKIE, fresh["id"], max_age=SESSION_SECONDS, httponly=True, samesite="strict",
@@ -564,7 +592,9 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                         headers={"Service-Worker-Allowed": "/"})
 
     @app.get("/healthz")
-    def healthz():
+    async def healthz():
+        # async on purpose: it answers on the event loop, never queued behind busy worker threads (see
+        # WORKER_THREADS). A health check that times out makes the panel's proxy drop the whole site.
         return {"ok": True}
 
     if hosted:
