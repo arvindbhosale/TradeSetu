@@ -31,7 +31,10 @@ WORKDIR /home/desk
 VOLUME /data
 EXPOSE 8000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD python -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('PORT','8000')+'/healthz', timeout=4)"
+# If this fails, Dokploy's Traefik stops sending traffic to the desk and the browser shows "404 page not found".
+# /healthz answers on the event loop, so only a truly stuck desk fails it; still allow ~3 minutes of misses
+# (a CPU spike from a long backtest) before the site is dropped.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=5 \
+  CMD python -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('PORT','8000')+'/healthz', timeout=9)"
 
 CMD ["tradesetu", "--serve"]
