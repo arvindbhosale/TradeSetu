@@ -192,6 +192,7 @@
     if (name === "mcx") { loadMcx(true); refreshMcxPositions(); }
     if (name === "fno") { refreshFno(); if (!oc.underlyings.length) loadUnderlyings(); loadMarginUnderlyings(); refreshOptionPositions(); loadFutures(true); }
     if (name === "pnl") refreshPnl();
+    if (name === "pnlmore") refreshPnlMore();
     if (name === "cryptopnl") refreshCryptoPnl();
     if (name === "cryptoopt") refreshCryptoOptions();
     if (name === "indices") refreshIndices();
@@ -3135,76 +3136,119 @@
     $("#funds-note").textContent = note.join(" ");
   }
 
+  // The P&L screen is two pages. Page 1 (P&L): the totals, account funds, what is still held, closed trades and your
+  // results. Page 2 (Journal & alerts): the trade journal, P&L by algo, the P&L chart, downloads, statistics, the tax
+  // statement and alerts. Each page asks only for what it shows, and a part is drawn again only when its data changed.
+  const pnlTile = (k, v, sub, cls) => h("div", { class: "tile" }, h("div", { class: "k", text: k }), h("div", { class: "v " + (cls || ""), text: v }), sub ? h("div", { class: "s", text: sub }) : null);
+  const pnlMoney = (v) => (v == null ? "–" : (v > 0 ? "+" : v < 0 ? "−" : "") + "₹" + inr.format(Math.abs(v)));
+  const pnlPlural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+  const pnlAbout = () => `${state.mode === "live" ? "LIVE account (real money)" : "Paper account (practice money)"} · switch with Paper / Live at the top`;
+  const drawn = {};            // part -> the data it was last drawn from, so an unchanged part is not built again
+  function changed(part, data) {
+    const text = JSON.stringify(data);
+    if (drawn[part] === text) return false;
+    drawn[part] = text; return true;
+  }
+  // Long tables show their newest rows first and the rest on request: hundreds of rows make a phone slow.
+  const SHOW_ROWS = 100;
+  const showAll = {};
+  function longTable(part, columns, rows, empty) {
+    if (showAll[part] || rows.length <= SHOW_ROWS) return table(columns, rows, empty);
+    return h("div", {}, table(columns, rows.slice(0, SHOW_ROWS), empty),
+      h("button", { type: "button", text: `Show all ${rows.length}`, onclick: (event) => { showAll[part] = true; event.target.parentElement.replaceWith(table(columns, rows, empty)); } }));
+  }
+
   async function refreshPnl() {
-    refreshTax(); refreshJournalPanel(); refreshFunds();
-    let r, feed;
-    try { [r, feed] = await Promise.all([api("/pnl?mode=" + state.mode), api("/alerts")]); }
+    const mode = state.mode;
+    refreshFunds(); refreshResults();
+    let r;
+    try { r = await api("/pnl?mode=" + mode); }
     catch (err) { showError("#pnl-error", err); return; }
+    if (mode !== state.mode) return;
     showError("#pnl-error", null);
-    const live = state.mode === "live";
-    $("#pnl-about").textContent = `${live ? "LIVE account (real money)" : "Paper account (practice money)"} · switch with Paper / Live at the top`;
-    const tile = (k, v, sub, cls) => h("div", { class: "tile" }, h("div", { class: "k", text: k }), h("div", { class: "v " + (cls || ""), text: v }), sub ? h("div", { class: "s", text: sub }) : null);
-    const money = (v) => (v == null ? "–" : (v > 0 ? "+" : v < 0 ? "−" : "") + "₹" + inr.format(Math.abs(v)));
+    $("#pnl-about").textContent = pnlAbout();
     const plain = (v) => "₹" + inr.format(Math.abs(v || 0));
     const word = (v) => (v > 0 ? "profit" : v < 0 ? "loss" : "profit/loss");
     const total = r.realized + r.unrealized;
-    const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
     $("#pnl-sentence").textContent = !r.trades && !r.open.length
       ? "Nothing traded on this account yet. Profit and loss shows here once an order fills."
-      : `Booked ${word(r.realized)} of ${plain(r.realized)} on ${plural(r.trades, "closed trade")}`
-        + (r.open.length ? `; ${plural(r.open.length, "position")} still held, ${r.unrealized >= 0 ? "up" : "down"} ${plain(r.unrealized)} at current prices.` : ".")
-        + (r.today_total ? ` Today: ${money(r.today_total)}.` : "");
+      : `Booked ${word(r.realized)} of ${plain(r.realized)} on ${pnlPlural(r.trades, "closed trade")}`
+        + (r.open.length ? `; ${pnlPlural(r.open.length, "position")} still held, ${r.unrealized >= 0 ? "up" : "down"} ${plain(r.unrealized)} at current prices.` : ".")
+        + (r.today_total ? ` Today: ${pnlMoney(r.today_total)}.` : "");
     const used = r.loss_limit && r.today_total < 0 ? `${Math.min(100, Math.round((-r.today_total / r.loss_limit) * 100))}% of your daily loss limit used` : null;
     $("#pnl-tiles").replaceChildren(
-      tile("Total profit/loss", money(total), "booked + still holding", tone(total)),
-      tile("Booked (closed trades)", money(r.realized), `${plural(r.trades, "trade")}, after charges`, tone(r.realized)),
-      tile("Still holding", money(r.unrealized), `${plural(r.open.length, "position")}, at current price`, tone(r.unrealized)),
-      tile("Today", money(r.today_total), used || `booked ${money(r.today_realized)}, holding ${money(r.today_unrealized)}`, tone(r.today_total)));
-    $("#pnl-stats").replaceChildren(
-      tile("Win rate", r.win_rate == null ? "–" : r.win_rate + "%", "closed trades in profit"),
-      tile("Best day", money(r.best_day), null, tone(r.best_day)), tile("Worst day", money(r.worst_day), null, tone(r.worst_day)),
-      tile("Largest fall", money(r.max_drawdown), "from a peak (max drawdown)", tone(r.max_drawdown)),
-      tile("Charges paid", "₹" + inr.format(r.charges), "brokerage, STT, stamp duty, GST"),
-      tile("Daily loss limit", r.loss_limit ? "₹" + inr.format(r.loss_limit) : "Not set", r.loss_limit ? "the kill switch turns on at this loss" : "set one in Settings"));
-    const host = $("#pnl-chart");
-    $("#pnl-empty").hidden = r.curve.length > 0; host.hidden = r.curve.length === 0;
-    if (pnlView.chart) { pnlView.chart.remove(); pnlView.chart = null; }
-    if (r.curve.length) {
-      pnlView.chart = LightweightCharts.createChart(host, { ...chartOptions(280), timeScale: { borderColor: cssVar("--line"), timeVisible: false },
-        localization: { priceFormatter: (v) => "₹" + inr.format(v) } });
-      pnlView.series = pnlView.chart.addBaselineSeries({ baseValue: { type: "price", price: 0 }, lineWidth: 2,
-        topLineColor: cssVar("--good"), topFillColor1: cssVar("--good") + "44", topFillColor2: cssVar("--good") + "05",
-        bottomLineColor: cssVar("--bad"), bottomFillColor1: cssVar("--bad") + "05", bottomFillColor2: cssVar("--bad") + "44" });
-      pnlView.series.setData(r.curve.map((p) => ({ time: p.time, value: p.value })));
-      pnlView.chart.timeScale().fitContent();
-    }
-    $("#pnl-open").replaceChildren(table([
+      pnlTile("Total profit/loss", pnlMoney(total), "booked + still holding", tone(total)),
+      pnlTile("Booked (closed trades)", pnlMoney(r.realized), `${pnlPlural(r.trades, "trade")}, after charges`, tone(r.realized)),
+      pnlTile("Still holding", pnlMoney(r.unrealized), `${pnlPlural(r.open.length, "position")}, at current price`, tone(r.unrealized)),
+      pnlTile("Today", pnlMoney(r.today_total), used || `booked ${pnlMoney(r.today_realized)}, holding ${pnlMoney(r.today_unrealized)}`, tone(r.today_total)));
+    if (changed("open", [mode, r.open])) $("#pnl-open").replaceChildren(table([
       { label: "Stock / contract", get: (x) => x.symbol }, { label: "From", get: (x) => sourceLabel(x.source) },
       { label: "Bought / Sold", get: (x) => (x.quantity < 0 ? "Sold" : "Bought") }, { label: "Qty", num: true, get: (x) => Math.abs(x.quantity) },
       { label: "Entry price ₹", num: true, get: (x) => inr2.format(x.average) }, { label: "Current price ₹", num: true, get: (x) => (x.last ? inr2.format(x.last) : "–") },
-      { label: "Profit/Loss", num: true, get: (x) => money(x.unrealized), tone: (x) => tone(x.unrealized) }], r.open, "Nothing held."));
-    $("#pnl-closed").replaceChildren(table([
+      { label: "Profit/Loss", num: true, get: (x) => pnlMoney(x.unrealized), tone: (x) => tone(x.unrealized) }], r.open, "Nothing held."));
+    if (changed("closed", [mode, r.closed])) $("#pnl-closed").replaceChildren(longTable("closed", [
       { label: "Closed on (IST)", get: (x) => x.time_ist }, { label: "Stock / contract", get: (x) => x.symbol }, { label: "From", get: (x) => sourceLabel(x.source) },
       { label: "Qty", num: true, get: (x) => x.quantity }, { label: "Buy price ₹", num: true, get: (x) => inr2.format(x.buy_price) },
       { label: "Sell price ₹", num: true, get: (x) => inr2.format(x.sell_price) },
       { label: "STT ₹", num: true, get: (x) => (x.stt == null ? "–" : inr2.format(x.stt)) },
       { label: "GST ₹", num: true, get: (x) => (x.gst == null ? "–" : inr2.format(x.gst)) },
       { label: "Total charges ₹", num: true, get: (x) => (x.charges == null ? "–" : h("span", { title: chargeParts(x), text: inr2.format(x.charges) })) },
-      { label: "Profit/Loss", num: true, get: (x) => money(x.pnl), tone: (x) => tone(x.pnl) },
+      { label: "Profit/Loss", num: true, get: (x) => pnlMoney(x.pnl), tone: (x) => tone(x.pnl) },
       { label: "Return", num: true, get: (x) => pct(x.return_pct), tone: (x) => tone(x.pnl) }], r.closed, "No closed trades yet."));
-    $("#pnl-sources").replaceChildren(table([
-      { label: "Algo / source", get: (x) => sourceLabel(x.source) }, { label: "Booked", num: true, get: (x) => money(x.realized), tone: (x) => tone(x.realized) },
-      { label: "Still holding", num: true, get: (x) => (x.open ? money(x.unrealized) : "–"), tone: (x) => tone(x.unrealized) },
-      { label: "Total", num: true, get: (x) => money(x.realized + x.unrealized), tone: (x) => tone(x.realized + x.unrealized) },
+  }
+
+  async function refreshPnlMore() {
+    const mode = state.mode;
+    $("#pnlmore-about").textContent = pnlAbout();
+    refreshJournalPanel(); refreshPriceAlerts();
+    if ($("#tax-panel").open) refreshTax();
+    let r, feed;
+    try { [r, feed] = await Promise.all([api("/pnl?mode=" + mode), api("/alerts")]); }
+    catch (err) { showError("#pnlmore-error", err); return; }
+    if (mode !== state.mode) return;
+    showError("#pnlmore-error", null);
+    $("#pnl-stats").replaceChildren(
+      pnlTile("Win rate", r.win_rate == null ? "–" : r.win_rate + "%", "closed trades in profit"),
+      pnlTile("Best day", pnlMoney(r.best_day), null, tone(r.best_day)), pnlTile("Worst day", pnlMoney(r.worst_day), null, tone(r.worst_day)),
+      pnlTile("Largest fall", pnlMoney(r.max_drawdown), "from a peak (max drawdown)", tone(r.max_drawdown)),
+      pnlTile("Charges paid", "₹" + inr.format(r.charges), "brokerage, STT, stamp duty, GST"),
+      pnlTile("Daily loss limit", r.loss_limit ? "₹" + inr.format(r.loss_limit) : "Not set", r.loss_limit ? "the kill switch turns on at this loss" : "set one in Settings"));
+    const host = $("#pnl-chart");
+    $("#pnl-empty").hidden = r.curve.length > 0; host.hidden = r.curve.length === 0;
+    // The chart is built once and given new data; it is built again only when the colours (light/dark) changed.
+    const look = cssVar("--surface") + cssVar("--good");
+    if (pnlView.chart && pnlView.look !== look) { pnlView.chart.remove(); pnlView.chart = null; drawn.curve = null; }
+    if (r.curve.length && !pnlView.chart) {
+      pnlView.look = look;
+      pnlView.chart = LightweightCharts.createChart(host, { ...chartOptions(280), timeScale: { borderColor: cssVar("--line"), timeVisible: false },
+        localization: { priceFormatter: (v) => "₹" + inr.format(v) } });
+      pnlView.series = pnlView.chart.addBaselineSeries({ baseValue: { type: "price", price: 0 }, lineWidth: 2,
+        topLineColor: cssVar("--good"), topFillColor1: cssVar("--good") + "44", topFillColor2: cssVar("--good") + "05",
+        bottomLineColor: cssVar("--bad"), bottomFillColor1: cssVar("--bad") + "05", bottomFillColor2: cssVar("--bad") + "44" });
+    }
+    if (pnlView.chart && changed("curve", [mode, r.curve])) {
+      pnlView.series.setData(r.curve.map((p) => ({ time: p.time, value: p.value })));
+      pnlView.chart.timeScale().fitContent();
+    }
+    if (changed("sources", [mode, r.sources])) $("#pnl-sources").replaceChildren(table([
+      { label: "Algo / source", get: (x) => sourceLabel(x.source) }, { label: "Booked", num: true, get: (x) => pnlMoney(x.realized), tone: (x) => tone(x.realized) },
+      { label: "Still holding", num: true, get: (x) => (x.open ? pnlMoney(x.unrealized) : "–"), tone: (x) => tone(x.unrealized) },
+      { label: "Total", num: true, get: (x) => pnlMoney(x.realized + x.unrealized), tone: (x) => tone(x.realized + x.unrealized) },
       { label: "Closed trades", num: true, get: (x) => x.trades }, { label: "Win rate", num: true, get: (x) => (x.win_rate == null ? "–" : x.win_rate + "%") }],
       r.sources, "No fills recorded on this account yet."));
     const s = state.app.settings, on = s.alerts_enabled && s.api_keys.TELEGRAM_BOT_TOKEN && s.telegram_chat_id;
     $("#alerts-state").textContent = feed.last_error ? `Telegram delivery failed: ${feed.last_error}` : on ? "Also sent to Telegram" : "Shown here only. Set up Telegram in Settings to get these on your phone.";
-    $("#alerts-list").replaceChildren(...(feed.alerts.length ? feed.alerts.map((a) => h("div", { class: "alert-row" },
+    if (changed("alerts", feed.alerts)) $("#alerts-list").replaceChildren(...(feed.alerts.length ? feed.alerts.map((a) => h("div", { class: "alert-row" },
       h("time", { text: a.time_ist }), h("div", {}, h("span", { class: "dot " + a.level }), h("strong", { text: a.title }), a.body ? h("div", { class: "b", text: a.body }) : null)))
       : [h("p", { class: "hint", text: "No alerts yet." })]));
   }
-  setInterval(() => { if (!$("#tab-pnl").hidden && !document.hidden) refreshPnl(); }, 30000);
+  setInterval(() => {
+    if (document.hidden) return;
+    if (!$("#tab-pnl").hidden) refreshPnl();
+    if (!$("#tab-pnlmore").hidden) refreshPnlMore();
+  }, 30000);
+  // The tax statement is worked out from every fill: only when its panel is opened, not on each refresh.
+  $("#tax-panel").addEventListener("toggle", () => { if ($("#tax-panel").open) refreshTax(); });
 
   $$("[data-export]").forEach((button) => button.addEventListener("click", async () => {
     const kind = button.dataset.export, mode = state.mode;
@@ -4475,7 +4519,7 @@
         map.cells[row].map((v) => h("td", { class: "num" + (v === best ? " heat-best" : ""), style: `background:${colour(v)}`, title: v == null ? "not tested (impossible setting) or too few trades" : `${r.objective_name}: ${v}`, text: v == null ? "–" : v })))))));
   }
 
-  // -- price alerts (P&L & alerts tab) -----------------------------------------------------------
+  // -- price alerts (Journal & alerts tab) -----------------------------------------------------------
 
   function renderPriceAlerts(r) {
     const s = r.status || {};
@@ -4516,7 +4560,7 @@
       try { await api("/price-alerts/clear", { method: "POST" }); refreshPriceAlerts(); } catch (err) { showError("#palert-error", err); }
     });
     refreshPriceAlerts();
-    setInterval(() => { if (!$("#tab-pnl").hidden && !document.hidden) refreshPriceAlerts(); }, 15000);
+    setInterval(() => { if (!$("#tab-pnlmore").hidden && !document.hidden) refreshPriceAlerts(); }, 15000);
   }
 
   // -- pair trading ------------------------------------------------------------------------------
@@ -6012,7 +6056,7 @@
       } catch (err) { showError("#scanner-error", err); }
       busy(event.target, false); refreshScanner();
     });
-    $$("#mode button").forEach((b) => b.addEventListener("click", () => { if (!$("#tab-scanner").hidden) refreshScanner(); if (!$("#tab-trade").hidden) refreshGtts(); if (!$("#tab-pnl").hidden) refreshPnl(); if (!$("#tab-fno").hidden) refreshOptionPositions(); if (!$("#tab-mcx").hidden) refreshMcxPositions(); }));
+    $$("#mode button").forEach((b) => b.addEventListener("click", () => { if (!$("#tab-scanner").hidden) refreshScanner(); if (!$("#tab-trade").hidden) refreshGtts(); if (!$("#tab-pnl").hidden) refreshPnl(); if (!$("#tab-pnlmore").hidden) refreshPnlMore(); if (!$("#tab-fno").hidden) refreshOptionPositions(); if (!$("#tab-mcx").hidden) refreshMcxPositions(); }));
     setInterval(() => { if (!$("#tab-scanner").hidden && $("#scanner-live").checked) refreshScanner(); }, 20000);
   }
 
@@ -6113,17 +6157,33 @@
   const journalView = { data: null, group: "setup" };
 
   async function refreshJournalPanel() {
+    const mode = state.mode;
     let d;
-    try { d = await api("/journal?mode=" + state.mode); }
+    try { d = await api("/journal?mode=" + mode); }
     catch (err) { showError("#journal-error", err); return; }
+    if (mode !== state.mode) return;
     showError("#journal-error", null);
-    journalView.data = d;
-    $("#setup-list").replaceChildren(...d.setups.map((s) => h("option", { value: s })));
-    renderResults(); renderJournal();
+    journalView.data = d; journalView.results = d;
+    if (changed("setups", d.setups)) $("#setup-list").replaceChildren(...d.setups.map((s) => h("option", { value: s })));
+    renderResults();
+    if (changed("journal", [mode, d.trades, d.pending])) renderJournal();
+  }
+
+  // "Your results" on the P&L page: the journal's summary without its list of trades.
+  async function refreshResults() {
+    const mode = state.mode;
+    let d;
+    try { d = await api(`/journal?mode=${mode}&rows=0`); }
+    catch (err) { showError("#pnl-error", err); return; }
+    if (mode !== state.mode) return;
+    journalView.results = d;
+    renderResults();
   }
 
   function renderResults() {
-    const d = journalView.data, o = d.results.overall, min = d.results.min_trades;
+    const d = journalView.results;
+    if (!d || !changed("results", [d.mode, journalView.group, d.results, d.other])) return;
+    const o = d.results.overall, min = d.results.min_trades;
     const tile = (k, v, sub, cls) => h("div", { class: "tile" }, h("div", { class: "k", text: k }), h("div", { class: "v " + (cls || ""), text: v }), sub ? h("div", { class: "s", text: sub }) : null);
     let sentence;
     if (!o.trades) sentence = "No closed trades on this account yet. Your results appear here once trades are bought and sold.";
@@ -6177,7 +6237,7 @@
     };
     const reviewed = d.trades.filter((t) => t.note && (t.note.followed_plan || t.note.lesson)).length;
     $("#journal-count").textContent = d.trades.length ? `${reviewed} of ${d.trades.length} trades reviewed` : "";
-    $("#journal-trades").replaceChildren(table([
+    $("#journal-trades").replaceChildren(longTable("journal", [
       { label: "Opened (IST)", get: (t) => t.opened_at }, { label: "Closed (IST)", get: (t) => t.closed_at || "still open" },
       { label: "Status", get: (t) => h("span", { class: "pill " + (t.status === "Closed" ? "" : "good"), text: t.status === "Closed" ? "Closed" : t.status === "Part closed" ? "Part closed" : "Holding" }) },
       { label: "Stock / contract", get: (t) => t.symbol },

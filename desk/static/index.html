@@ -38,7 +38,8 @@
       <button role="tab" data-tab="scanner"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M4 12h16"/></svg><span>Scanner</span></button>
       <button role="tab" data-tab="algos"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="8" width="14" height="11" rx="2"/><path d="M12 8V4M9 13h0M15 13h0M9 17h6M2 13h3M19 13h3"/></svg><span>Algos</span></button>
       <button role="tab" data-tab="trade"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16M7 4L3 8M7 4l4 4M17 20V4M17 20l-4-4M17 20l4-4"/></svg><span>Trade</span></button>
-      <button role="tab" data-tab="pnl"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M17 7.5c0-1.9-2.2-3-5-3s-5 1.1-5 3 2 2.7 5 3.5 5 1.6 5 3.5-2.2 3-5 3-5-1.1-5-3"/></svg><span>P&amp;L &amp; alerts</span></button>
+      <button role="tab" data-tab="pnl"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M17 7.5c0-1.9-2.2-3-5-3s-5 1.1-5 3 2 2.7 5 3.5 5 1.6 5 3.5-2.2 3-5 3-5-1.1-5-3"/></svg><span>P&amp;L</span></button>
+      <button role="tab" data-tab="pnlmore"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M9 11h7M9 15h7M9 19h4"/></svg><span>Journal &amp; alerts</span></button>
       <button role="tab" data-tab="cryptoopt"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18l5-6 4 3 7-9"/><path d="M4 20h16"/></svg><span>Crypto options</span></button>
       <button role="tab" data-tab="cryptopnl"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 8h4.5a2 2 0 0 1 0 4H9h5a2 2 0 0 1 0 4H9M9 8v8M11 6v2M11 16v2"/></svg><span>Crypto P&amp;L</span></button>
       <button role="tab" data-tab="mcx"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18h16l-2.5-6h-11z"/><path d="M8 12l1.5-5h5L16 12"/></svg><span>Gold &amp; silver</span></button>
@@ -1448,12 +1449,17 @@
   <div class="panel" id="results-panel">
     <div class="jobhead"><h2>Your results</h2>
       <label>Group by <select id="results-group"></select></label></div>
-    <p class="hint">What your own closed trades on this account say. A trade is one position from buy to sell, after charges. Write the setup and the stoploss for each trade in the journal below to see which setups pay and your results in R (multiples of the planned risk).</p>
+    <p class="hint">What your own closed trades on this account say. A trade is one position from buy to sell, after charges. Write the setup and the stoploss for each trade in the trade journal (on the Journal &amp; alerts page) to see which setups pay and your results in R (multiples of the planned risk).</p>
     <p class="pnl-sentence" id="results-sentence"></p>
     <div class="tiles" id="results-tiles"></div>
     <div class="scroll" id="results-table"></div>
     <p class="hint" id="results-other"></p>
   </div>
+</section>
+
+<section id="tab-pnlmore" class="tab" hidden>
+  <p class="hint" id="pnlmore-about"></p>
+  <div id="pnlmore-error" class="error" hidden></div>
   <div class="panel" id="journal-panel">
     <div class="jobhead"><h2>Trade journal</h2><span class="hint" id="journal-count"></span></div>
     <p class="hint">Each trade with its plan and your review. Write a note for any trade: why you took it, the stoploss you planned, and afterwards whether you followed the plan and what went wrong. The review is what turns trades into lessons.</p>

@@ -67,6 +67,10 @@ class Ledger:
         self._now = now
         self._lock = threading.RLock()
         self._seen: set[str] = set()
+        # The file read and parsed, and each account's walk, kept until the file changes: the P&L screens, the
+        # journal, the loss limit and the open-P&L sampler all read the same ledger many times a minute.
+        self._parsed: tuple[tuple, list[dict]] | None = None
+        self._walks: dict[str, tuple[tuple, tuple]] = {}
         for fill in self.fills():
             if fill.get("trade_id"):
                 self._seen.add(str(fill["trade_id"]))
@@ -110,16 +114,37 @@ class Ledger:
                 handle.write(json.dumps(entry) + "\n")
             return True
 
-    def fills(self) -> list[dict]:
+    def _signature(self) -> tuple | None:
+        """What changes whenever the file does: fills are only ever appended, so its size grows with each one."""
         try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
+            st = self.path.stat()
         except OSError:
-            return []
-        out = []
-        for line in lines:
-            with contextlib.suppress(json.JSONDecodeError):
-                out.append(json.loads(line))
-        return out
+            return None
+        return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+    def _parse(self) -> tuple[tuple | None, list[dict]]:
+        with self._lock:
+            signature = self._signature()
+            if signature is None:
+                return None, []
+            if self._parsed and self._parsed[0] == signature:
+                return self._parsed
+            try:
+                lines = self.path.read_text(encoding="utf-8").splitlines()
+            except OSError:
+                return None, []
+            out = []
+            for line in lines:
+                with contextlib.suppress(json.JSONDecodeError):
+                    out.append(json.loads(line))
+            # Read again after the read: a fill written while reading makes this copy stale, so it is not kept.
+            if self._signature() == signature:
+                self._parsed = (signature, out)
+            return signature, out
+
+    def fills(self) -> list[dict]:
+        """Every fill, oldest first as written. Each call gets its own copies, so a caller may change them."""
+        return [dict(fill) for fill in self._parse()[1]]
 
     def open_by_source(self, mode: str, exchange: str, tradingsymbol: str) -> dict[str, int]:
         """The signed quantity of one instrument each source (algo, chart order, manual) still holds in ``mode``, from
@@ -134,13 +159,25 @@ class Ledger:
 
     def _walk(self, mode: str) -> tuple[dict, dict, dict, list]:
         """Every fill of one account by average cost: the books (per source and instrument), the per-source
-        totals, realized P&L by day, and the closed trades."""
+        totals, realized P&L by day, and the closed trades. Worked out once per change of the file; callers read
+        the result and must not change it (``closed_trades`` hands out copies)."""
+        with self._lock:
+            signature, fills = self._parse()
+            kept = self._walks.get(mode)
+            if signature is not None and kept and kept[0] == signature:
+                return kept[1]
+            result = self._walk_fills(mode, fills)
+            if signature is not None:
+                self._walks[mode] = (signature, result)
+            return result
+
+    def _walk_fills(self, mode: str, fills: list[dict]) -> tuple[dict, dict, dict, list]:
         books: dict[tuple, dict] = {}
         sources: dict[str, dict] = defaultdict(lambda: {"realized": 0.0, "charges": 0.0, "trades": 0, "wins": 0,
                                                         "fills": 0, "turnover": 0.0})
         days: dict[str, float] = defaultdict(float)
         closed = []
-        for fill in settle(sorted((f for f in self.fills() if f.get("mode") == mode), key=lambda f: f["time_ist"])):
+        for fill in settle(sorted((f for f in fills if f.get("mode") == mode), key=lambda f: f["time_ist"])):
             # A chart order's exits (its GTT, stoploss or target order) close the position its manual entry opened.
             source = "manual" if str(fill["source"]).startswith("chart:") else fill["source"]
             day = fill["time_ist"][:10]
@@ -220,10 +257,15 @@ class Ledger:
                 book["raw"] += rest * price if buying else -rest * price
         return books, sources, days, closed
 
-    def report(self, mode: str, price_of=None) -> dict:
-        """Everything the P&L screen shows for one account."""
+    def report(self, mode: str, price_of=None, prices_of=None) -> dict:
+        """Everything the P&L screen shows for one account. Open positions are priced by ``price_of`` (one
+        instrument at a time) or ``prices_of`` (a list of instruments at once, answering a dict)."""
         today = self._now().strftime("%Y-%m-%d")
         books, sources, days, closed = self._walk(mode)
+        if prices_of:
+            batch = prices_of([f"{exchange}:{symbol}" for (_, exchange, symbol), book in books.items()
+                               if book["quantity"]]) or {}
+            price_of = batch.get
         open_rows, unrealized, unrealized_today = [], 0.0, 0.0
         for (source, exchange, symbol), book in books.items():
             if not book["quantity"]:
@@ -273,7 +315,7 @@ class Ledger:
 
     def closed_trades(self, mode: str) -> list[dict]:
         """Every closed trade of one account, oldest first (the P&L screen shows the latest 200)."""
-        return self._walk(mode)[3]
+        return [dict(row) for row in self._walk(mode)[3]]
 
     def legs(self, source: str, price_of=None, modes: tuple[str, ...] = ("paper", "live")) -> list[dict]:
         """One row per instrument a source (an algo) traded: what it bought and sold at, its booked and open
