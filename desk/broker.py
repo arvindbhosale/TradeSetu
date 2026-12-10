@@ -597,6 +597,8 @@ class Desk:
         self._sent: deque = deque()                 # monotonic times of recent live orders, for the rate cap
         self._rate_lock = threading.Lock()
         self.live_price = None                      # instrument -> price from Kite's live stream, or None
+        self._screen_prices: dict[str, tuple[float, None]] = {}   # instrument with no price -> (ask again after, None)
+        self._screen_lock = threading.Lock()
 
     # -- prices and account ------------------------------------------------
 
@@ -622,6 +624,52 @@ class Desk:
             except Exception:  # noqa: BLE001 - no price is a reportable state, not a crash
                 pass
         return None, "no price available"
+
+    SCREEN_MISS_SECONDS = 60        # an instrument with no price is not asked for again this long
+
+    def screen_prices(self, instruments) -> dict[str, float | None]:
+        """Last prices of many instruments for a screen (P&L, journal, funds, Telegram): the live stream first, then
+        ONE Kite call for all the rest, then Yahoo's delayed close for shares only (Yahoo has no Indian futures or
+        options, so asking for them only waits on the network). A price is always asked for afresh; an instrument
+        nobody has a price for is not asked about again for a minute, so a screen that refreshes does not wait on it
+        each time. Orders and algos keep using ``last_price``."""
+        wanted = list(dict.fromkeys(i for i in instruments if i))
+        out: dict[str, float | None] = {}
+        clock = time.monotonic()
+        rest = []
+        for instrument in wanted:
+            price = None
+            if self.live_price is not None:
+                with contextlib.suppress(Exception):
+                    price = self.live_price(instrument) or None
+            if price:
+                out[instrument] = price
+                continue
+            with self._screen_lock:
+                kept = self._screen_prices.get(instrument)
+            if kept and kept[0] > clock:
+                out[instrument] = kept[1]
+            else:
+                rest.append(instrument)
+        if not rest:
+            return out
+        found: dict[str, float] = {}
+        if self.kite.connected and "get_ltp" in self.kite.tools:
+            with contextlib.suppress(KiteError):
+                found = self.kite.ltp(rest)
+        for instrument in rest:
+            price = found.get(instrument)
+            exchange, _, symbol = instrument.partition(":")
+            if not price and self._price_lookup and exchange in ("NSE", "BSE"):
+                with contextlib.suppress(Exception):      # no price is a reportable state, not a crash
+                    price = float(self._price_lookup(from_kite(exchange, symbol)))
+            out[instrument] = price or None
+            with self._screen_lock:
+                if price:
+                    self._screen_prices.pop(instrument, None)
+                else:
+                    self._screen_prices[instrument] = (time.monotonic() + self.SCREEN_MISS_SECONDS, None)
+        return out
 
     def orders_today(self, mode: str) -> int:
         today = self._now().strftime("%Y-%m-%d")
@@ -1298,10 +1346,16 @@ class Desk:
 
     # -- fills, P&L and the daily loss limit ---------------------------------
 
-    def sync_live_fills(self) -> int:
-        """Copy today's Kite trades for orders this desk placed into the ledger. Returns how many were new."""
+    def sync_live_fills(self, max_age: float = 0) -> int:
+        """Copy today's Kite trades for orders this desk placed into the ledger. Returns how many were new.
+        ``max_age``: skip when the last copy is younger than this many seconds (screens that open together and
+        refresh on a timer would otherwise each ask Kite for the whole trade book)."""
         if not (self.kite.connected and "get_trades" in self.kite.tools):
             return 0
+        clock = time.monotonic()
+        if max_age and clock - getattr(self, "_fills_synced", -1e9) < max_age:
+            return 0
+        self._fills_synced = clock
         placed = {str(row.get("order_id")): row for row in self.journal_rows(500)
                   if row.get("mode") == "live" and row.get("ok") and not row.get("gtt")}
         if not placed:
@@ -1327,7 +1381,8 @@ class Desk:
         return added
 
     def pnl(self, mode: str) -> dict:
-        return self.ledger.report(mode, lambda instrument: self.last_price(instrument)[0])
+        """The P&L report of one account for a screen, its open positions priced in one batch (``screen_prices``)."""
+        return self.ledger.report(mode, prices_of=self.screen_prices)
 
     def funds(self, mode: str) -> dict:
         """The account's money for the P&L screen: the paper book's capital and cash, or what Kite reports."""
@@ -1336,13 +1391,14 @@ class Desk:
     def _paper_funds(self) -> dict:
         book = self.paper.snapshot()
         invested, held, unpriced = 0.0, 0.0, []
+        prices = self.screen_prices(list(book["positions"]))
         for instrument, position in book["positions"].items():
             exchange, symbol = instrument.split(":", 1)
             quantity, average = int(position["quantity"]), float(position["average_price"])
             factor, future = multiplier(exchange, symbol), is_future(exchange, symbol)
             if quantity > 0 and not future:
                 invested += quantity * average * factor
-            last = self.last_price(instrument)[0]
+            last = prices.get(instrument)
             if not last:
                 unpriced.append(symbol)
                 last = average

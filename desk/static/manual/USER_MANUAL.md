@@ -408,7 +408,7 @@ The **Gold & silver** tab trades MCX gold and silver futures and options through
 
 ### P&L and alerts
 
-How the desk's own trading has done, on the account selected at the top (Paper or Live).
+How the desk's own trading has done, on the account selected at the top (Paper or Live). It is two pages: **P&L** (the totals, account funds, what you still hold, closed trades and your results) and **Journal & alerts** (the trade journal, profit/loss by algo, the chart, downloads, statistics, the tax statement and alerts). Each page loads only what it shows, so it stays quick with many trades.
 
 ![P&L and alerts](img/20-pnl.png)
 
@@ -426,7 +426,9 @@ A sentence at the top says it in words, for example *Booked profit of ₹2,400 o
 - **Paper:** Starting capital, Cash available (free to buy with), Invested (what you hold, at buy price), Account value (cash plus what you hold at the current price) and Change since start.
 - **Live:** read from your broker for Equity and F&O and for Commodity (MCX): Available to trade (after margin in use), Used margin, Cash (with the opening balance and money added today, where the broker reports them) and Collateral from pledged holdings when there is any. Your broker must be connected and logged in.
 
-Below: **Still holding** (each open position with its entry and current price), **Closed trades** (buy price, sell price, profit/loss), **Profit/Loss by algo** (each algo, the scanner, and your manual orders, so you can see which one earns its keep) and the running total day by day.
+Below: **Still holding** (each open position with its entry and current price), **Closed trades** (buy price, sell price, profit/loss; the newest 100 first, **Show all** for the rest) and **Your results**.
+
+On **Journal & alerts**: the **Trade journal**, **Profit/Loss by algo** (each algo, the scanner, and your manual orders, so you can see which one earns its keep), the running total day by day, the downloads, price alerts and alerts.
 
 **Advanced** (closed until you open it): win rate, best and worst day, the largest fall from a peak (max drawdown), charges paid, the daily loss limit and what is counted. **Tax statement (estimate)**, also closed until you open it, is described under Downloads below.
 
@@ -436,7 +438,7 @@ Every tile with a **?** explains itself: press it for what the number means, wor
 
 ### Price alerts
 
-**P&L & alerts → Price alerts.** A message when a share, a future or a coin reaches your price.
+**Journal & alerts → Price alerts.** A message when a share, a future or a coin reaches your price.
 
 ![Price alerts](img/21-price-alerts.png)
 
@@ -608,7 +610,7 @@ Selling is allowed whenever the market is open.
 4. In Settings paste the **Bot token** and **Chat id**, tick **Send alerts to Telegram**, and Save.
 5. Press **Send a test alert**. A message should arrive within seconds; if not, the reason is shown.
 
-The same alerts always appear on the P&L & alerts screen, with or without Telegram.
+The same alerts always appear on the Journal & alerts page, with or without Telegram.
 
 Instead of steps 3 and the chat id: save the bot token, press **Link my Telegram**, and press **Start** in the bot chat that opens. The chat id fills in by itself and the bot confirms.
 

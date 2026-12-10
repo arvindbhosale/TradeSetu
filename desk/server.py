@@ -1036,7 +1036,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         if mode not in ("paper", "live"):
             raise ValueError("mode must be paper or live")
         if mode == "live":
-            desk.sync_live_fills()
+            desk.sync_live_fills(max_age=10)
         report = desk.pnl(mode)
         report["loss_limit"] = settings.get("daily_loss_limit")
         return report
@@ -4281,24 +4281,28 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
 
     # -- trade journal and your results ------------------------------------------
 
-    def journal_trades(mode: str) -> list[dict]:
-        report = desk.pnl(mode)
+    def journal_trades(mode: str, priced: bool = True) -> list[dict]:
+        # ``priced`` False: open positions without current prices (the other account's comparison reads closed
+        # trades only, so it need not wait on a price for each of its open positions).
+        report = desk.pnl(mode) if priced else desk.ledger.report(mode)
         closed, open_rows = desk.ledger.closed_trades(mode), report["open"]
         linked = notes.attach([{"key": r["key"], "mode": mode, "source": r["source"], "exchange": r["exchange"],
                                 "symbol": r["symbol"], "opened_at": r["opened_at"]} for r in [*closed, *open_rows]])
         return peaks.attach(results.positions(closed, open_rows, linked))
 
     @app.get("/api/journal")
-    def journal(mode: str = "paper"):
+    def journal(mode: str = "paper", rows: int = 500):
+        """The trade journal and your results. ``rows``: how many trades to send (0 for the results alone, which the
+        P&L page shows; the journal page lists them)."""
         if mode not in ("paper", "live"):
             raise ValueError("mode must be paper or live")
         if mode == "live":
-            desk.sync_live_fills()
+            desk.sync_live_fills(max_age=10)
         trades = journal_trades(mode)
         other = "live" if mode == "paper" else "paper"
-        return {"mode": mode, "trades": trades[:500], "pending": notes.pending(mode)[-50:],
+        return {"mode": mode, "trades": trades[:max(0, min(rows, 500))], "pending": notes.pending(mode)[-50:],
                 "results": results.report(trades),
-                "other": {"mode": other, **results.summarize([t for t in journal_trades(other) if t["status"] == "Closed"])},
+                "other": {"mode": other, **results.summarize([t for t in journal_trades(other, priced=False) if t["status"] == "Closed"])},
                 "setups": notes.setups(), "mistakes": list(MISTAKES)}
 
     @app.post("/api/journal")

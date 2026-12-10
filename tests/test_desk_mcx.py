@@ -131,6 +131,7 @@ def setup(tmp_path, clock, kite=None, **settings):
                 price_lookup=lambda s: None, now=clock, contract_lookup=metals.contract,
                 ledger=Ledger(tmp_path / "fills.jsonl", now=clock))
     desk.last_price = lambda instrument: (prices(getattr(instrument, "instrument", instrument)), "test")
+    desk.screen_prices = lambda instruments: {i: desk.last_price(i)[0] for i in instruments}   # screens use the same test prices
     engine = FnoAlgoEngine(desk, metals, path=tmp_path / "fno.json", now=clock)
     desk.algo_claims = engine.claimed
     return engine, desk, prices
