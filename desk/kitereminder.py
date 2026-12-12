@@ -155,14 +155,21 @@ class KiteReminder:
         if not self.is_trading_day(now):
             self._decide(day, "not a trading day")
             return
-        if self.settings.all().get("broker", "kite") != "kite":
-            self._decide(day, "the desk uses another broker")
-            return
+        broker = self.settings.all().get("broker", "kite")
+        label, until = "Kite", "6 AM"
+        if broker != "kite":
+            from .brokers import BROKERS
+
+            cls = (BROKERS.get(broker) or {}).get("cls")
+            if not cls or cls.login_kind != "oauth":
+                self._decide(day, "the desk uses another broker")
+                return
+            label, until = BROKERS[broker]["label"], "3:30 AM" if broker == "upstox" else "the next morning"
         signed_in = kite_signed_in(self.kite)
         if signed_in is None:
             return                              # Kite could not say; ask again on the next tick
         if signed_in:
-            self._decide(day, "already logged in to Kite")
+            self._decide(day, f"already logged in to {label}")
             return
         target = self.notifier.telegram_target(require_alerts=False)
         if not target:
@@ -170,10 +177,10 @@ class KiteReminder:
             return
         link = self.link()
         local = "//127.0.0.1" in link or "//localhost" in link
-        text = ("🔑 Log in to Kite for today\n"
-                "Your desk is not connected to Kite yet. One login lasts until 6 AM tomorrow."
+        text = (f"🔑 Log in to {label} for today\n"
+                f"Your desk is not connected to {label} yet. One login lasts until {until} tomorrow."
                 + (f"\nLog in: {link}" + (" (opens on the computer running the desk)" if local else "")
-                   if link else "\nOpen the desk → Trade → Log in to Kite."))
+                   if link else f"\nOpen the desk → Trade → Log in to {label}."))
         self.notifier.deliver(target, text)
         problem = self.notifier.last_error
         if problem:

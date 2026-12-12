@@ -704,13 +704,22 @@ Pick the broker, fill in its fields and press **Save settings**. Secret fields s
 | Broker | What to enter | Signing in |
 |---|---|---|
 | Zerodha Kite | Your Kite Connect API key and secret (see **Zerodha Kite Connect** below), or nothing to keep using the MCP server | One login a day on Zerodha's page; it lasts until 6 AM the next morning |
-| Upstox | API key and secret from your Upstox developer app | **Log in to Upstox** gives a link to Upstox's login page; after signing in you come back to the desk. Register the redirect URL shown under the broker list on the Upstox app. |
+| Upstox | API key and secret from your Upstox developer app, and the Algo name set on that app (optional) | **Log in to Upstox** gives a link to Upstox's login page; after signing in you come back to the desk. Register the redirect URL shown under the broker list on the Upstox app. One login lasts until 3:30 AM and survives a restart. |
 | Dhan | Client id and the access token from web.dhan.co → My Profile → DhanHQ Trading APIs | **Log in to Dhan** checks the token. Paste a new token when it expires. |
 | Angel One | SmartAPI key, client code, account PIN and TOTP secret (the text under the QR code at smartapi.angelone.in/enable-totp) | **Log in to Angel One** signs in at once with a fresh one-time code. |
 | Fyers | App ID and secret key from myapi.fyers.in | Like Upstox: a link to Fyers' login page, then back to the desk. |
 | Groww | An access token from groww.in/trade-api, or an API key with its secret (approve the key on Groww each day) or TOTP secret | **Log in to Groww** signs in with what you gave. |
 
 Every broker's session ends overnight; log in again each trading day. Instruments keep Kite's names whichever broker you use (`NFO:NIFTY25NOV24000CE`), so algos and watchlists carry over when you change broker. GTT orders are Kite only, and charges are estimated with Zerodha's schedule.
+
+### Upstox
+
+1. Open account.upstox.com/developer/apps and create an app (free). Copy its **API key** and **API secret** into Settings → Broker → Upstox.
+2. Set the app's **Redirect URL** to the address shown under the broker list: `http://127.0.0.1:47800/broker/callback` on the desktop app, your desk's address followed by `/broker/callback` on a server.
+3. For live orders, register the **static IP** of the machine running the desk on the same app page (SEBI rule since 1 April 2026; reading prices and your account works from any IP). If you set an **Algo name** there, enter the same name in Settings: the desk sends it with every order.
+4. On **Trade**, press **Connect**, then **Log in to Upstox**. The login lasts until 3:30 AM and is kept if you restart TradeSetu. If the page after Upstox's login does not load, copy its address into **Finish login**.
+
+With Upstox chosen, live prices (index strip, live chart, Pro Scalper) stream from Upstox's market data feed, and Pro Scalper can move its stoploss and entry orders at Upstox. The 08:30 Telegram login reminder links to the Upstox login. GTT orders and Zerodha's margin calculator stay Kite only.
 
 ### Zerodha Kite Connect (your own API key)
 

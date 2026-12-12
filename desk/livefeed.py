@@ -14,6 +14,9 @@ The binary format is Kite's (as its official clients read it): a message holds a
 its length and then big-endian fields. Prices are in paise (divide by 100); currency futures use other divisors.
 Packet sizes: 8 bytes = last price only, 28/32 = an index (quote/full), 44 = quote, 184 = full with 5-level depth.
 A 1-byte message is a heartbeat. Text messages carry order updates and errors as JSON.
+
+With Upstox chosen as the broker the same connection logic streams from Upstox's market data feed instead
+(:class:`desk.brokers.upstoxfeed.UpstoxFeed`); screens and watchers ask for the same Kite names either way.
 """
 
 from __future__ import annotations
@@ -112,6 +115,73 @@ def parse_message(message: bytes) -> list[dict]:
     return [t for t in (parse_packet(p) for p in split_packets(message)) if t]
 
 
+def _order(token) -> tuple:
+    """Sort key for instrument tokens: Kite's are numbers, Upstox's are text."""
+    return (isinstance(token, str), token)
+
+
+# -- the broker the stream talks to ----------------------------------------------------------------------------
+
+class KiteFeed:
+    """How the stream talks to Kite (direct Kite Connect only)."""
+
+    name, label = "kite", "Kite"
+    max_instruments = MAX_PER_CONNECTION
+    merge = False
+
+    @staticmethod
+    def _direct(kite):
+        direct = getattr(kite, "direct", None)
+        return direct if direct is not None and getattr(kite, "is_direct", False) else None
+
+    def credentials(self, kite):
+        direct = self._direct(kite)
+        if direct is None or not direct.connected or not direct.signed_in:
+            return None
+        return direct.api_key, direct.token
+
+    def unavailable(self, kite) -> str:
+        if not getattr(kite, "is_direct", False):
+            return ("Live streaming needs Kite Connect: save your Kite Connect API key and secret in "
+                    "Settings → Broker and log in to Kite. Prices update every few seconds until then.")
+        return "Log in to Kite (Trade tab) to start live prices. One login lasts until 6 AM."
+
+    def url(self, kite, creds) -> str:
+        return f"{WS_URL}?{urlencode({'api_key': creds[0], 'access_token': creds[1]})}"
+
+    def resolve(self, kite, key: str):
+        direct = self._direct(kite)
+        if direct is None:
+            return None
+        row = None
+        with contextlib.suppress(Exception):
+            row = direct.instrument(key)
+        token = int(row.get("instrument_token") or 0) if row else 0
+        return token or None
+
+    def subscribe(self, socket, add: list, drop: list) -> None:
+        if drop:
+            socket.send(json.dumps({"a": "unsubscribe", "v": drop}))
+        if add:
+            socket.send(json.dumps({"a": "subscribe", "v": add}))
+            socket.send(json.dumps({"a": "mode", "v": ["full", add]}))
+
+    def ticks(self, message: bytes) -> list[dict]:
+        return parse_message(message)
+
+
+KITE_FEED = KiteFeed()
+
+
+def feed_for(kite):
+    """The feed for the broker the desk uses now: Kite, or the chosen broker's own (Upstox)."""
+    name = getattr(kite, "__dict__", {}).get("name", "kite")
+    if name == "kite":
+        return KITE_FEED
+    cls = getattr(getattr(kite, "active", None), "live_feed", None)
+    return cls() if cls else None
+
+
 # -- one connection for the whole desk ------------------------------------------------------------------------
 
 class Listener:
@@ -157,8 +227,9 @@ class KiteStream:
         self._clock = clock
         self._lock = threading.RLock()
         self._listeners: set[Listener] = set()
-        self._token_of: dict[str, int] = {}          # "NSE:NIFTY 50" -> 256265
-        self._key_of: dict[int, str] = {}
+        self._token_of: dict[str, int | str] = {}    # "NSE:NIFTY 50" -> 256265 (Upstox: "NSE_INDEX|Nifty 50")
+        self._key_of: dict[int | str, str] = {}
+        self._feed = None                            # the broker feed the maps above belong to
         self._unknown: dict[str, str] = {}           # keys Kite does not list, with the reason
         self._latest: dict[int, dict] = {}
         self._subscribed: set[int] = set()
@@ -169,6 +240,7 @@ class KiteStream:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._socket = None
+        self._socket_feed = KITE_FEED                # the feed the open socket speaks
         self.state = "off"                           # off / connecting / live / error
         self.reason = ""
         self.since: float | None = None
@@ -177,37 +249,43 @@ class KiteStream:
         self._idle_since: float | None = None
 
     # -- who can stream --------------------------------------------------------------------------------------
-    def _credentials(self) -> tuple[str, str] | None:
-        direct = getattr(self.kite, "direct", None)
-        if direct is None or not getattr(self.kite, "is_direct", False):
-            return None
-        if not direct.connected or not direct.signed_in:
-            return None
-        return direct.api_key, direct.token
+    def feed(self):
+        """The broker feed in use. When the broker changes, what was known about the old one is dropped."""
+        feed = feed_for(self.kite)
+        with self._lock:
+            if self._feed is not None and (feed is None or feed.name != self._feed.name):
+                self._token_of, self._key_of, self._unknown, self._latest = {}, {}, {}, {}
+                self._subscribed, self._wanted = set(), set()
+                for item in self._listeners:
+                    item.changed = set()
+            self._feed = feed
+        return feed
+
+    def _credentials(self):
+        feed = self.feed()
+        return feed.credentials(self.kite) if feed else None
 
     def available(self) -> tuple[bool, str]:
-        if not getattr(self.kite, "is_direct", False):
-            return False, ("Live streaming needs Kite Connect: save your Kite Connect API key and secret in "
-                           "Settings → Broker and log in to Kite. Prices update every few seconds until then.")
-        if self._credentials() is None:
-            return False, "Log in to Kite (Trade tab) to start live prices. One login lasts until 6 AM."
+        feed = self.feed()
+        if feed is None:
+            label = getattr(self.kite, "status", lambda: {})().get("broker_label") or "This broker"
+            return False, f"{label} has no live stream in TradeSetu. Prices update every few seconds."
+        if feed.credentials(self.kite) is None:
+            return False, feed.unavailable(self.kite)
         return True, ""
 
     # -- instruments ------------------------------------------------------------------------------------------
-    def _resolve(self, key: str) -> int | None:
+    def _resolve(self, key: str):
         if key in self._token_of:
             return self._token_of[key]
         if key in self._unknown:
             return None
-        direct = getattr(self.kite, "direct", None)
-        if direct is None or self._credentials() is None:
+        feed = self.feed()
+        if feed is None or feed.credentials(self.kite) is None:
             return None
-        row = None
-        with contextlib.suppress(Exception):
-            row = direct.instrument(key)
-        token = int(row.get("instrument_token") or 0) if row else 0
+        token = feed.resolve(self.kite, key)
         if not token:
-            self._unknown[key] = "Kite does not list this instrument"
+            self._unknown[key] = f"{feed.label} does not list this instrument"
             return None
         self._token_of[key] = token
         self._key_of[token] = key
@@ -220,17 +298,24 @@ class KiteStream:
             else:
                 self._listeners.discard(listener)
             listener.keys = keys
-            for key in keys:
-                self._resolve(key)
-            self._wanted = {self._token_of[k] for item in self._listeners for k in item.keys if k in self._token_of}
-            if len(self._wanted) > MAX_PER_CONNECTION:
-                self._wanted = set(sorted(self._wanted)[:MAX_PER_CONNECTION])
+            self._rewire()
             # Whatever is already known is handed over at once, so a screen opened mid-session is not blank.
             listener.changed = {k for k in keys if self._token_of.get(k) in self._latest}
             if listener.changed:
                 listener.event.set()
         self._ensure_thread()
         self._wake.set()
+
+    def _rewire(self) -> None:
+        """Resolve every key the screens want (again, after a login or a change of broker) and what to subscribe."""
+        with self._lock:
+            for item in list(self._listeners):
+                for key in item.keys:
+                    self._resolve(key)
+            self._wanted = {self._token_of[k] for item in self._listeners for k in item.keys if k in self._token_of}
+            cap = self._feed.max_instruments if self._feed else MAX_PER_CONNECTION
+            if len(self._wanted) > cap:
+                self._wanted = set(sorted(self._wanted, key=_order)[:cap])
 
     def listen(self, keys) -> Listener:
         return Listener(self, list(keys))
@@ -277,7 +362,7 @@ class KiteStream:
         with self._lock:
             if self._thread and self._thread.is_alive():
                 return
-            if not self._wanted:
+            if not self._wanted and not any(item.keys for item in self._listeners):
                 return
             self._stop.clear()
             self._thread = threading.Thread(target=self._run, name="kite-stream", daemon=True)
@@ -304,6 +389,16 @@ class KiteStream:
         while not self._stop.is_set():
             with self._lock:
                 wanted = set(self._wanted)
+                if not wanted:
+                    self._rewire()                   # a login or a new broker may name the screens' keys now
+                    wanted = set(self._wanted)
+                asked = any(item.keys for item in self._listeners)
+            if not wanted and asked:
+                ok, why = self.available()
+                self._set("off", why if not ok else "")
+                self._wake.wait(10.0)
+                self._wake.clear()
+                continue
             if not wanted:
                 self._idle_since = self._idle_since or self._clock()
                 if self._clock() - self._idle_since > IDLE_CLOSE_SECONDS:
@@ -314,23 +409,25 @@ class KiteStream:
                 continue
             self._idle_since = None
             creds = self._credentials()
-            if creds is None:
+            feed = self._feed
+            if creds is None or feed is None:
                 ok, why = self.available()
                 self._set("off", why)
                 self._wake.wait(10.0)
                 self._wake.clear()
                 continue
-            self._set("connecting", "Connecting to Kite…")
+            label = feed.label
+            self._set("connecting", f"Connecting to {label}…")
             try:
-                url = f"{WS_URL}?{urlencode({'api_key': creds[0], 'access_token': creds[1]})}"
-                self._socket = self._connect(url)
+                self._socket = self._connect(feed.url(self.kite, creds))
+                self._socket_feed = feed
             except Exception as exc:  # noqa: BLE001 - every failure is a reason to wait and try again
                 message = str(exc)
-                if "403" in message or "401" in message:
-                    self._set("error", "Kite refused the stream: today's login may have ended. Log in to Kite again.")
+                if "403" in message or "401" in message or getattr(exc, "needs_login", False):
+                    self._set("error", f"{label} refused the stream: today's login may have ended. Log in to {label} again.")
                     self._wake.wait(30.0)
                 else:
-                    self._set("error", f"Could not reach Kite's stream ({message[:120]}). Retrying.")
+                    self._set("error", f"Could not reach {label}'s stream ({message[:120]}). Retrying.")
                     self._wake.wait(backoff)
                 self._wake.clear()
                 backoff = min(backoff * 2, 30.0)
@@ -342,8 +439,8 @@ class KiteStream:
                 self._pump()
             except Exception as exc:  # noqa: BLE001
                 if not self._stop.is_set():
-                    self._set("error", f"Kite's stream dropped ({str(exc)[:120]}). Reconnecting.")
-                    logger.info("Kite stream dropped: %s", exc)
+                    self._set("error", f"{label}'s stream dropped ({str(exc)[:120]}). Reconnecting.")
+                    logger.info("%s stream dropped: %s", label, exc)
             finally:
                 with contextlib.suppress(Exception):
                     self._socket.close()
@@ -354,14 +451,11 @@ class KiteStream:
 
     def _sync_subscriptions(self) -> None:
         with self._lock:
-            add = sorted(self._wanted - self._subscribed)
-            drop = sorted(self._subscribed - self._wanted)
+            add = sorted(self._wanted - self._subscribed, key=_order)
+            drop = sorted(self._subscribed - self._wanted, key=_order)
             self._subscribed = set(self._wanted)
-        if drop:
-            self._socket.send(json.dumps({"a": "unsubscribe", "v": drop}))
-        if add:
-            self._socket.send(json.dumps({"a": "subscribe", "v": add}))
-            self._socket.send(json.dumps({"a": "mode", "v": ["full", add]}))
+        if add or drop:
+            self._socket_feed.subscribe(self._socket, add, drop)
 
     def _pump(self) -> None:
         self._set("live", "")
@@ -374,14 +468,14 @@ class KiteStream:
                         return
                 else:
                     self._idle_since = None
-            if self._credentials() is None:
-                return                               # logged out: drop the connection, _run reports why
+            if self._credentials() is None or self._feed is None or self._feed.name != self._socket_feed.name:
+                return                               # logged out or another broker: drop the connection
             self._sync_subscriptions()
             try:
                 message = self._socket.recv(0.5)
             except TimeoutError:
                 if self._clock() - last_message > 30:
-                    raise ConnectionError("no data from Kite for 30 seconds") from None
+                    raise ConnectionError(f"no data from {self._socket_feed.label} for 30 seconds") from None
                 continue
             last_message = self._clock()
             if isinstance(message, (bytes, bytearray)):
@@ -390,7 +484,8 @@ class KiteStream:
                 self._on_text(message)
 
     def _on_binary(self, message: bytes) -> None:
-        ticks = parse_message(message)
+        feed = getattr(self, "_socket_feed", None) or KITE_FEED
+        ticks = feed.ticks(message)
         if not ticks:
             return
         now = self._clock()
@@ -401,7 +496,10 @@ class KiteStream:
                 if key is None:
                     continue
                 old = self._latest.get(tick["token"])
-                merged = {**old, "ltp": tick["ltp"]} if tick["mode"] == "ltp" and old else tick
+                if feed.merge and old:
+                    merged = {**old, **tick}
+                else:
+                    merged = {**old, "ltp": tick["ltp"]} if tick["mode"] == "ltp" and old else tick
                 merged["at"], merged["key"] = now, key
                 self._latest[tick["token"]] = merged
                 self.ticks += 1
@@ -454,4 +552,4 @@ def _websocket_connect(url: str) -> _Socket:
                            user_agent_header="TradeDesk-KiteStream/1"))
 
 
-__all__ = ["KiteStream", "Listener", "parse_packet", "parse_message", "split_packets", "FRESH_SECONDS"]
+__all__ = ["KiteStream", "KiteFeed", "feed_for", "Listener", "parse_packet", "parse_message", "split_packets", "FRESH_SECONDS"]

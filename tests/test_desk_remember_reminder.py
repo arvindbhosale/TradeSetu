@@ -356,7 +356,18 @@ def test_the_reminder_api(hosted):
 def test_no_kite_reminder_when_the_desk_uses_another_broker(tmp_path):
     settings, reminder, messages, moment = reminder_setup(tmp_path)
     real = settings.all
-    settings.all = lambda: {**real(), "broker": "upstox"}
+    settings.all = lambda: {**real(), "broker": "dhan"}       # signs in with a pasted token: no link to send
     moment["now"] = moment["now"].replace(minute=30)
     reminder.tick()
     assert messages == [] and reminder.status()["last_outcome"] == "the desk uses another broker"
+
+
+def test_upstox_gets_its_own_login_reminder(tmp_path):
+    settings, reminder, messages, moment = reminder_setup(tmp_path)
+    real = settings.all
+    settings.all = lambda: {**real(), "broker": "upstox"}
+    moment["now"] = moment["now"].replace(minute=30)
+    reminder.tick()
+    assert len(messages) == 1
+    text = messages[0][1] if isinstance(messages[0], tuple) else str(messages[0])
+    assert "Log in to Upstox" in text and "3:30 AM" in text and "Kite" not in text

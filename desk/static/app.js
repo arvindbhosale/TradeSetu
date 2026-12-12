@@ -1360,10 +1360,11 @@
   function renderKiteInfo() {
     const kite = state.app.kite;
     $("#kite-connect").textContent = kite.connected ? "Disconnect" : "Connect";
-    $("#kite-login").hidden = !kite.connected || (kite.direct && kite.signed_in); $("#kite-refresh").hidden = !kite.connected;
-    $("#kite-logout").hidden = !(kite.connected && kite.direct && kite.signed_in);
-    $("#kite-finish").hidden = !(kite.connected && kite.direct && !kite.signed_in);
     const info = $("#kite-info"), label = kite.broker_label || "Kite", rest = kite.broker && kite.broker !== "kite";
+    const own = kite.direct || (rest && kite.login_kind === "oauth");   // the desk holds the day's login itself
+    $("#kite-login").hidden = !kite.connected || (own && kite.signed_in); $("#kite-refresh").hidden = !kite.connected;
+    $("#kite-logout").hidden = !(kite.connected && own && kite.signed_in);
+    $("#kite-finish").hidden = !(kite.connected && own && !kite.signed_in);
     $("#broker-title").textContent = rest ? label + (kite.broker_status === "experimental" ? " (experimental)" : "") : "Kite (Zerodha)";
     $("#kite-login").textContent = "Log in to " + (rest ? label : "Kite");
     if (!kite.connected) { info.textContent = kite.error || (rest ? `Not connected. Connect to read your ${label} account with the keys in Settings → Broker.` : "Not connected. Connect to read your Zerodha account through the MCP server in Settings."); $("#kite-account").replaceChildren(); return; }
@@ -1374,7 +1375,7 @@
         + (kite.redirect_uri ? ` Redirect URL on your Kite app: ${kite.redirect_uri}` : "");
       return;
     }
-    if (rest) { info.textContent = `Connected to ${label}'s API. ` + (kite.signed_in ? "Signed in for today." : "Press “Log in to " + label + "” to sign in.") + " Experimental: check every live order in your broker's app."; return; }
+    if (rest) { info.textContent = `Connected to ${label}'s API. ` + (kite.signed_in ? `Signed in${kite.session_until ? " until " + kite.session_until + ". No new login is needed until then, even if you restart TradeSetu" : " for today"}.` : "Press “Log in to " + label + "” to sign in." + (kite.broker === "upstox" ? " One login lasts until 3:30 AM." : "")) + " Experimental: check every live order in your broker's app."; return; }
     info.textContent = `Connected over ${kite.transport} to ${kite.endpoint}. ` + (kite.can_trade
       ? "This server can place orders."
       : "This server is read-only (no place_order tool): portfolio and prices only.")
@@ -1401,7 +1402,7 @@
       box.replaceChildren(h("div", { class: "warnbox" },
         login.url ? h("p", {}, `Open this link, sign in to ${state.app.kite.broker_label || "Kite"}, then press Refresh: `, h("a", { href: login.url, target: "_blank", rel: "noopener noreferrer", style: "overflow-wrap:anywhere", text: login.url })) : h("p", { text: login.message })));
       await loadState(); renderKiteInfo();
-      if (login.url && state.app.kite.direct) waitForKiteLogin();
+      if (login.url && (state.app.kite.direct || state.app.kite.login_kind === "oauth")) waitForKiteLogin();
     } catch (err) { showError("#kite-error", err); }
   });
   // Direct Kite Connect: Kite sends the browser back to this desk; notice the login and show the account.
@@ -1437,7 +1438,7 @@
     let account;
     try { account = await api("/kite/account"); }
     catch (err) {
-      if (err.payload && err.payload.needs_login) { const k = state.app.kite, label = k.broker && k.broker !== "kite" ? (k.broker_label || "Kite") : "Kite"; box.replaceChildren(h("div", { class: "warnbox", text: `${label} needs a login. Press “Log in to ${label}”. One login lasts until 6 AM the next morning.` })); await loadState(); renderKiteInfo(); }
+      if (err.payload && err.payload.needs_login) { const k = state.app.kite, label = k.broker && k.broker !== "kite" ? (k.broker_label || "Kite") : "Kite"; box.replaceChildren(h("div", { class: "warnbox", text: `${label} needs a login. Press “Log in to ${label}”. One login lasts until ${k.broker === "upstox" ? "3:30 AM" : "6 AM"} the next morning.` })); await loadState(); renderKiteInfo(); }
       else showError("#kite-error", err);
       return;
     }
