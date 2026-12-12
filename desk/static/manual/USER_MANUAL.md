@@ -6,15 +6,18 @@ The screenshots use sample data, not real prices.
 
 ## Contents
 
+- [What's new (20 November to 10 December 2026)](#whats-new-20-november-to-10-december-2026)
 1. [Read this first](#1-read-this-first)
 2. [Sign in and find your way around](#2-sign-in-and-find-your-way-around)
+   - [Index strip](#index-strip)
    - [Install it as an app](#install-it-as-an-app)
+   - [Desktop and phone app updates](#desktop-and-phone-app-updates)
    - [Markets: sector cards](#markets-sector-cards)
    - [How Uptrend and Downtrend are decided (and changing it)](#how-uptrend-and-downtrend-are-decided)
    - [Stock details: fundamentals and technicals](#stock-details-fundamentals-and-technicals)
    - [Market Pulse](#market-pulse)
    - [Indices](#indices)
-   - [Market tools](#market-tools)
+   - [Market tools](#market-tools): Whale Deals, Results Drift, Sector Compass, Stock Radar, Order Wins, Market Structure, Option OI map, Order flow, Crypto liquidation map
    - [F&O expiries](#fo-expiries)
    - [Option chain: track, paper and live trade](#option-chain-track-paper-and-live-trade)
    - [Index futures: prices and charts](#index-futures-prices-and-charts)
@@ -25,8 +28,20 @@ The screenshots use sample data, not real prices.
    - [Export and tax report](#export-and-tax-report)
 3. [Settings](#3-settings)
    - [Risk per trade](#risk-per-trade)
+   - [Daily loss limit](#daily-loss-limit)
+   - [Alerts to your phone (Telegram)](#alerts-to-your-phone-telegram)
+   - [Control from Telegram](#control-from-telegram)
+   - [Zerodha Kite Connect (your own API key)](#zerodha-kite-connect-your-own-api-key)
 4. [Charts](#4-charts)
+   - [Live chart](#live-chart)
+   - [Watchlist, drawings, imported files and crypto and currency paper trading](#watchlist-drawings-imported-files-and-crypto-and-currency-paper-trading)
+   - [Trade from the chart: Buy, Sell, Short sell, Stoploss and Target](#trade-from-the-chart-buy-sell-short-sell-stoploss-and-target)
+   - [Risk reward: stoploss and target worked out for you](#risk-reward-stoploss-and-target-worked-out-for-you)
+   - [Replay: practise on past candles](#replay-practise-on-past-candles)
+   - [Candle patterns](#candle-patterns-what-followed-them-and-a-range-of-likely-prices)
+   - [Market structure](#market-structure-break-of-structure-and-change-of-character)
 5. [Strategies: combine indicators](#5-strategies-combine-indicators)
+   - [Mother candle breakout](#mother-candle-breakout)
    - [Strategies of market legends](#strategies-of-market-legends)
 6. [Backtest](#6-backtest)
    - [Exit rules: stoploss, target, trailing, re-entry](#exit-rules-stoploss-target-trailing-re-entry)
@@ -34,18 +49,30 @@ The screenshots use sample data, not real prices.
    - [Add to winners](#add-to-winners)
    - [Average down](#average-down)
    - [Risk:reward](#riskreward)
-  - [Create an algo from the result](#create-an-algo-from-the-result)
+   - [Create an algo from the result](#create-an-algo-from-the-result)
+   - [Reading the result](#reading-the-result) (and Download in Excel)
    - [Positional (swing) backtests](#positional-swing-backtests)
+   - [AI scan](#ai-scan-find-a-winning-strategy-across-an-index)
    - [Optimise a strategy (walk-forward)](#optimise-a-strategy-walk-forward)
    - [Pair trading: two stocks that move together](#pair-trading-two-stocks-that-move-together)
    - [Test a stock-picking signal across an index](#test-a-stock-picking-signal-across-an-index)
+   - [Options buying backtest](#options-buying-backtest-simulated)
+   - [Previous Day Breakout](#previous-day-breakout-nifty-option-buying)
+   - [EMA Retest](#ema-retest-nifty-or-banknifty-option-buying)
    - [Index futures backtest](#index-futures-backtest)
    - [Option strategies: straddles, condors, spreads, hedges](#option-strategies-straddles-condors-spreads-hedges)
    - [Portfolios: Ray Dalio's All Weather](#portfolios-ray-dalios-all-weather)
 7. [Scanner: breakouts with GTT orders](#7-scanner-breakouts-with-gtt-orders)
    - [Legend screens: Buffett, Graham, Lynch, Greenblatt, Kedia](#legend-screens-buffett-graham-lynch-greenblatt-kedia)
 8. [Algos: automatic trading](#8-algos-automatic-trading)
+   - [Rules every algo follows](#rules-every-algo-follows)
+   - [Close algo positions yourself](#close-algo-positions-yourself)
+   - [Supervisor](#supervisor)
+   - [Options & Futures algos](#options--futures-algos)
+   - [Overnight option buying (paper only)](#overnight-option-buying-paper-only)
+   - [Crypto algos on Delta Exchange India](#crypto-algos-on-delta-exchange-india)
 9. [Trade: orders, GTT, Kite](#9-trade-orders-gtt-kite)
+   - [Pro Scalper: quick option trades from the index chart](#pro-scalper-quick-option-trades-from-the-index-chart)
 10. [Analyze: the AI agents](#10-analyze-the-ai-agents)
 11. [Your daily routine](#11-your-daily-routine)
 12. [Going live: checklist](#12-going-live-checklist)
@@ -54,22 +81,94 @@ The screenshots use sample data, not real prices.
 
 ---
 
+## What's new (20 November to 10 December 2026)
+
+A short list, in plain words, of what changed in the last few weeks. Each line links to the full explanation further down. Everything here works on the website, the desktop app and the phone app.
+
+**Try every new tool on Paper first.** The tools marked *(tested on practice data only)* were checked with made-up prices when they were added, not yet with a real Kite account. Watch the first live trades closely.
+
+**Safety and signing in**
+
+- **Risk disclaimer.** The first time you open the app it shows seven points about trading risk. Tick *I have read and understood this* and press **I agree, continue**. It asks again only if the text changes. See [Read this first](#1-read-this-first).
+- **Keep me signed in on this device for 30 days**, on your own phone or computer only. See [Sign in](#2-sign-in-and-find-your-way-around).
+- **One Kite login a day.** With your own Kite Connect key saved, a restart or a second browser no longer asks you to log in again. See [Kite Connect](#zerodha-kite-connect-your-own-api-key).
+- **Kite login reminder on Telegram** at 08:30 on trading days, only if you have not logged in yet. See [Alerts to your phone](#alerts-to-your-phone-telegram).
+
+**New trading screens**
+
+- **Pro Scalper** (its own page in the menu): buy a call (CE) or put (PE) from the index chart with one press, with a stoploss and target, an order that waits for an index level, **Exit & flip**, its own daily loss limit, keyboard keys and Kite's live prices. *(tested on practice data only)* See [Pro Scalper](#pro-scalper-quick-option-trades-from-the-index-chart).
+- **Previous Day Breakout** and **EMA Retest**: two NIFTY option buying set-ups, in Pro Scalper and in Backtest. See [Previous Day Breakout](#previous-day-breakout-nifty-option-buying) and [EMA Retest](#ema-retest-nifty-or-banknifty-option-buying).
+- **Control from Telegram**: see positions and P&L, close one trade or all of them, buy any NIFTY, SENSEX or BANKNIFTY option, move the stoploss to cost, get a day summary, protect it with a PIN. *(tested on practice data only)* See [Control from Telegram](#control-from-telegram).
+- **Index strip** with NIFTY, SENSEX, BANK NIFTY, VIX and more along the top of every page. See [Index strip](#index-strip).
+
+**Trading from the chart**
+
+- **Risk reward box**: the stoploss from the last swing, ATR or a %, the target from a ratio (1:2), and the quantity from the rupees you are ready to lose. *(tested on practice data only)* See [Risk reward](#risk-reward-stoploss-and-target-worked-out-for-you).
+- **Wait for a price** before buying, **two targets** (book part at Target 1), **trailing stoploss**.
+- **Index charts trade the future**: on the NIFTY chart the ticket buys or short sells the NIFTY future.
+- **Short sell shares** intraday from the chart, with the stoploss above and the target below. See [Trade from the chart](#trade-from-the-chart-buy-sell-short-sell-stoploss-and-target).
+- **Position tool**: its editor now sits under the chart and the box keeps its place when you change the candle size.
+
+**Algos**
+
+- **Overnight option buying** (paper only): buys a NIFTY option after a 50% jump and sells it at 9:25 the next morning. *(tested on practice data only)* See [Overnight option buying](#overnight-option-buying-paper-only).
+- **Crypto algos on Delta Exchange India**, with Delta charts, a Delta backtest, a **Crypto options** page and a **Crypto P&L** page. See [Crypto algos](#crypto-algos-on-delta-exchange-india).
+- **Create an algo from every backtest**, including intraday index option buying on minute candles, and algos that trade **one chosen expiry** only. See [Create an algo from the result](#create-an-algo-from-the-result).
+- **Leg builder** on the Options & Futures algo form: Buy or Sell, Call or Put, strike and lots for each leg. See [Options & Futures algos](#options--futures-algos).
+- **Book profit in steps**, **Add to winners**, **Average down** and a **Risk:reward target**, in every backtest and algo. See [Book profit in steps](#book-profit-in-steps), [Add to winners](#add-to-winners), [Average down](#average-down), [Risk:reward](#riskreward).
+- **Price checks before an F&O algo enters**: no entry on a stale or very wide price, and paper fills at the real buyers' and sellers' prices. *(tested on practice data only)* See [Options & Futures algos](#options--futures-algos).
+- **Close algo trades yourself**: Exit, Exit selected, Close all paper, Close all live. See [Close algo positions yourself](#close-algo-positions-yourself).
+- **Algos buy only on a fresh signal**, never into a signal that started earlier. **Buy late** under Advanced allows a few candles of delay. See [Rules every algo follows](#rules-every-algo-follows).
+- **Intraday or Positional** trade type for stock backtests and algos. See [Positional (swing) backtests](#positional-swing-backtests).
+
+**Charts and market tools**
+
+- **Replay**: practise on past candles, one at a time, with practice trades and a score. See [Replay](#replay-practise-on-past-candles).
+- **Candle patterns** with what actually followed them on that stock, and a range of likely prices. See [Candle patterns](#candle-patterns-what-followed-them-and-a-range-of-likely-prices).
+- **Market structure**: break of structure and change of character on the chart, a scanner and Telegram alerts. See [Market structure](#market-structure-break-of-structure-and-change-of-character).
+- **Mother candle breakout** strategy, with a bigger-trend filter. See [Mother candle breakout](#mother-candle-breakout).
+- **Market tools**: **Order Wins** (orders companies won, on Telegram at 19:00 and 08:30), **Option OI map**, **Order flow (estimate)** and **Crypto liquidation map (estimate)**. See [Market tools](#market-tools).
+- **Paper trading of crypto short sales, currencies and gold (USD)**, practice money only. See [Watchlist, drawings, imported files and paper trading](#watchlist-drawings-imported-files-and-crypto-and-currency-paper-trading).
+
+**Backtests**
+
+- **Which expiry** (this week, next week…) and **your own legs and strikes** in option backtests. See [Option strategies](#option-strategies-straddles-condors-spreads-hedges).
+- **Download in Excel** for every backtest result, with charts. See [Reading the result](#reading-the-result).
+- **Backtests now use the same exits as the algos**: a maximum loss and target profit in rupees for futures and option buying.
+
+**P&L and tax**
+
+- **P&L is two pages now**: **P&L** (totals, money, open and closed trades, your results) and **Journal & alerts** (journal, downloads, tax, alerts). Both load much faster with many trades. See [P&L and alerts](#pl-and-alerts).
+- **Charges part by part** (brokerage, STT, exchange fees, stamp duty, GST, DP charge) in every download, and a **tax statement** with losses carried forward. See [Export and tax report](#export-and-tax-report).
+- **Journal times**: each trade shows when it opened and closed, and the highest and lowest open profit of each day.
+
+**Fixes you may notice**
+
+- The desktop app restarts its own background service if it stops ("local service is not answering").
+- The hosted site no longer shows "404 page not found" in busy market hours.
+- A Pro Scalper exit keeps trying until it is filled, and is no longer refused when an F&O algo holds the same strike.
+- Live intraday algos on 1-hour candles use Kite's candles again (they had fallen back to Yahoo).
+- Intraday backtests and algos no longer buy on yesterday's signal.
+
+---
+
 ## 1. Read this first
 
 - **Paper first.** Everything works in Paper mode with pretend money. Use it until a strategy has behaved as you expect for several weeks.
 - **A backtest is not a promise.** It shows how rules would have done on past prices, with costs, under ideal fills. Real trading does worse.
 - **Nothing here is investment advice.** You are responsible for every order the desk sends for you.
-- **Live trading is off until you switch it on**, and each live action asks you to type a confirmation.
+- **Live trading is off until you switch it on**, and each live action asks you to type a confirmation (Pro Scalper asks once a day, when you arm it).
+- **Risk disclaimer.** The first time TradeSetu opens (desktop app, phone app or website, after signing in) it shows a risk disclaimer of seven points: nothing in it is advice, its makers are not registered with SEBI, every trade is your own decision, futures and options can lose more than you put in, backtests and paper trades are not real results, software can fail, and it comes with no warranty. Tick *I have read and understood this*, then press **I agree, continue**; **Exit** signs you out. It is asked once for the desk, and again only when the text changes. The Windows installer shows the same text.
 
 What the desk cannot do:
 
 | Limit | Why |
 |---|---|
 | Run for days without you | Zerodha signs every Kite session out each morning. You sign in again once a day. |
-| React in milliseconds | The desk checks prices and candles about every 20 seconds. |
+| React in milliseconds | Most screens check prices and candles about every 20 seconds. With your own Kite Connect key and today's login, Kite's live price stream reaches Pro Scalper, waiting chart orders and live charts within about a second. That is fast for a person, not for high-speed trading. |
 | Give exchange-grade live data for free | Charts and live prices come from Kite, which needs the paid Kite Connect plan (₹500 a month) for market data; the free Personal API has none. Without Kite, backtests use Yahoo's delayed data; the scanner and sector history always do. |
-| Short stocks | It is long-only: it buys, then sells what it bought. |
-| Trade futures, or write (sell short) options | Index options can be **bought** and later sold (paper and live). Futures orders and option writing are not offered; both can be **backtested** (index futures, straddles, condors, spreads). |
+| Hold a short in shares overnight | Shares can be sold short **intraday only**, from the chart ticket. Indian exchanges allow no delivery short. Stock algos only buy. |
+| Write options or short futures from the order ticket | The Trade ticket and the option chain only buy, and sell what you hold. Selling first (writing an option, shorting a future) is done only by an armed **F&O algo**, by **Pro Scalper** (intraday) or by a future short from an index chart (with a stoploss). |
 | Give fundamentals from Kite | Kite's API has no fundamentals (P/E, market cap, ROE…). Those come from Yahoo Finance, refreshed every 3 days, and the financial statements from the companies' own filings on NSE. Prices, quotes and charts come from Kite. |
 
 ---
@@ -88,7 +187,7 @@ If two-factor sign-in is on (see Settings), the page then asks for the 6-digit c
 
 ![Sign-in asking for the code](img/23-sign-in-code.png)
 
-The menu on the left opens the nine sections of the desk. At its foot are **User manual** (this document), the **Dark / Light theme** switch (remembered on this device) and **Sign out**.
+The menu on the left opens every section of the desk: Markets, Indices, Market tools, AI Analyze, Charts, Pro Scalper, Strategies, Backtest, Scanner, Algos, Trade, P&L, Journal & alerts, Crypto options, Crypto P&L, Gold & silver, F&O expiries and Settings. At its foot are **User manual** (this document), the **Dark / Light theme** switch (remembered on this device) and **Sign out**.
 
 The bar at the top is always visible:
 
@@ -131,6 +230,18 @@ On a phone the menu moves to a bar along the bottom; swipe it sideways to reach 
 ![The desk on a phone](img/18-phone.png)
 
 The app always needs a connection. Prices, your account and orders are read live every time and never from a saved copy, so offline it shows a short notice instead of old numbers. Algos and orders run on the server and carry on whether or not the app is open.
+
+### Desktop and phone app updates
+
+**Desktop app (Windows, Mac, Linux).** About 10 seconds after it starts, and when you choose **Desk menu → Check for updates…**, the app looks for a newer version. If there is one, a box shows what is new and offers:
+
+- **Update now**: downloads it, checks it is genuine, closes the desk, installs and opens it again.
+- **When I close the app**: downloads it now and installs it when you close TradeSetu. It never restarts while you use it.
+- **Later**: asks again next time.
+
+During market hours (weekdays 09:00 to 15:40) the box warns you that a restart pauses your algos for about 30 seconds. Under **Connection settings → Updates** you can turn the check at start off, choose *Install when I close the app*, check now, or skip one version. Your settings, keys, paper account and algos are kept outside the app's folder, so an update never touches them. The Windows Setup, MSI, Mac and AppImage versions update themselves; a Linux `.deb` install is told to download the new one.
+
+**Phone app (Android).** An app installed from outside the Play Store cannot replace itself. When a new version is out the app shows **Download**; your browser downloads it and Android asks to install it. The desk inside the phone app comes from your server, so it is already up to date after each server update; only the app itself changes with a new version.
 
 ### Markets: sector cards
 
@@ -313,7 +424,7 @@ A reference list of everything that trades in futures and options: the indices a
 - The list comes from Kite's instrument file, which the exchange updates every morning. When a contract expires it drops off and the next one moves up by itself; the desk rebuilds the list each day. **Refresh from Kite** does it at once.
 - Connect Kite once (Trade section) for the list to load. A Kite login is not needed for it.
 
-The desk does not trade futures. Index **options** are traded from the option chain above this list.
+Index **options** are bought, and sold when you hold them, from the option chain above this list and from [Pro Scalper](#pro-scalper-quick-option-trades-from-the-index-chart). Index **futures** are traded from an index chart ([Trade from the chart](#risk-reward-stoploss-and-target-worked-out-for-you)), Pro Scalper and F&O algos.
 
 ### Option chain: track, paper and live trade
 
@@ -359,7 +470,7 @@ With **Live** ticked it refreshes every 10 seconds in market hours. **Click a co
 - **1m, 5m, 15m, 1h**: the contract's own candles. A contract lives about three months, so intraday history stops at its listing.
 - **1D**: Kite's **continuous** series, the front-month contract day by day, stitched across expiries for several years. It jumps a little at each monthly roll (the gap between the expiring and the next contract).
 
-The desk charts futures; it does not place futures orders.
+To trade a future, open the index's live chart and use **Trade from the chart** (it trades the near-month future), or use Pro Scalper or an F&O algo. This table itself places no orders.
 
 ### Gold & silver (MCX)
 
@@ -457,7 +568,7 @@ How it behaves:
 
 ### Learn from your trades
 
-Two panels on the P&L tab turn your own trades into lessons. Both use the account selected at the top.
+Two panels turn your own trades into lessons: the **Trade journal** on the **Journal & alerts** page and **Your results** on the **P&L** page. Both use the account selected at the top.
 
 **Trade journal.** One row per trade: a position from the buy until it is sold again (a trade sold in parts counts once). Each row shows when the trade was **Opened** and **Closed** (date and time, IST; *still open* while you hold it) and whether it is Holding, Part closed or Closed.
 
@@ -486,7 +597,7 @@ The sentence above the tiles gives the likely range (95%) of the average result.
 
 ### Export and tax report
 
-The **Download** panel on the P&L tab. All on the account selected at the top; the tax statement is in its own **Tax statement (estimate)** panel.
+The **Download** panel on the **Journal & alerts** page. All on the account selected at the top; the tax statement is in its own **Tax statement (estimate)** panel.
 
 ![Tax summary and downloads](img/32-tax-export.png)
 
@@ -581,6 +692,8 @@ The loss counted is the fall from the entry to the stoploss times the quantity, 
 3. You get an alert.
 
 Delivery holdings and positional F&O positions (NRML) are left alone, and so is the other account: a paper loss never closes a live position. You can still sell anything yourself. The limit is counted for paper and live separately, from the **Today** figure on the P&L screen. It trips once a day: you turn the kill switch off yourself when you are ready. 0 switches the limit off.
+
+Pro Scalper has its own **Daily loss limit (₹)** as well, in Pro Scalper → Settings (see [Pro Scalper](#pro-scalper-quick-option-trades-from-the-index-chart)). Crypto algos on Delta have one each. Set all that you use.
 
 ### Trade window
 
@@ -988,9 +1101,9 @@ How far back each candle size goes on a chart:
 | 15 minutes | 120 days |
 | 30 minutes | 180 days |
 | 1 hour | 1 year |
+| 1 day | about 5 years |
 
 Kite has no 2 or 4-minute candles, so the desk builds them from Kite's 1-minute candles (3 and 30 minutes are Kite's own). Every size lines up with the session open, as Kite's do: a 4-minute chart reads 09:15, 09:19, 09:23 … and its last candle of the day, 15:27, holds the 3 minutes left before 15:30. On MCX the candles start at 09:00. Live charts, backtests and algos use the same candles.
-| 1 day | about 5 years |
 
 Kite's daily candles are not always adjusted for splits and bonuses, so an old split can show as a sudden drop on a chart. Backtests fold those gaps back (see Intraday backtests).
 
@@ -1432,16 +1545,6 @@ Settings: index, dates, candle, signal strategy, **Buy** (calls / puts / both), 
 The stoploss, target, maximum loss and target profit are checked on the premium inside each candle (from the index's open, low and high), as the algo watches the live price: they fill at their level, or at the open when the candle opens past it (a gap, or a night's time decay). When one candle reaches both, the stoploss is taken. Profit steps and adds are checked at the candle's close.
 
 **It is simulated, not replayed.** Kite keeps no candles for expired option contracts, so each premium is priced with Black-Scholes from the index level and India VIX (× your multiplier), with time decay to expiry. Real premiums differ: skew (OTM puts are dearer), sudden IV crush after events, wide spreads in far strikes. Positions left at expiry settle at intrinsic value. Entries the capital cannot afford are skipped and counted in the note. Use it to compare ideas, not to forecast profit. For real premiums, paper trade from the option chain.
-
-### Pro Scalper: stoploss and target on the index or on the premium
-
-**Stoploss & target in** picks how your two boxes count. Only one way is used per trade, so with a premium choice the index levels do nothing.
-- **Index points**: levels on NIFTY (or the underlying), drawn on the chart. Stoploss 20 on a CE buy at NIFTY 24,500 exits at 24,480.
-- **Premium points**: points from your buy price on the option itself. Buy at 100 with stoploss 20 and target 50: exits at 80 or 150.
-- **Premium price**: type the premium itself. Stoploss 80, target 150. The order is refused if the stoploss is not below the ask (or the target not above it), so it can't close the moment it opens. The CE and PE buttons share the boxes, so prices typed for a CE are refused on a cheaper PE. Entry triggers can't use it (the contract is only known when the trigger fires): use premium points there.
-- **₹**: rupees of loss or profit on the whole trade.
-
-With either premium choice the ticket shows where the stoploss and target land at the current ask. On an open trade, **Edit SL/Target** sets both as premium prices; this also switches a trade that had index levels to the premium. On live trades the exchange safety stoploss is kept beyond your premium stoploss, so it never exits first.
 
 ### Previous Day Breakout (NIFTY, option buying)
 
@@ -1945,6 +2048,23 @@ A held entry is checked again every 20 seconds and goes ahead once prices are fi
 - Every opening leg counts towards **Max orders per day**: a four-leg condor uses four.
 - Close in-the-money legs before 15:30 on expiry day: every leg is closed at the exit time on its expiry day for this reason.
 
+### Overnight option buying (paper only)
+
+**Algos → Overnight buying.** A fixed set of rules that buys a NIFTY option in the afternoon and sells it the next morning. It trades on the **paper** account only: live is refused.
+
+1. **At 9:20** the desk marks the weekly call (CE) and put (PE) whose price is closest to **₹62.5**. A side priced outside ₹50 to ₹75 is not traded that day. On expiry day it uses next week's expiry.
+2. **Buy** a side when its price rises **50%** from the 9:20 price (₹60 → ₹90).
+3. **Stoploss** 50% below the buy price, watched the same day and the next morning.
+4. **Sell at 9:25 the next trading day**, whatever the price.
+5. Each side is bought at most once a day. After a stoploss the other side may still be bought; **Advanced → One stoploss a day** stops new buys after the first stoploss.
+
+Two skips, both on by default: no trade on a day after India VIX rose more than 5%, and none on the day before expiry (the option loses about a third of its value overnight then). **Advanced** changes the price to look for, the lowest and highest price, the rise that buys, the stoploss, the VIX rise, the marking time and the selling time.
+
+- Paper buys fill at the sellers' price (ask) and sells at the buyers' price (bid). Each trade keeps the trigger price, the price seen when it was reached and the fill, so a month of paper trading shows the real slippage.
+- The position is carried overnight (NRML). The kill switch and the journal apply. Your **trade window** in Settings (09:30 to 15:00 by default) still limits its buys; the page warns when it does. Widen the window if you want buys until 15:29.
+- The desk must be running at 9:20, through the day and at 9:25 the next morning: a server always is; the desktop app must be open.
+- **What the research found.** On modelled option prices from February 2019 to December 2026 it made money every year, but the ten best trades made 44% of the profit, and a check on real 2026 option prices found a smaller profit than the model. Paper trade it for a month and compare before trusting it.
+
 ### Crypto algos on Delta Exchange India
 
 Algos → **Crypto (Delta)** runs one strategy on one Delta Exchange India perpetual future: BTCUSD, ETHUSD, gold as **XAUTUSD** or **PAXGUSD** (1 contract = 0.001 troy ounce), or any other perpetual Delta lists. It runs around the clock, weekends too.
@@ -2033,7 +2153,7 @@ To place one: fill the **GTT order** form, press **Review GTT**, type the phrase
 Know this about GTTs:
 
 - A triggered GTT sends a **limit** order. In a sharp fall the price can jump past it and the order stays unfilled.
-- GTTs are for delivery (CNC). A sell GTT needs the shares in your demat when it triggers.
+- GTTs are for delivery (CNC) and futures (NRML), not for intraday (MIS). A sell GTT on shares needs the shares in your demat when it triggers.
 - Zerodha rejects a GTT whose trigger is within 0.25% of the current price.
 - A GTT can trigger at any time the market is open, including before your trade window.
 - Paper GTTs are checked about every 20 seconds during market hours and fill in full.
@@ -2041,6 +2161,80 @@ Know this about GTTs:
 ### Paper account and journal
 
 **Paper account** shows the pretend cash and holdings; **Reset** starts it again. **Order journal** lists every order and GTT the desk has sent, with who sent it (*manual*, *algo:…*, *scanner*) and the result.
+
+### Pro Scalper: quick option trades from the index chart
+
+**Pro Scalper** (its own page in the menu) is for fast intraday trades. You watch the index chart and buy its call (CE) or put (PE) with one press, with a stoploss and target already set. It also trades the index future, and a stock's options, future or shares. Everything here is **intraday (MIS)**: whatever is still open at the square-off time in Settings is closed.
+
+**Before you start**
+
+1. Log in to Kite (Trade tab). Prices come from Kite's live stream (your own Kite Connect key in Settings and today's login); the pill at the top says *Kite live stream* when it works, and *No live stream · every few seconds* when the screen has to ask for prices instead.
+2. Press **Settings** on the Pro Scalper page and set your **Daily loss limit (₹)**. Live trading cannot be armed without it.
+3. **Arm** the screen for the account you use (Paper or Live at the top). Arming lasts until the next day. Paper arms with one press. Live needs **Allow live orders with real money** on in Settings, the live stream working, and you type `ARM PRO SCALPER`. **Disarm** turns quick orders and keys off.
+
+**Place a trade**
+
+1. Pick the index (NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, SENSEX) or a stock at the top. The chart shows 1, 5 or 15-minute candles of the **Spot** (index) or the **Future**.
+2. Pick the **Expiry**. The **CALL (CE)** and **PUT (PE)** boxes each keep their own strike and lots. **Follow ATM** keeps the strike the same distance from the at-the-money strike as the index moves; **Fixed strike** keeps the strike you chose. **−** and **+** change the strike and the lots. You can also press a price in the **Option chain** to pick that strike.
+3. Type the **Stoploss** and **Target** (choose how they count under *Stoploss & target in*, below).
+4. Press **Buy CE** or **Buy PE**. With **Ask before each order** on (the default) a short check shows the contract, price and levels first. The line under the boxes shows what you will pay and where the stoploss and target land.
+
+**Sell CE** and **Sell PE** sell an option first (option writing). A sold option can lose far more than the premium you receive; use them only if you know this trade. They have no keyboard key unless you switch it on in Settings.
+
+**Stoploss & target in** picks how your two boxes count. Only one way is used per trade, so with a premium choice the index levels do nothing.
+
+- **Index points**: levels on NIFTY (or the underlying), drawn on the chart. Stoploss 20 on a CE buy at NIFTY 24,500 exits at 24,480.
+- **Premium points**: points from your buy price on the option itself. Buy at 100 with stoploss 20 and target 50: exits at 80 or 150.
+- **Premium price**: type the premium itself. Stoploss 80, target 150. The order is refused if the stoploss is not below the ask (or the target not above it), so it can't close the moment it opens. The CE and PE buttons share the boxes, so prices typed for a CE are refused on a cheaper PE. Entry triggers can't use it (the contract is only known when the trigger fires): use premium points there.
+- **₹**: rupees of loss or profit on the whole trade.
+
+With either premium choice the ticket shows where the stoploss and target land at the current ask. On an open trade, **Edit SL/Target** sets both as premium prices; this also switches a trade that had index levels to the premium. On live trades the exchange safety stoploss is kept beyond your premium stoploss, so it never exits first.
+
+**How orders fill.** Buys go at the best sellers' price (ask) and sells at the best buyers' price (bid). Paper fills at those prices too, with full charges, not at the last traded price. A live order that does not fill at once is moved to the new best price a few times and then cancelled. An exit keeps trying every 2 seconds until it fills, and you get an alert if it is refused. A large order is split into parts the exchange accepts (freeze quantity).
+
+**Safety stoploss at the exchange.** Each live trade also gets a stoploss order placed at the exchange (30% of the premium away for options, 1.5% for futures and shares, under **Advanced**). It protects the trade even when the desk is closed or loses its connection. Your own stoploss always sits closer, so it acts first. When the desk exits, it changes that same order into the exit, so there is never a second sell.
+
+**Open trades.** Each trade shows the contract, side, lots, average price, current price, stoploss, target and **P&L after charges**.
+
+- **Edit SL/Target** changes the stoploss and target as premium prices.
+- **Exit** closes one trade; **Exit all** closes every trade.
+- **Cancel waiting orders** removes orders that have not filled and waiting levels.
+- **Exit & flip** closes the last trade and at once opens the same size the other way: a CE becomes a PE and a PE a CE (bought stays bought, sold stays sold); a future or share you bought is sold. Your limits are checked first: if the new trade would be refused, nothing is done and the trade stays open.
+
+**Buy or sell when the index reaches a level.** Choose **What** (Buy CE, Buy PE, Sell CE, Sell PE, Buy future, Sell future), the level (type it, or **Pick on chart** and click the chart), the **Strike** (*ATM then*, the at-the-money strike when the level is reached, or *the strike picked now*), **Lots**, **Most I'll pay** (an ask above it is not bought) and **Confirm on** (*first touch*, or a *1-minute close* past the level). Press **Add**. The desk watches every price and places the order once. Waiting levels end at the square-off time. For these orders set the stoploss and target in index points or premium points: the contract is known only when the level is reached.
+
+**Limits (Pro Scalper → Settings)**
+
+| Setting | Default | What it does |
+|---|---|---|
+| **Daily loss limit (₹)** | not set | No new trade after today's loss reaches it. Live needs one. |
+| **Close open trades when the daily loss limit is reached** | on | Also closes what is open at that moment. |
+| **Most lots in one order** | 2 | |
+| **Most open lots at once** | 4 | |
+| **Most trades a day** | 0 (no limit) | Settings → orders a day still counts; a split order counts each part. |
+| **Pause after this many losses in a row** | 3, for 10 minutes | A short break after a run of losing trades. 0 never pauses. |
+| **Ask before each order** | on | |
+
+The kill switch, trade window, maximum order value and orders a day in Settings apply to Pro Scalper too. **Advanced** holds the exchange safety stoploss, how live orders are priced and moved, a spread check that refuses an entry when buyers and sellers are too far apart, the freeze quantity for contracts the desk does not know, and whether index levels fire on the first touch or a 1-minute close.
+
+**Keyboard keys** (on once armed, desktop only):
+
+| Key | Does |
+|---|---|
+| Shift + ↑ / Shift + ↓ | Buy CE / Buy PE |
+| Alt + Shift + ↑ / ↓ | Sell CE / Sell PE (only if switched on in Settings) |
+| [ and ] | CE strike down / up |
+| ; and ' | PE strike down / up |
+| + and − | More / fewer lots |
+| R | Exit & flip the last trade |
+| X, then X again | Exit all |
+| Esc | Cancel waiting orders |
+
+**Strategies.** **Strategy** at the top can show a set-up on the chart: **Previous Day Breakout** (NIFTY) or **EMA Retest** (NIFTY or BANKNIFTY). See [Previous Day Breakout](#previous-day-breakout-nifty-option-buying) and [EMA Retest](#ema-retest-nifty-or-banknifty-option-buying).
+
+**From Telegram.** Option buys and presets sent from Telegram are placed by Pro Scalper, so arm it for that account first. See [Control from Telegram](#control-from-telegram).
+
+**Closed today** lists each closed trade with its result after charges.
 
 ---
 
@@ -2066,12 +2260,14 @@ The rating is a language model's opinion. It can be wrong, and two runs can disa
 1. Sign in to the desk.
 2. **Trade → Log in to Kite → Refresh**. The Kite pill should say *trading*.
 3. Glance at **Algos**: none should say *Blocked*.
+4. Using Pro Scalper? Open it and **Arm** it for the day (paper or live).
 
 **During the day**
 
 - Daily algos send their queued orders at 09:30. Intraday algos trade from 09:30 to 15:00 and sell at 15:00.
 - The scanner follows its GTTs if **Run live** is ticked.
 - Check the **Order journal** and Kite's own order book once or twice.
+- Pro Scalper stops new trades at its daily loss limit; respect the pause after a losing run.
 
 **After 15:30**
 
@@ -2092,6 +2288,8 @@ The rating is a language model's opinion. It can be wrong, and two runs can disa
 6. Ticked **Allow live orders with real money**.
 7. Started with one algo and a small budget.
 8. Know where the **Kill switch** is.
+9. Set a **Daily loss limit** in Settings, and in Pro Scalper → Settings if you use it.
+10. Tried each new tool on **Paper** first, above all those still marked *(tested on practice data only)* in [What's new](#whats-new-20-november-to-10-december-2026).
 
 ---
 
@@ -2118,6 +2316,11 @@ The rating is a language model's opinion. It can be wrong, and two runs can disa
 | "The desk's local service is not answering" (desktop app) | The desk's background service on your computer stopped. The app restarts it by itself within a few seconds and the page carries on; anything you were sending at that moment is not sent again, so check it went through. If the message stays, close and reopen the app, then send **Desk > Show backend log** (and `backend-previous.log` next to it, the run before) to find out why it stopped. |
 | "The desk is not answering. Check your internet connection" (phone app, or desktop app on your server) | Your phone or computer cannot reach your server. Wait for a better connection, then reload. |
 | An order shows as sent but you see no shares | It may not have filled. Check Today's orders and Kite. |
+| Pro Scalper: "Set your daily loss limit … before arming live" | Pro Scalper → **Settings** → **Daily loss limit (₹)**, Save, then arm again. |
+| Pro Scalper: "Live trading needs Kite's live price stream" | Save your own Kite Connect key and secret in Settings and log in to Kite today. Paper works without the stream. |
+| "Opening a short position (writing an option or selling a future) is done only by an armed F&O algo" | The Trade ticket and option chain never sell what you do not hold. Use an F&O algo, or Pro Scalper for an intraday sale. |
+| Overnight option buying bought nothing | Check the warning on its page: the Settings trade window (09:30 to 15:00 by default) refuses buys outside it, and the VIX and day-before-expiry skips may have applied. |
+| The risk disclaimer shows again | Its text has changed since you last accepted it. Read it and accept again. |
 | Anything looks wrong and you are unsure | Turn on the **Kill switch**, then check your positions in Kite itself. |
 
 ---
@@ -2127,15 +2330,25 @@ The rating is a language model's opinion. It can be wrong, and two runs can disa
 | Word | Meaning |
 |---|---|
 | **AMO** | After-market order: placed when the market is closed, sent at the next open. |
+| **Ask / Bid** | Ask: the lowest price a seller wants now (you buy here). Bid: the highest price a buyer offers now (you sell here). |
+| **ATM, ITM, OTM** | At the money (strike nearest the index), in the money (a call below it, a put above it), out of the money (the other side). |
+| **CE / PE** | Call option (gains when the price rises) / put option (gains when it falls). |
 | **Candle** | One bar of the chart: the open, high, low and close of a period (1 minute to 1 day). |
 | **CNC** | Delivery: you buy shares and keep them in your demat. |
 | **GTT** | Good Till Triggered: an order that waits for a price. |
+| **Kill switch** | One switch in Settings that stops every new order; exits still work. |
 | **Limit order** | An order with a price you will not go beyond. |
+| **Lot** | The fixed number of shares or units in one F&O contract (NIFTY: 65). |
 | **LTP** | Last traded price. |
 | **MIS** | Intraday: bought and sold the same day. |
+| **NRML** | Carry-forward F&O: kept overnight until you close it or it expires. |
+| **OI** | Open interest: contracts still open in an option or future. |
 | **OCO** | One cancels the other: a target and a stoploss placed together. |
 | **Paper trading** | Trading with pretend money to test without risk. |
+| **Premium** | The price of an option. |
+| **R** | Your planned risk on a trade (entry to stoploss). +2R made twice what you risked. |
 | **Slippage** | The difference between the price you expected and the price you got. |
+| **Spread** | The gap between the ask and the bid. A wide spread costs you on every trade. |
 | **Square-off** | Closing an intraday position before the day ends. |
 | **Stoploss** | A price at which you sell to limit a loss. |
 | **Target** | A price at which you sell to take a profit. |
