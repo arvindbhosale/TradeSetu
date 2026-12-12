@@ -1,19 +1,23 @@
 """Dhan, over DhanHQ API v2 (https://dhanhq.co/docs/v2/).
 
-Dhan signs in with an access token the user generates on web.dhan.co (My Profile → DhanHQ Trading APIs);
-it is pasted into Settings with the Dhan client id. Market data needs Dhan's Data API plan.
+Two ways to sign in. With an API key and secret (web.dhan.co → My Profile → Access DhanHQ APIs → API key, with
+this desk's redirect URL) the desk opens Dhan's consent page each day and receives a 24-hour token. Without them
+an access token generated on the same page is pasted into Settings. Market data needs Dhan's Data API plan.
 """
 
 from __future__ import annotations
 
 import csv
 import io
+from datetime import datetime, timedelta
+from urllib.parse import urlencode
 
 from ..kite import KiteError
 from .base import RestBroker, ist_stamp, kite_quote, kite_status, margins_shape
 from .instruments import Contract, number, parse_date
 
 INSTRUMENTS_URL = "https://images.dhan.co/api-data/api-scrip-master.csv"
+AUTH_URL = "https://auth.dhan.co"
 PRODUCTS = {"CNC": "CNC", "MIS": "INTRADAY", "NRML": "MARGIN"}
 KITE_PRODUCTS = {"CNC": "CNC", "INTRADAY": "MIS", "MARGIN": "NRML", "MTF": "MTF", "CO": "CO", "BO": "BO"}
 ORDER_TYPES = {"LIMIT": "LIMIT", "MARKET": "MARKET", "SL": "STOP_LOSS", "SL-M": "STOP_LOSS_MARKET"}
@@ -75,11 +79,15 @@ def contracts(text: str):
 class Dhan(RestBroker):
     name, label = "dhan", "Dhan"
     base_url = "https://api.dhan.co/v2"
-    login_kind = "token"
+    login_kind = "oauth"
+    session_note = "for 24 hours"
     fields = (
         {"key": "client_id", "label": "Dhan client id", "required": True, "secret": False},
-        {"key": "access_token", "label": "Access token", "required": True, "secret": True,
-         "hint": "Generate it on web.dhan.co → My Profile → DhanHQ Trading APIs. Paste a new one when it expires."},
+        {"key": "api_key", "label": "API key", "required": False, "secret": False,
+         "hint": "web.dhan.co → My Profile → Access DhanHQ APIs → API key. Signs you in once a day (24 hours)."},
+        {"key": "api_secret", "label": "API secret", "required": False, "secret": True},
+        {"key": "access_token", "label": "Access token (instead of API key)", "required": False, "secret": True,
+         "hint": "Or paste a token generated on the same page. Paste a new one when it expires."},
     )
     minutes = (1, 5, 15, 25, 60)
     candle_days, day_candle_days = 85, 3000
@@ -93,10 +101,72 @@ class Dhan(RestBroker):
     def failed(self, body) -> bool:
         return isinstance(body, dict) and bool(body.get("errorCode")) and not body.get("data")
 
+    def connect(self, entry: dict, timeout: float = 60.0) -> dict:
+        entry = entry or {}
+        if not entry.get("access_token") and not (entry.get("api_key") and entry.get("api_secret")):
+            self.error = "Dhan needs an API key and secret, or an access token, in Settings → Broker."
+            raise KiteError(self.error)
+        out = super().connect(entry, timeout)
+        self.login_kind = "oauth" if self._uses_key() else "token"
+        out["login_kind"] = self.login_kind
+        return out
+
+    @classmethod
+    def browser_login(cls, entry: dict) -> bool:
+        return bool(entry.get("api_key") and entry.get("api_secret"))
+
+    def _uses_key(self) -> bool:
+        return bool(self.creds.get("api_key") and self.creds.get("api_secret"))
+
+    def token_ends(self, now: datetime) -> datetime:
+        """A token from Dhan's consent sign-in lasts 24 hours."""
+        return now + timedelta(hours=24)
+
+    def _auth_headers(self) -> dict:
+        return {"app_id": self.creds["api_key"], "app_secret": self.creds["api_secret"], "Accept": "application/json"}
+
     def login(self) -> dict:
-        profile = self._native_profile()
-        return {"url": None, "message": f"Signed in to Dhan as {profile.get('user_id')}. The token is valid until "
-                                        f"{profile.get('token_validity') or 'its expiry on web.dhan.co'}."}
+        if not self._uses_key():
+            profile = self._native_profile()
+            return {"url": None, "message": f"Signed in to Dhan as {profile.get('user_id')}. The token is valid until "
+                                            f"{profile.get('token_validity') or 'its expiry on web.dhan.co'}."}
+        body = self.request("POST", "/app/generate-consent", auth=False, base=AUTH_URL,
+                            params={"client_id": self.creds["client_id"]}, headers=self._auth_headers()) or {}
+        consent = body.get("consentAppId") if isinstance(body, dict) else None
+        if not consent:
+            raise KiteError(f"Dhan did not start a sign-in: {self.message(body) or 'check the API key and secret'}")
+        # Dhan's redirect carries only tokenId, no state: the consent id we asked for stands in for it.
+        self._oauth_state = str(consent)
+        return {"url": f"{AUTH_URL}/login/consentApp-login?{urlencode({'consentAppId': consent})}",
+                "message": "Open the link and sign in to Dhan. You will come back here signed in."}
+
+    def complete_login(self, params: dict) -> dict:
+        if not self._uses_key():
+            raise KiteError("Dhan signs in with the access token in Settings, not a browser redirect.")
+        expected, self._oauth_state = getattr(self, "_oauth_state", None), None
+        token_id = params.get("tokenId") or params.get("token_id")
+        if not expected:
+            raise KiteError("This Dhan sign-in was not started from this desk, or is stale. Press Log in again.")
+        if not token_id:
+            raise KiteError("Dhan did not send a sign-in token back.")
+        body = self.request("GET", "/app/consumeApp-consent", auth=False, base=AUTH_URL,
+                            params={"tokenId": token_id}, headers=self._auth_headers()) or {}
+        token = (body.get("accessToken") or body.get("access_token")) if isinstance(body, dict) else None
+        if not token:
+            raise KiteError(f"Dhan did not return an access token: {self.message(body)}")
+        if body.get("dhanClientId") and str(body["dhanClientId"]) != self.creds["client_id"]:
+            raise KiteError("That Dhan sign-in is for a different client id than the one in Settings.")
+        self._save_token(token)
+        return {"user_id": body.get("dhanClientId"), "user_name": body.get("dhanClientName")}
+
+    def request(self, method: str, path: str, **kw):
+        try:
+            return super().request(method, path, **kw)
+        except KiteError as exc:
+            if "DH-905" in str(exc) or "invalid ip" in str(exc).lower():
+                raise KiteError(f"{exc} Dhan takes API orders only from the static IP saved on web.dhan.co → "
+                                f"DhanHQ APIs. Add this machine's public IP there.", needs_login=exc.needs_login) from exc
+            raise
 
     def _load_instruments(self):
         return list(contracts(self.download(INSTRUMENTS_URL).decode("utf-8", "replace")))
@@ -256,3 +326,21 @@ class Dhan(RestBroker):
 
     def _native_cancel(self, order_id: str) -> dict:
         return {"order_id": order_id, "broker": self.request("DELETE", f"/orders/{order_id}")}
+
+    def _native_modify(self, order_id: str, changes: dict) -> dict:
+        # Dhan wants type, quantity, price, trigger and validity: what is not changed comes from the order.
+        current = self.request("GET", f"/orders/{order_id}") or {}
+        if isinstance(current, list):
+            current = current[0] if current else {}
+        kite_type = {v: k for k, v in ORDER_TYPES.items()}.get(str(current.get("orderType")), "LIMIT")
+        order_type = ORDER_TYPES.get(str(changes.get("order_type") or kite_type), "LIMIT")
+        body = {"dhanClientId": self.creds.get("client_id"), "orderId": order_id, "orderType": order_type,
+                "legName": "", "validity": changes.get("validity") or current.get("validity") or "DAY",
+                "quantity": int(changes.get("quantity") or number(current.get("quantity"))),
+                "price": float(changes.get("price", current.get("price")) or 0),
+                "triggerPrice": float(changes.get("trigger_price", current.get("triggerPrice")) or 0),
+                "disclosedQuantity": 0}
+        if order_type in ("LIMIT", "MARKET"):
+            body["triggerPrice"] = 0.0
+        answer = self.request("PUT", f"/orders/{order_id}", json_body=body) or {}
+        return {"order_id": str(answer.get("orderId") or order_id), "broker": answer}

@@ -156,15 +156,16 @@ class KiteReminder:
             self._decide(day, "not a trading day")
             return
         broker = self.settings.all().get("broker", "kite")
-        label, until = "Kite", "6 AM"
+        label, lasts = "Kite", "until 6 AM tomorrow"
         if broker != "kite":
             from .brokers import BROKERS
 
             cls = (BROKERS.get(broker) or {}).get("cls")
-            if not cls or cls.login_kind != "oauth":
+            entry = (self.settings.all().get("broker_keys") or {}).get(broker) or {}
+            if not cls or not cls.browser_login(entry):
                 self._decide(day, "the desk uses another broker")
                 return
-            label, until = BROKERS[broker]["label"], "3:30 AM" if broker == "upstox" else "the next morning"
+            label, lasts = BROKERS[broker]["label"], cls.session_note
         signed_in = kite_signed_in(self.kite)
         if signed_in is None:
             return                              # Kite could not say; ask again on the next tick
@@ -178,7 +179,7 @@ class KiteReminder:
         link = self.link()
         local = "//127.0.0.1" in link or "//localhost" in link
         text = (f"🔑 Log in to {label} for today\n"
-                f"Your desk is not connected to {label} yet. One login lasts until {until} tomorrow."
+                f"Your desk is not connected to {label} yet. One login lasts {lasts}."
                 + (f"\nLog in: {link}" + (" (opens on the computer running the desk)" if local else "")
                    if link else f"\nOpen the desk → Trade → Log in to {label}."))
         self.notifier.deliver(target, text)

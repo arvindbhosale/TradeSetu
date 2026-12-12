@@ -58,6 +58,7 @@ class Upstox(RestBroker):
     name, label = "upstox", "Upstox"
     base_url = "https://api.upstox.com"
     login_kind = "oauth"
+    session_note = "until 3:30 AM tomorrow"
     fields = (
         {"key": "api_key", "label": "API key", "required": True, "secret": False,
          "hint": "From the Upstox developer apps page (account.upstox.com/developer/apps)."},
