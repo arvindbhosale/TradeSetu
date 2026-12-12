@@ -34,8 +34,10 @@ services:
     build: deploy/kite-mcp
     restart: unless-stopped
     environment:
-      KITE_API_KEY: ${KITE_API_KEY:?set KITE_API_KEY}
-      KITE_API_SECRET: ${KITE_API_SECRET:?set KITE_API_SECRET}
+      # Optional: only for Zerodha Kite through this server. Upstox (and Kite Connect direct) keys are entered in
+      # the desk's Settings → Broker instead, so the stack also deploys without these.
+      KITE_API_KEY: ${KITE_API_KEY:-}
+      KITE_API_SECRET: ${KITE_API_SECRET:-}
       # Where the browser is sent for the Kite sign-in: the desk relays it.
       PUBLIC_BASE_URL: https://${DESK_DOMAIN}/kite
       APP_MODE: http

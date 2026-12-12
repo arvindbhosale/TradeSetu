@@ -58,6 +58,10 @@ KITE_API_KEY=your_kite_api_key
 KITE_API_SECRET=your_kite_api_secret
 ```
 
+- `KITE_API_KEY` / `KITE_API_SECRET` are optional: leave them out if you trade through Upstox, or enter your
+  Kite Connect key in Settings → Broker instead. Upstox keys never go here: after the first deploy, open
+  Settings → Broker → Upstox, save the API key and secret, and register `https://<DESK_DOMAIN>/broker/callback`
+  as the Redirect URL and the server's IP as the static IP on the Upstox app.
 - `DESK_DOMAIN` has no `https://` and no slash.
 - `DESK_ADMIN_PASSWORD` must be at least 10 characters. The desk refuses to start
   without one. Anyone with it can place orders, so make it long and unique.
