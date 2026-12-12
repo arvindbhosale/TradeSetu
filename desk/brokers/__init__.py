@@ -14,6 +14,8 @@ from .base import RestBroker
 from .dhan import Dhan
 from .fyers import Fyers
 from .groww import Groww
+from .kotak import KotakNeo
+from .noren import Shoonya
 from .upstox import Upstox
 
 # "supported": tested end to end against a live account. "experimental": written against the broker's
@@ -39,6 +41,12 @@ BROKERS: dict[str, dict] = {
     "groww": {"label": "Groww", "status": "experimental", "cls": Groww,
               "notes": "Groww Trade API (live data needs Groww's paid plan). An access token, or an API key with "
                        "its TOTP secret or secret (approve the key in the Groww app each day); lasts until 6 AM."},
+    "kotak": {"label": "Kotak Neo", "status": "experimental", "cls": KotakNeo,
+              "notes": "Neo Trade API (free). Signs in by itself with consumer key, mobile number, client code, "
+                       "TOTP and MPIN. Orders work only from the static IP registered with Kotak."},
+    "shoonya": {"label": "Shoonya (Finvasia)", "status": "experimental", "cls": Shoonya,
+                "notes": "Shoonya API (free). Signs in through Shoonya's page with the client ID and secret code "
+                         "from trade.shoonya.com → API Key. Orders work only from the static IP saved there."},
 }
 
 
