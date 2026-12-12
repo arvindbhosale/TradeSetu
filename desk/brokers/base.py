@@ -42,6 +42,12 @@ def kite_status(raw) -> str:
     return ORDER_STATUS.get(text, "OPEN")
 
 
+def next_at(now: datetime, hour: int, minute: int = 0) -> datetime:
+    """The next ``hour:minute`` on the clock after ``now`` (same day if still ahead, else tomorrow)."""
+    end = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return end if now < end else end + timedelta(days=1)
+
+
 def ist_now() -> datetime:
     from .. import market
 
@@ -56,6 +62,7 @@ class RestBroker:
     base_url = ""
     fields: tuple = ()        # credential fields: dicts {key, label, secret, required, hint}
     login_kind = "token"      # "oauth" (browser redirect), "totp" (desk signs in itself) or "token" (pasted)
+    session_note = "until the next morning"   # how long one sign-in lasts, for the morning reminder
     minutes = (1,)            # intraday candle sizes the broker serves natively, in minutes
     candle_days = 30          # most days of intraday candles per request
     day_candle_days = 365     # most days of day candles per request
@@ -100,6 +107,11 @@ class RestBroker:
         if until is None:
             return None
         return until.strftime("%I:%M %p, %d %b").lstrip("0")
+
+    @classmethod
+    def browser_login(cls, entry: dict) -> bool:
+        """True when these saved credentials sign in through the broker's web page (a link can be sent)."""
+        return cls.login_kind == "oauth"
 
     def token_ends(self, now: datetime) -> datetime | None:
         """When a token issued at ``now`` (IST) stops working; None to keep it for the calendar day only."""
@@ -209,20 +221,21 @@ class RestBroker:
         return {"Accept": "application/json", "Content-Type": "application/json"}
 
     def request(self, method: str, path: str, *, params=None, json_body=None, data=None, headers=None,
-                auth: bool = True, base: str | None = None, timeout: float = 30.0):
+                auth: bool = True, base: str | None = None, timeout: float = 30.0, content: str | None = None):
         """One API call; returns the decoded JSON. Raises KiteError (``needs_login`` on 401/403)."""
         if auth and not self.token:
             raise KiteError(f"Not signed in to {self.label}. Press Log in on the Trade tab.", needs_login=True)
         url = (base or self.base_url) + path
         sent = {**self.headers(), **(headers or {})}
         if self._http is not None:
-            status, body = self._http(method, url, params=params, json=json_body, data=data, headers=sent)
+            extra = {"content": content} if content is not None else {}
+            status, body = self._http(method, url, params=params, json=json_body, data=data, headers=sent, **extra)
         else:
             import httpx
 
             try:
                 response = httpx.request(method, url, params=params, json=json_body, data=data, headers=sent,
-                                         timeout=timeout)
+                                         timeout=timeout, content=content)
             except httpx.HTTPError as exc:
                 raise KiteError(f"{self.label} did not answer: {exc}") from exc
             status = response.status_code
@@ -283,8 +296,9 @@ class RestBroker:
         except httpx.HTTPError as exc:
             raise KiteError(f"Could not download {self.label}'s instrument list: {exc}") from exc
         for old in folder.glob(f"{self.name}-*"):
-            with contextlib.suppress(OSError):
-                old.unlink()
+            if not old.name.endswith(day):          # earlier days only: other files of today stay cached
+                with contextlib.suppress(OSError):
+                    old.unlink()
         path.write_bytes(response.content)
         return response.content
 

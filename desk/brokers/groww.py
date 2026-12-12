@@ -14,7 +14,7 @@ import time
 import uuid
 
 from ..kite import KiteError
-from .base import RestBroker, ist_stamp, kite_quote, kite_status, margins_shape
+from .base import RestBroker, ist_stamp, kite_quote, kite_status, margins_shape, next_at
 from .instruments import Contract, number, parse_date
 from .totp import totp
 
@@ -83,6 +83,10 @@ class Groww(RestBroker):
     def request(self, method, path, **kw):
         body = super().request(method, path, **kw)
         return body.get("payload", body) if isinstance(body, dict) else body
+
+    def token_ends(self, now):
+        """Groww tokens stop working at 06:00 IST."""
+        return next_at(now, 6, 0)
 
     def login(self) -> dict:
         key = self.creds.get("api_key")
@@ -268,3 +272,19 @@ class Groww(RestBroker):
         segment = next((o.get("segment") for o in self._native_orders() if o["order_id"] == order_id), None) or "CASH"
         return {"order_id": order_id, "broker": self.request("POST", "/order/cancel",
                                                             json_body={"segment": segment, "groww_order_id": order_id})}
+
+    def _native_modify(self, order_id: str, changes: dict) -> dict:
+        # Groww wants segment, type and quantity with every change: what is not changed comes from the order book.
+        current = next((o for o in self._native_orders() if o["order_id"] == order_id), None)
+        if current is None:
+            raise KiteError(f"Groww has no open order {order_id}.")
+        order_type = str(changes.get("order_type") or current.get("order_type") or "LIMIT")
+        price = changes.get("price", current.get("price"))
+        trigger = changes.get("trigger_price", current.get("trigger_price"))
+        body = {"groww_order_id": order_id, "segment": current.get("segment") or "CASH",
+                "order_type": ORDER_TYPES.get(order_type, order_type),
+                "quantity": int(changes.get("quantity") or current.get("quantity") or 0),
+                "price": float(price or 0) if order_type in ("LIMIT", "SL") else None,
+                "trigger_price": float(trigger) if trigger and order_type in ("SL", "SL-M") else None}
+        answer = self.request("POST", "/order/modify", json_body=body) or {}
+        return {"order_id": str(answer.get("groww_order_id") or order_id), "broker": answer}

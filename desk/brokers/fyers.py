@@ -13,7 +13,7 @@ import re
 from urllib.parse import urlencode
 
 from ..kite import KiteError
-from .base import RestBroker, ist_stamp, kite_quote, margins_shape
+from .base import RestBroker, ist_stamp, kite_quote, margins_shape, next_at
 from .instruments import Contract, number, parse_date
 
 FILES = ("NSE_CM", "BSE_CM", "NSE_FO", "BSE_FO", "MCX_COM")
@@ -63,6 +63,7 @@ class Fyers(RestBroker):
     name, label = "fyers", "Fyers"
     base_url = "https://api-t1.fyers.in/api/v3"
     login_kind = "oauth"
+    session_note = "until 6:30 AM tomorrow"
     fields = (
         {"key": "app_id", "label": "App ID", "required": True, "secret": False,
          "hint": "From myapi.fyers.in/dashboard, for example ABCD1234-100."},
@@ -78,6 +79,10 @@ class Fyers(RestBroker):
         if self.token:
             out["Authorization"] = f"{self.creds.get('app_id', '')}:{self.token}"
         return out
+
+    def token_ends(self, now):
+        """Fyers tokens stop working at 06:30 IST."""
+        return next_at(now, 6, 30)
 
     def failed(self, body) -> bool:
         return isinstance(body, dict) and str(body.get("s", "")).lower() == "error"
@@ -231,3 +236,17 @@ class Fyers(RestBroker):
 
     def _native_cancel(self, order_id: str) -> dict:
         return {"order_id": order_id, "broker": self.request("DELETE", "/orders/sync", json_body={"id": order_id})}
+
+    def _native_modify(self, order_id: str, changes: dict) -> dict:
+        body: dict = {"id": order_id}
+        kind = ORDER_TYPES.get(str(changes.get("order_type") or ""))
+        if kind:
+            body["type"] = kind
+        if changes.get("price") is not None:
+            body["limitPrice"] = float(changes["price"])
+        if changes.get("trigger_price") is not None:
+            body["stopPrice"] = float(changes["trigger_price"])
+        if changes.get("quantity"):
+            body["qty"] = int(changes["quantity"])
+        answer = self.request("PATCH", "/orders/sync", json_body=body) or {}
+        return {"order_id": str(answer.get("id") or order_id), "broker": answer}

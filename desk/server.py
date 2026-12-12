@@ -2967,7 +2967,9 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                 if not kite.connected:
                     connect_rest_broker(broker, callback_url(request))
                 login = kite.login()
-                return RedirectResponse(login["url"], status_code=303)
+                if login.get("url"):
+                    return RedirectResponse(login["url"], status_code=303)
+                raise KiteError(login.get("message") or "This desk's broker signs in from the Trade tab.")
             if not kite.connected:
                 base = (os.environ.get("DESK_PUBLIC_URL") or "").strip().rstrip("/") or str(request.base_url).rstrip("/")
                 entry = kite_entry(settings, base + "/broker/callback")
