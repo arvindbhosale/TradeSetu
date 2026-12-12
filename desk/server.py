@@ -2695,6 +2695,25 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     def supervisor_review():
         return supervisor.review(background=True)
 
+    @app.post("/api/explain")
+    def explain_view(payload: dict):
+        """Explain this: the option chain or OI map the page shows, in plain English or Hindi (describe only)."""
+        from . import explain as ex
+
+        def ask(prompt: str) -> str:
+            from tradingagents.llm_clients import create_tier_client
+
+            reply = create_tier_client({**settings.agent_config(), "llm_max_retries": 1, "max_tokens": 600},
+                                       "quick").get_llm().invoke(prompt)
+            content = reply.content
+            if isinstance(content, list):
+                content = "".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in content)
+            return str(content)
+
+        use_ai = bool(payload.get("ai", True))
+        return finite(ex.explain(str(payload.get("kind") or ""), payload.get("data"), str(payload.get("language") or "en"),
+                                 ask=ask if use_ai else None, llm_problem=llm_ready if use_ai else None))
+
     @app.post("/api/supervisor/check")
     def supervisor_check():
         return {"actions": supervisor.check_rules()}
@@ -3937,7 +3956,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             leg_sl_pct=_number(payload, "leg_sl_pct", 0), stop_pct=_number(payload, "stop_pct", 0),
             target_pct=_number(payload, "target_pct", 0), signal=signal, margin_pct=_number(payload, "margin_pct", 12),
             iv_scale=_number(payload, "iv_scale", 1.0), skew=_number(payload, "skew", 0.0),
-            slippage_pct=_number(payload, "slippage_pct", 1.0), holidays=frozenset(market.HOLIDAYS),
+            slippage_pct=_number(payload, "slippage_pct", 1.0), slippage_pts=_number(payload, "slippage_pts", 0.0),
+            holidays=frozenset(market.HOLIDAYS),
             leg_exits=risk.from_payload(payload.get("leg_exits"), "Each leg",
                                         legacy={"stop_loss": _number(payload, "leg_sl_pct", 0)}),
             leg_scope=str(payload.get("leg_scope") or "sold"), legs=payload.get("legs") or None,

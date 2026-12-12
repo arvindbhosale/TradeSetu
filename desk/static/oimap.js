@@ -32,9 +32,12 @@ function s(tag, attrs = {}, text) {
   return el;
 }
 
-async function api(path) {
+/** @param {string} path @param {any} [body] POSTs ``body`` as JSON when given. */
+async function api(path, body) {
   let response;
-  try { response = await (window.deskFetch || fetch)("/api" + path, { headers: { "X-Desk-Token": TOKEN } }); }
+  const init = body === undefined ? { headers: { "X-Desk-Token": TOKEN } }
+    : { method: "POST", headers: { "X-Desk-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  try { response = await (window.deskFetch || fetch)("/api" + path, init); }
   catch (err) { throw window.deskFetch ? err : new Error("The desk is not answering."); }
   let payload = null;
   try { payload = await response.json(); } catch (err) { /* empty */ }
@@ -100,7 +103,10 @@ function buildOI(root) {
   const pickName = (v) => { OI.name = v; OI.expiry = ""; remember(); press(root, "oim-name", v); /** @type {HTMLInputElement} */ (root.querySelector("#oim-stock")).value = ""; loadOI(); };
   root.replaceChildren(
     h("div", { class: "panel" },
-      h("div", { class: "jobhead" }, h("h2", {}, "Option OI map"), h("span", { class: "hint oim-status", id: "oim-status" })),
+      h("div", { class: "jobhead" }, h("h2", {}, "Option OI map"), h("span", { class: "hint oim-status", id: "oim-status" }),
+        h("span", { class: "actions" },
+          h("select", { id: "oim-explain-lang", "aria-label": "Explain in" }, h("option", { value: "en" }, "English"), h("option", { value: "hi" }, "हिंदी")),
+          h("button", { type: "button", id: "oim-explain-btn", title: "Explain this map in plain words (describes the numbers, no buy or sell advice)", onclick: explainOI }, "Explain this"))),
       h("p", { class: "hint" }, "Open interest (contracts still open) of each strike of one expiry, through the day. A strike where many calls are open often acts as a ceiling (call sellers defend it): ",
         h("b", {}, "resistance"), ". One with many puts often acts as a floor: ", h("b", {}, "support"),
         ". The dashed lines follow those strikes; when the support line steps up, support is moving up. This is not a liquidation map: Indian brokers do not publish liquidation levels."),
@@ -131,6 +137,7 @@ function buildOI(root) {
           h("label", { class: "check" }, h("input", { type: "checkbox", checked: OI.auto, onchange: (e) => { OI.auto = e.target.checked; remember(); } }), " Update every minute while the market is open")),
         h("p", { class: "hint" }, "Past columns come from Kite's candles, which carry open interest (Kite's historical data add-on). The newest column is Kite's live quote. Without the add-on the map uses the option chain recorder's snapshots (Settings), from the day it was switched on. The first load of a map asks Kite for each strike, about 15 seconds for 10 strikes each side; after that only new candles are read. Leave Day empty for today (or the last trading day)."))),
     h("div", { id: "oim-error", class: "error", hidden: true }),
+    h("div", { class: "explain-box", id: "oim-explain", hidden: true }),
     h("div", { class: "tiles", id: "oim-tiles" }),
     h("div", { class: "panel" },
       h("div", { class: "jobhead" }, h("h2", { id: "oim-title" }, "Open interest by strike and time"), h("div", { class: "oim-legend", id: "oim-legend" })),
@@ -179,6 +186,24 @@ async function loadOI(quiet = false) {
     status.textContent = "";
     showError(root, "#oim-error", err);
   }
+}
+
+async function explainOI() {
+  const root = OI.root, d = OI.data;
+  if (!root) return;
+  if (!d) { showError(root, "#oim-error", new Error("Load the map first.")); return; }
+  const box = /** @type {HTMLElement} */ (root.querySelector("#oim-explain"));
+  const btn = /** @type {HTMLButtonElement} */ (root.querySelector("#oim-explain-btn"));
+  const lang = /** @type {HTMLSelectElement} */ (root.querySelector("#oim-explain-lang")).value;
+  btn.disabled = true; box.hidden = false; box.textContent = "Explaining…";
+  try {
+    // Only what the explanation reads: the map itself (every strike and time) stays here.
+    const data = { name: d.name, expiry: d.expiry, spot: d.spot, summary: d.summary,
+      times: d.times.length ? [d.times[0], d.times[d.times.length - 1]] : [], spot_line: d.spot_line.filter((v) => v != null).slice(0, 1) };
+    const r = await api("/explain", { kind: "oimap", language: lang, data });
+    box.replaceChildren(h("p", { text: r.text }), h("p", { class: "hint", text: (r.source === "ai" ? "Written by your AI service from the map's numbers. " : "Standard explanation of the map's numbers. ") + "Not advice." + (r.note ? " " + r.note : "") }));
+  } catch (err) { box.hidden = true; showError(root, "#oim-error", err); }
+  finally { btn.disabled = false; }
 }
 
 function expiryText(e) {
