@@ -77,14 +77,14 @@ def test_oimap_text_names_moved_support():
 def test_points_slippage_costs_every_option_order_but_not_expiry_settlement():
     bars = walk(n=260)
     vix = pd.Series(14.0, index=bars.index)
-    kw = dict(structure="short_straddle", mode="positional", lot_size=QTY, capital=5_000_000, weekdays=(1,), min_days=1,
-              slippage_pct=0)
+    kw = {"structure": "short_straddle", "mode": "positional", "lot_size": QTY, "capital": 5_000_000, "weekdays": (1,),
+          "min_days": 1, "slippage_pct": 0}
     base = run_structure("NIFTY", bars, vix, **kw)
     worse = run_structure("NIFTY", bars, vix, **kw, slippage_pts=0.5)
     assert worse["params"]["slippage_pts"] == 0.5
     assert len(base["trades"]) == len(worse["trades"]) > 5
     # Held to expiry: only the 2 opening sells pay the points, each 0.5 × lot size.
-    for a, b in zip(base["trades"], worse["trades"]):
+    for a, b in zip(base["trades"], worse["trades"], strict=True):
         assert a["pnl"] - b["pnl"] == pytest.approx(2 * 0.5 * QTY, abs=1.0)
     with pytest.raises(ValueError):
         run_structure("NIFTY", bars, vix, **kw, slippage_pts=25)
