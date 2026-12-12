@@ -221,20 +221,21 @@ class RestBroker:
         return {"Accept": "application/json", "Content-Type": "application/json"}
 
     def request(self, method: str, path: str, *, params=None, json_body=None, data=None, headers=None,
-                auth: bool = True, base: str | None = None, timeout: float = 30.0):
+                auth: bool = True, base: str | None = None, timeout: float = 30.0, content: str | None = None):
         """One API call; returns the decoded JSON. Raises KiteError (``needs_login`` on 401/403)."""
         if auth and not self.token:
             raise KiteError(f"Not signed in to {self.label}. Press Log in on the Trade tab.", needs_login=True)
         url = (base or self.base_url) + path
         sent = {**self.headers(), **(headers or {})}
         if self._http is not None:
-            status, body = self._http(method, url, params=params, json=json_body, data=data, headers=sent)
+            extra = {"content": content} if content is not None else {}
+            status, body = self._http(method, url, params=params, json=json_body, data=data, headers=sent, **extra)
         else:
             import httpx
 
             try:
                 response = httpx.request(method, url, params=params, json=json_body, data=data, headers=sent,
-                                         timeout=timeout)
+                                         timeout=timeout, content=content)
             except httpx.HTTPError as exc:
                 raise KiteError(f"{self.label} did not answer: {exc}") from exc
             status = response.status_code
@@ -295,8 +296,9 @@ class RestBroker:
         except httpx.HTTPError as exc:
             raise KiteError(f"Could not download {self.label}'s instrument list: {exc}") from exc
         for old in folder.glob(f"{self.name}-*"):
-            with contextlib.suppress(OSError):
-                old.unlink()
+            if not old.name.endswith(day):          # earlier days only: other files of today stay cached
+                with contextlib.suppress(OSError):
+                    old.unlink()
         path.write_bytes(response.content)
         return response.content
 
