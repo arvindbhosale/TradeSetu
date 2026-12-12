@@ -4905,7 +4905,7 @@
         min_days: num("min_days"), exit_days_before: num("exit_days_before"), strategy: form.strategy.value, weekdays,
         k: num("k"), w: num("w"), legs: ownLegs(), leg_exits: legExitsOf(form, "sbt-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, stop_pct: num("stop_pct"), target_pct: num("target_pct"),
         stop_rs: num("stop_rs"), target_rs: num("target_rs"), ...rrFields(form, ["target_pct", "target_rs"]), lots: num("lots"),
-        margin_pct: num("margin_pct"), iv_scale: num("iv_scale"), skew: num("skew"), slippage_pct: num("slippage_pct"), capital: num("capital"),
+        margin_pct: num("margin_pct"), iv_scale: num("iv_scale"), skew: num("skew"), slippage_pct: num("slippage_pct"), slippage_pts: num("slippage_pts"), capital: num("capital"),
         premiums: form.premiums.value, steps: $("#sbt-steps").read(), adds: $("#sbt-adds").read() };
       try { const r = await api("/backtest/structure", { method: "POST", body }); $("#bt-structures").append($("#bt-result")); renderBacktest(r); offerDeploy("structure", body, r); }
       catch (err) { showError("#sbt-error", err); }
@@ -5403,6 +5403,16 @@
 
   async function startOptionChain() {
     $("#oc-load").addEventListener("click", () => loadChain(true));
+    $("#oc-explain-btn").addEventListener("click", async () => {
+      const box = $("#oc-explain"), btn = $("#oc-explain-btn");
+      if (!oc.chain) { showError("#oc-error", new Error("Load the chain first.")); return; }
+      btn.disabled = true; box.hidden = false; box.textContent = "Explaining…";
+      try {
+        const r = await api("/explain", { method: "POST", body: { kind: "chain", language: $("#oc-explain-lang").value, data: oc.chain } });
+        box.replaceChildren(h("p", { text: r.text }), h("p", { class: "hint", text: (r.source === "ai" ? "Written by your AI service from the numbers above at " : "Standard explanation of the numbers above at ") + new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) + ". Not advice." + (r.note ? " " + r.note : "") }));
+      } catch (err) { box.hidden = true; showError("#oc-error", err); }
+      finally { btn.disabled = false; }
+    });
     $("#oc-underlying").addEventListener("change", () => { fillExpiries(); loadChain(true); });
     $("#oc-expiry").addEventListener("change", () => loadChain(true));
     $("#oc-width").addEventListener("change", () => loadChain(true));

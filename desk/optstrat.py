@@ -525,8 +525,8 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                   min_days: float = 0.0, weekdays=(0, 1, 2, 3, 4), entry_time: str = "09:20", exit_time: str = "15:15",
                   exit_days_before: int = 0, leg_sl_pct: float = 0.0, stop_pct: float = 0.0, target_pct: float = 0.0,
                   signal: pd.Series | None = None, margin_pct: float = 12.0, iv_scale: float = 1.0, skew: float = 0.0,
-                  slippage_pct: float = 1.0, holidays=frozenset(), risk_free_rate_pct: float = 6.5,
-                  leg_exits: ExitRules | None = None, leg_scope: str = "sold", history=None, legs=None,
+                  slippage_pct: float = 1.0, slippage_pts: float = 0.0, holidays=frozenset(),
+                  risk_free_rate_pct: float = 6.5, leg_exits: ExitRules | None = None, leg_scope: str = "sold", history=None, legs=None,
                   stop_rs: float = 0.0, target_rs: float = 0.0, expiry_ahead: int = 0, steps: Steps = NO_STEPS,
                   adds: Adds = NO_ADDS, rr: float = 0.0, hedge_exit: str = "all") -> dict:
     """Backtest one structure. ``leg_exits`` are each option leg's own exit rules (stoploss, target, trailing,
@@ -597,6 +597,8 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                               ("Slippage", slippage_pct, 20), ("Margin", margin_pct, 100)):
         if not 0 <= value <= top:
             raise ValueError(f"{label} must be between 0 and {top}%")
+    if not 0 <= slippage_pts <= 20:
+        raise ValueError("Slippage in premium points must be between 0 and 20")
     if len(bars) < 20:
         raise ValueError("not enough candles")
     target_pct, target_rs = reward_targets(rr, stop_pct, stop_rs, target_pct, target_rs)
@@ -614,6 +616,19 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
     step = STRIKE_STEP.get(underlying, 50)
     qty = lots * lot_size
     slip = slippage_pct / 100
+    slip_pts = float(slippage_pts)
+
+    def fill_at(mid: float, buying: bool, kind: str, market: bool = True) -> float:
+        """The price an order at ``mid`` fills at: worse by the slippage %, and for options also by the slippage
+        in premium points (not at expiry settlement, ``market`` False, where the exchange settles at the close).
+        With points slippage a sale never fills below ₹0.05, the smallest option price."""
+        if kind == "FUT":
+            return mid * (1 + FUT_SLIP) if buying else mid * (1 - FUT_SLIP)
+        pts = slip_pts if market else 0.0
+        if buying:
+            return mid * (1 + slip) + pts
+        return max(mid * (1 - slip) - pts, min(mid, 0.05)) if pts else mid * (1 - slip)
+
     t_entry, t_exit = (pd.Timestamp(f"2000-01-01 {t}").time() for t in (entry_time, exit_time))
     params = BacktestParams(capital=capital, risk_free_rate_pct=risk_free_rate_pct, intraday=intraday)
     stamps = bars.index
@@ -669,8 +684,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
             if kind != "FUT":
                 pricer.count()
                 leg["source"] = pricer.source
-            leg_slip = FUT_SLIP if kind == "FUT" else slip
-            leg["entry"] = mid * (1 + leg_slip) if x["action"] > 0 else mid * (1 - leg_slip)
+            leg["entry"] = fill_at(mid, x["action"] > 0, kind)
             leg["mid"] = leg["best"] = mid
             leg["reentries_left"] = leg_exits.reentry
             legs.append(leg)
@@ -696,8 +710,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
         """Close ``size`` (lots open × lot size) of a leg, and ``extra`` added to it alone, at ``price``; returns
         the fill."""
         nonlocal cash, total_charges
-        leg_slip = FUT_SLIP if g["type"] == "FUT" else slip
-        fill = price * (1 - leg_slip) if g["action"] > 0 else price * (1 + leg_slip)
+        fill = fill_at(price, g["action"] < 0, g["type"], market=side_fee or g["type"] == "FUT")
         if g["type"] != "FUT" and price <= 0:
             fill = 0.0
         pnl = g["action"] * (fill - g["entry"]) * (size * g["ratio"] + extra)
@@ -765,8 +778,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
     def grow(g, mid, add_units):
         """Open ``add_units`` more of leg ``g`` at its model price ``mid``; its entry becomes the average."""
         nonlocal cash, total_charges
-        leg_slip = FUT_SLIP if g["type"] == "FUT" else slip
-        fill = mid * (1 + leg_slip) if g["action"] > 0 else mid * (1 - leg_slip)
+        fill = fill_at(mid, g["action"] > 0, g["type"])
         g.setdefault("first", g["entry"])
         before = units(g)
         g["entry"] = (g["entry"] * before + fill * add_units) / (before + add_units)
@@ -808,7 +820,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
         n = adds.lots()[g.get("adds_done", 0)]
         g["adds_done"] = g.get("adds_done", 0) + 1
         mid = pricer.price(g, spot, stamp, g["expiry"])
-        premium = n * lot_size * mid * (1 + slip)
+        premium = n * lot_size * fill_at(mid, True, g["type"])
         if book["margin"] + premium > cash + mtm(spot, stamp):
             adds_skipped += 1
             add_record(stamp, 0, f"add {g['adds_done']} to the bought {g['strike']:g} {g['type']} skipped: money short")
@@ -895,8 +907,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
         """Open the leg again (a re-entry), as a new leg of the same book."""
         nonlocal cash, total_charges
         leg = {k: v for k, v in g.items() if k not in ("exit", "rearm", "first", "extra", "adds_done")}
-        leg_slip = slip
-        leg["entry"] = price_mid * (1 + leg_slip) if g["action"] > 0 else price_mid * (1 - leg_slip)
+        leg["entry"] = fill_at(price_mid, g["action"] > 0, g["type"])
         leg["mid"] = leg["best"] = price_mid
         leg["open"], leg["reentries_left"] = True, g["rearm"]["left"] - 1
         leg["reopened_i"] = i
@@ -1175,7 +1186,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                        "stop_rs": stop_rs, "target_rs": target_rs, "steps": steps.as_dict() if steps.active else None,
                        "adds": adds.as_dict() if adds.active else None,
                        "leg_exits": leg_exits.as_dict(), "leg_scope": leg_scope, "rr": rr or 0.0,
-                       "hedge_exit": hedge_exit},
+                       "hedge_exit": hedge_exit, "slippage_pct": slippage_pct, "slippage_pts": slip_pts},
             "simulated": pricer.used is None or pricer.used["model"] > 0, "pricing": pricer.used,
             "symbol": underlying, "skipped_entries": skipped,
             "period": {"start": curve.index[0].strftime("%Y-%m-%d"), "end": curve.index[-1].strftime("%Y-%m-%d"),
