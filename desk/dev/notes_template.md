@@ -51,6 +51,10 @@ Learning notes for the Indian market: how to read charts, what indicators measur
 21. [Which trade, when](#21-which-trade-when)
 22. [Sources and method](#22-sources-and-method)
 
+**Part 8. Research notes**
+
+23. [Intraday index strategies tested (November and December 2026)](#23-intraday-index-strategies-tested-november-and-december-2026)
+
 ---
 
 ## 1. How the Indian market works
@@ -792,3 +796,32 @@ A summary of the chapters as a decision table. Each row still needs a stop and a
 **Method.** Patterns are found by the rules stated in each chapter, on closes, using only data available on the day of the signal. Statistics count every occurrence; examples are the most recent occurrence in a large stock, chosen by rule, whatever the outcome. Backtests use the desk's own backtester. Option figures are Black-Scholes for the stated inputs.
 
 **Rebuild.** Every chart and number here can be rebuilt: `python -m desk.dev.notes_fetch <folder>` downloads the data, `python -m desk.dev.notes_figures --data <folder>` draws the charts and fills in the numbers, and `python -m desk.dev.notes_pdf` prints the PDF; the numbers it computes are saved in `desk/static/notes/notes-stats.json`.
+
+---
+
+## 23. Intraday index strategies tested (November and December 2026)
+
+Seven strategies from trading videos and ideas were tested on NIFTY (some also on BANKNIFTY and SENSEX) between 25 November and 8 December 2026, before any of them was built into the desk. They are here because the results teach more than any single rule: most popular intraday ideas have little or no edge once costs are paid.
+
+**How they were tested.** Index prices are real 1-minute candles (a public data set of NSE index prices: NIFTY from April 2017, BANKNIFTY from August 2021, SENSEX from January 2023). Past option prices are not public, so option trades use prices worked out from the index and India VIX (Black-Scholes, with implied volatility set to 0.93 × VIX, which matched real NIFTY option prices in November 2026 to within a few percent). Every trade pays Zerodha's charges (₹20 an order, STT 0.15% on sold option premium, exchange fees, GST, stamp duty) and slippage. **R** is the risk planned on a trade (entry to stoploss): +0.1R means a trade made a tenth of what it risked, on average.
+
+| Strategy | Trades | On the index, before costs | Trading it with options or futures, after costs | What it means |
+|---|---|---|---|---|
+| **Previous Day Breakout** (NIFTY, 5 min: break of yesterday's high or low, gap fill) | 1,370 (2017 to 2026) | +0.13R, about +4.9 points a trade; 40% winners; every one of 32 variants positive | At-the-money options lose in every variant. With strikes picked by days to expiry: about +₹44,000 on 1,066 trades since 2019, nearly all of it on expiry day | Small real edge on the index; buying options eats most of it |
+| **EMA Retest** (NIFTY, 5 min, 20 EMA break and retest) | 1,704 (2017 to 2026) | +0.08R, about +1.8 points a trade; 35% winners; the Sell side did better than the Buy side | At-the-money options: −₹1.92 lakh on 1,379 trades since 2019 | Edge too small to survive option costs |
+| **9/21 EMA crossover and pullback** (NIFTY and SENSEX, 3 min) | 4,162 on NIFTY | +0.055R; the first target (1:1) was reached 45% to 47% of the time, against 75% to 80% claimed in the video | Futures: −₹13.3 lakh on NIFTY. Option buying: −₹7.9 lakh NIFTY, −₹3.1 lakh SENSEX | The claimed win rate did not hold on mechanical rules |
+| **Nasdaq-style intraday trend** (16 SMA, 8-candle breakout), NIFTY futures | 1,609 (2017 to 2026) | +282R before costs; better than random entries in 100 of 100 tries | Futures after costs: +91R, about ₹3.4 lakh a lot over 9.7 years; 2025 lost on every index; 1 point of extra slippage a fill leaves +30R at best | A real but thin edge that slippage can erase |
+| **Hedged option selling on gap opens** (NIFTY and BANKNIFTY, 2019 to 2026) | 768 combinations | | **None** of the 768 combinations made money after costs | Following or fading the gap has no edge |
+| **Sell a straddle when "too high", buy a call and put on a fall** (weekly NIFTY, 2019 to 2026) | 1,785 combinations | | Buying on the fall averaged −₹1,684 a week against +₹532 for just holding the sold straddle; weekly straddle selling lost ₹91,000 over 2023 to 2026 | Most of the selling profit came in 2020 to 2022 |
+| **Overnight option buying** (NIFTY: buy a ₹62.5 option after a 50% rise, sell at 9:25 next day) | 1,208 (2019 to 2026) | | +₹8.47 lakh a lot on modelled prices, profitable every year; but the 10 best trades made 44% of it, and a check on real 2026 prices gave anywhere from ₹0.29 to ₹2.33 lakh against the model's ₹1.57 lakh | Promising, unproven: being paper traded |
+
+### What this shows
+
+- **An edge on the index is usually a few points a trade.** Two to five NIFTY points before costs is typical of the rules that worked at all.
+- **Buying options turns a small edge into a loss.** The option's time decay, the gap between buyers' and sellers' prices, brokerage and STT cost more than those few points. The same signal can win on the index and lose on the option.
+- **Video claims rarely survive written rules.** A trader placing stops by eye, on a month that went well, is not a test. The rules above are written down and run on every day.
+- **Profits bunch.** A handful of trades, one weekday or a couple of years often make most of the result. Check the result by year and by trade before believing the total.
+- **Small changes matter.** Real slippage, a slightly lower volatility or a different strike can turn a winning test into a losing one. Test the bad case, not only the average.
+- **Paper trade before live.** A model of option prices is not real fills. A month of paper trades with real bid and ask prices shows what the backtest could only guess.
+
+**In TradeSetu:** Previous Day Breakout and EMA Retest are in **Backtest** and in **Pro Scalper** ([manual](/manual#previous-day-breakout-nifty-option-buying)); Overnight option buying is a paper-only algo under **Algos** ([manual](/manual#overnight-option-buying-paper-only)). Each backtest shows its results by year so you can see where the profit came from.
