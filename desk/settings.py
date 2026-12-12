@@ -88,6 +88,9 @@ DEFAULTS: dict = {
     # today's loss reaches it the kill switch turns on and intraday algos close
     # their positions. 0 switches the limit off.
     "daily_loss_limit": 0.0,
+    # Book trades placed outside TradeSetu (the broker's own app, another device) into the live journal and P&L,
+    # read from the broker's trade book (desk/tradebook.py). They never count towards the daily loss limit.
+    "journal_outside_trades": True,
     # Supervisor (desk/supervisor.py): off, watch (alerts only) or protect (may hold entries and close positions).
     "supervisor_mode": "off",
     "supervisor_ai": False,          # also ask the AI service in Settings → AI, every supervisor_minutes

@@ -1165,8 +1165,10 @@ class Desk:
         # A chart order placed at once is booked as "manual" (the typed order), so to a chart order manual fills
         # may be its own: it is let close what it and manual hold together, never past the account's own position.
         own = {source, "manual"} if source.startswith("chart:") else {source}
+        # Trades placed outside the desk stay nobody's: counting them as another owner's could let an owner sell
+        # past the account's own position (an algo's position closed in the broker's app would read as a short).
         return claimed + sum(quantity for name, quantity in rest.items()
-                             if name not in own and not name.startswith(("fno:", "scalp:")))
+                             if name not in own and name != "outside" and not name.startswith(("fno:", "scalp:")))
 
     def settle_paper_options(self, spot_at) -> list[dict]:
         """Close paper option positions whose expiry has passed, at intrinsic value.
@@ -1347,28 +1349,37 @@ class Desk:
     # -- fills, P&L and the daily loss limit ---------------------------------
 
     def sync_live_fills(self, max_age: float = 0) -> int:
-        """Copy today's Kite trades for orders this desk placed into the ledger. Returns how many were new.
-        ``max_age``: skip when the last copy is younger than this many seconds (screens that open together and
-        refresh on a timer would otherwise each ask Kite for the whole trade book)."""
+        """Copy today's trades from the broker's trade book into the ledger. Returns how many were new.
+
+        A trade of an order this desk placed is booked under its algo or order. Every other trade is booked too
+        (``tradebook``): the order a triggered GTT sent under the source of the GTT, a close of one desk source's
+        position under that source, the rest as placed outside TradeSetu. ``max_age``: skip when the last copy is
+        younger than this many seconds (screens that open together and refresh on a timer would otherwise each ask
+        the broker for the whole trade book)."""
         if not (self.kite.connected and "get_trades" in self.kite.tools):
             return 0
         clock = time.monotonic()
         if max_age and clock - getattr(self, "_fills_synced", -1e9) < max_age:
             return 0
         self._fills_synced = clock
-        placed = {str(row.get("order_id")): row for row in self.journal_rows(500)
-                  if row.get("mode") == "live" and row.get("ok") and not row.get("gtt")}
-        if not placed:
-            return 0
         try:
             trades = self.kite.call("get_trades")
         except KiteError:
             return 0
         rows = trades if isinstance(trades, list) else (trades.get("data") or [] if isinstance(trades, dict) else [])
+        rows = [t for t in rows if isinstance(t, dict) and t.get("trade_id")]
+        if not rows:
+            return 0
+        # The journal is read after the trade book: an order placed while the trade book was being read is in it.
+        journal = self.journal_rows(5000)
+        placed = {str(row.get("order_id")): row for row in journal
+                  if row.get("mode") == "live" and row.get("ok") and not row.get("gtt")}
         added = 0
+        others = []
         for trade in rows:
             order = placed.get(str(trade.get("order_id")))
-            if not order or not trade.get("trade_id"):
+            if not order:
+                others.append(trade)
                 continue
             quantity, price = int(trade.get("quantity") or 0), float(trade.get("average_price") or 0)
             if self.ledger.add("live", order.get("source", "manual"), order["exchange"], order["tradingsymbol"],
@@ -1378,6 +1389,64 @@ class Desk:
                 added += 1
                 self.notifier.notify(f"LIVE {order['side']} {quantity} {order['tradingsymbol']} filled",
                                      f"at ₹{price:,.2f} · {order.get('source', 'manual')}", "good")
+        if others and self.settings.get("journal_outside_trades") is not False:
+            added += self._book_other_trades(others, journal)
+        return added
+
+    def _book_other_trades(self, trades: list[dict], journal: list[dict]) -> int:
+        """Book the day's trades of orders this desk did not place (see ``tradebook``)."""
+        from . import tradebook
+
+        seen = tradebook.dedupe_keys(self.ledger.fills())
+        today = self._now().strftime("%Y-%m-%d")
+        skipped = self.__dict__.setdefault("_other_trades_skipped", set())
+        fresh = [t for t in trades if str(t["trade_id"]) not in skipped and not self.ledger.seen(str(t["trade_id"]))
+                 and not self.ledger.seen(f"split|0|{t['trade_id']}")
+                 and (today, str(t.get("tradingsymbol") or "").upper(), str(t["trade_id"])) not in seen]
+        if not fresh:
+            return 0
+        orders: dict[str, dict] = {}
+        with contextlib.suppress(Exception):
+            orders = {str(o.get("order_id")): o for o in self.kite.orders() if isinstance(o, dict)}
+        by_gtt: dict[str, dict] = {}
+        if any(r.get("gtt") and r.get("mode") == "live" and r.get("ok") for r in journal):
+            with contextlib.suppress(Exception):
+                by_gtt = tradebook.gtt_sources(self.kite.gtts(), journal)
+        added = 0
+        for trade in sorted(fresh, key=lambda t: str(t.get("fill_timestamp") or t.get("exchange_timestamp") or "")):
+            exchange, symbol = str(trade.get("exchange") or "").upper(), str(trade.get("tradingsymbol") or "").upper()
+            side = str(trade.get("transaction_type") or "").upper()
+            quantity, price = int(float(trade.get("quantity") or 0)), float(trade.get("average_price") or 0)
+            if not exchange or not symbol or side not in ("BUY", "SELL") or quantity <= 0 or price <= 0:
+                skipped.add(str(trade["trade_id"]))
+                continue
+            order = orders.get(str(trade.get("order_id"))) or {}
+            stamp = None
+            for value in (trade.get("fill_timestamp"), trade.get("exchange_timestamp"), order.get("exchange_timestamp"),
+                          order.get("order_timestamp")):
+                stamp = tradebook.parse_stamp(value)
+                if stamp and stamp.strftime("%Y-%m-%d") == today:
+                    break
+                stamp = None
+            when = stamp.strftime("%Y-%m-%d %H:%M:%S") if stamp else None
+            product = str(trade.get("product") or order.get("product") or "").upper()
+            gtt = by_gtt.get(str(trade.get("order_id")))
+            if gtt:
+                product = product or str(gtt.get("product") or "")
+                split = [(str(gtt.get("source") or "manual"), quantity)]
+            else:
+                split = tradebook.owners(self.ledger.open_by_source("live", exchange, symbol), side, quantity)
+            if product not in ("MIS", "CNC", "NRML"):
+                product = "NRML" if exchange in DERIVATIVES else "CNC"
+            for n, (source, part) in enumerate(split):
+                held = self.ledger.open_by_source("live", exchange, symbol).get(source, 0)
+                short = (exchange not in DERIVATIVES and side == "SELL" and product == "MIS" and held <= 0)
+                trade_id = str(trade["trade_id"]) if len(split) == 1 else f"split|{n}|{trade['trade_id']}"
+                if self.ledger.add("live", source, exchange, symbol, side, part, price, product, trade_id=trade_id,
+                                   time_ist=when, short=short, origin="broker"):
+                    added += 1
+                elif exchange == mcx.EXCHANGE:
+                    skipped.add(str(trade["trade_id"]))      # an MCX contract whose lot size is not known
         return added
 
     def pnl(self, mode: str) -> dict:
@@ -1451,6 +1520,10 @@ class Desk:
             if self._loss_state.get(mode) == today:
                 continue                     # once a day: switching the kill switch off again is the user's call
             report = self.ledger.report(mode, lambda instrument: self.last_price(instrument)[0])
+            # Trades placed outside TradeSetu are left out: the limit guards what the desk trades, and a delivery
+            # holding bought in the broker's app must not switch the desk's algos off on a red day.
+            report["today_total"] -= self._outside_today(mode, report, today)
+            report["open"] = [r for r in report["open"] if r["source"] != "outside"]
             blind = sorted({r["symbol"] for r in report["open"] if r["last"] is None and r["opened"] == today})
             if blind:
                 # A loss the limit cannot see is not a loss under the limit: say so rather than stay quiet.
@@ -1471,6 +1544,13 @@ class Desk:
                     f"(delivery, NRML) and the other account are untouched.",
                     "bad")
         return tripped
+
+    def _outside_today(self, mode: str, report: dict, today: str) -> float:
+        """Today's P&L of trades placed outside TradeSetu: booked today plus the open P&L of those opened today."""
+        booked = sum(c["pnl"] for c in self.ledger.closed_trades(mode)
+                     if c["source"] == "outside" and str(c["time_ist"]).startswith(today))
+        held = sum(r["unrealized"] or 0 for r in report["open"] if r["source"] == "outside" and r["opened"] == today)
+        return booked + held
 
     def _journal(self, entry: dict) -> None:
         with self._lock, open(self.journal, "a", encoding="utf-8") as handle:

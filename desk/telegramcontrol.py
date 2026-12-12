@@ -37,7 +37,7 @@ from pathlib import Path
 
 from tradingagents.dataflows.symbols import kite_instrument
 
-from . import market
+from . import market, weekly
 from .broker import DERIVATIVES, OrderRejected, fees, multiplier
 from .kite import KiteError
 from .settings import home
@@ -67,11 +67,14 @@ COMMANDS = [("buy", "Buy a CE/PE: /buy nifty 24500 ce 2 sl 20 tgt 60 cost 20"),
             ("positions", "Open positions with Close buttons"), ("pnl", "Running P&L"),
             ("presets", "Place one of your saved orders"), ("closeall", "Close every open position"),
             ("alerts", "P&L alerts: /alerts 5000 3000"), ("summary", "Today's summary now"),
+            ("week", "Last week's review now"),
             ("status", "Broker login, account, kill switch"), ("lock", "Lock orders until the PIN is sent"),
             ("help", "What the bot can do")]
 
 DEFAULTS = {"enabled": False, "mode": "paper", "pin_hash": "", "pin_salt": "", "unlock_minutes": 15,
-            "alert_profit": 0.0, "alert_loss": 0.0, "summary": True, "summary_time": "15:45", "presets": []}
+            "alert_profit": 0.0, "alert_loss": 0.0, "summary": True, "summary_time": "15:45", "weekly": True,
+            "presets": []}
+WEEKLY_AT = (5, 10, 0)         # Saturday 10:00 IST; a desk that starts later still sends it until Sunday night
 
 
 class ControlError(Exception):
@@ -162,7 +165,9 @@ class TelegramControl(BuyBuilder):
         self.cfg = dict(DEFAULTS)
         # Kept across restarts: where reading stopped, the PIN lock, and what was already sent today.
         self.runtime = {"offset": 0, "unlocked_until": 0.0, "fails": 0, "locked_until": 0.0,
-                        "alerts_day": None, "alerts_sent": [], "summary_day": None}
+                        "alerts_day": None, "alerts_sent": [], "summary_day": None, "weekly_sent": None}
+        # Set by the server: mode -> the trade journal's trades (results.positions), for the weekly review.
+        self.journal_trades = None
         with contextlib.suppress(OSError, ValueError, TypeError):
             stored = json.loads(self.path.read_text(encoding="utf-8"))
             if isinstance(stored, dict):
@@ -210,6 +215,8 @@ class TelegramControl(BuyBuilder):
                     cfg[key] = float(value)
             if "summary" in raw:
                 cfg["summary"] = bool(raw["summary"])
+            if "weekly" in raw:
+                cfg["weekly"] = bool(raw["weekly"])
             if "summary_time" in raw:
                 text = str(raw["summary_time"]).strip()
                 if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", text) or not "15:30" <= text <= "23:30":
@@ -412,7 +419,8 @@ class TelegramControl(BuyBuilder):
         handlers = {"/start": self.cmd_help, "/help": self.cmd_help, "/menu": self.cmd_help,
                     "/positions": self.cmd_positions, "/close": self.cmd_positions, "/pnl": self.cmd_pnl,
                     "/closeall": self.cmd_close_all, "/presets": self.cmd_presets,
-                    "/status": self.cmd_status, "/lock": self.cmd_lock, "/summary": self.cmd_summary}
+                    "/status": self.cmd_status, "/lock": self.cmd_lock, "/summary": self.cmd_summary,
+                    "/week": self.cmd_week}
         if command == "/alerts":
             self.cmd_alerts(rest)
         elif command == "/buy":
@@ -653,7 +661,7 @@ class TelegramControl(BuyBuilder):
                   "🛒 Presets: place one of the orders you saved in the app (always with its stoploss)\n"
                   "🛑 Close all: close every open position and turn the kill switch on\n"
                   "/alerts 5000 3000: tell me when today's P&L reaches +₹5,000 or −₹3,000 (0 for off)\n"
-                  "/summary: today's summary now. /status: broker login and switches. /lock: lock orders.\n"
+                  "/summary: today's summary now. /week: last week's review. /status: broker login and switches. /lock: lock orders.\n"
                   "Every order asks “Sure?” first. Holdings from earlier days are never touched.",
                   keyboard=KEYBOARD)
 
@@ -1156,6 +1164,8 @@ class TelegramControl(BuyBuilder):
             self._check_alerts()
         with contextlib.suppress(Exception):
             self._check_summary()
+        with contextlib.suppress(Exception):
+            self._check_weekly()
 
     def day_pnl(self, mode: str) -> float | None:
         if mode == "paper":
@@ -1218,6 +1228,38 @@ class TelegramControl(BuyBuilder):
         if text:
             self.send(text)
 
+    def _check_weekly(self) -> None:
+        """Saturday 10:00 (or later that weekend, if the desk was off): the review of the week that is ending."""
+        if not self.cfg["weekly"] or self.journal_trades is None \
+                or not (self.cfg["enabled"] or self.settings.get("alerts_enabled")):
+            return
+        now = self._now()
+        day, at, minute = WEEKLY_AT
+        if now.weekday() < day or (now.weekday() == day and (now.hour, now.minute) < (at, minute)):
+            return
+        start, _ = weekly.week_of(now.date())
+        if self.runtime["weekly_sent"] == start.isoformat():
+            return
+        with self._lock:
+            self.runtime["weekly_sent"] = start.isoformat()
+            self._save()
+        text = self.week_text()
+        if text:
+            self.send(text)
+
+    def cmd_week(self) -> None:
+        self.send(self.week_text() or "No closed trades last week.")
+
+    def week_text(self) -> str:
+        if self.journal_trades is None:
+            return ""
+        start, end = weekly.week_of(self._now().date())
+        by_mode = {}
+        for mode in ("live", "paper"):
+            with contextlib.suppress(Exception):
+                by_mode[mode] = self.journal_trades(mode)
+        return weekly.review_text(by_mode, start, end, float(self.settings.get("daily_loss_limit") or 0))
+
     def cmd_summary(self) -> None:
         self.send(self.summary_text(force=True) or "Nothing traded today.")
 
@@ -1254,4 +1296,4 @@ class TelegramControl(BuyBuilder):
         if not parts:
             return ""
         return f"📒 Day summary {self._now():%d %b %Y}\n\n" + "\n\n".join(parts) + \
-            "\n\nBooked figures are after charges, for orders placed by this desk."
+            "\n\nBooked figures are after charges, from the desk's journal."

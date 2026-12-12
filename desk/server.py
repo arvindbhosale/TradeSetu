@@ -4360,6 +4360,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                                 "symbol": r["symbol"], "opened_at": r["opened_at"]} for r in [*closed, *open_rows]])
         return peaks.attach(results.positions(closed, open_rows, linked))
 
+    telegram_control.journal_trades = lambda mode: journal_trades(mode, priced=False)
+
     @app.get("/api/journal")
     def journal(mode: str = "paper", rows: int = 500):
         """The trade journal and your results. ``rows``: how many trades to send (0 for the results alone, which the
@@ -4371,9 +4373,28 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         trades = journal_trades(mode)
         other = "live" if mode == "paper" else "paper"
         return {"mode": mode, "trades": trades[:max(0, min(rows, 500))], "pending": notes.pending(mode)[-50:],
-                "results": results.report(trades),
+                "results": results.report(trades, settings.get("daily_loss_limit") or 0),
                 "other": {"mode": other, **results.summarize([t for t in journal_trades(other, priced=False) if t["status"] == "Closed"])},
                 "setups": notes.setups(), "mistakes": list(MISTAKES)}
+
+    @app.post("/api/journal/tradebook")
+    def journal_tradebook(payload: dict):
+        """Load older live trades from a broker tradebook file (``text``: the CSV). Trades already recorded are
+        skipped, so the same file, or overlapping ones, can be loaded again."""
+        from . import tradebook
+
+        body = body_of(payload)
+        text = body.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("Choose a tradebook CSV file.")
+        try:
+            fills, skipped = tradebook.read_file(text.encode("utf-8"))
+        except tradebook.FileError as exc:
+            raise ValueError(str(exc)) from None
+        if not fills:
+            raise ValueError("No trades found in the file." + (f" {skipped[0]}" if skipped else ""))
+        out = tradebook.import_fills(desk.ledger, fills, "live")
+        return {**out, "read": len(fills), "skipped": len(skipped), "skipped_rows": skipped[:20]}
 
     @app.post("/api/journal")
     def journal_add(payload: dict):

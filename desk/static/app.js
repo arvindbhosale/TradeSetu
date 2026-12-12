@@ -134,7 +134,7 @@
 
   const tone = (v) => (v > 0 ? "pos" : v < 0 ? "neg" : "");
   // Where a fill came from, in words: "algo:Name" is a stock algo, "fno:Name" an F&O algo.
-  const sourceLabel = (source) => (source.startsWith("algo:") ? "Algo: " + source.slice(5) : source.startsWith("fno:") ? "F&O algo: " + source.slice(4)
+  const sourceLabel = (source) => (source === "outside" ? "Outside TradeSetu" : source.startsWith("algo:") ? "Algo: " + source.slice(5) : source.startsWith("fno:") ? "F&O algo: " + source.slice(4)
     : source.startsWith("overnight:") ? "Overnight Option Buying"
     : source === "manual" ? "Manual" : source.charAt(0).toUpperCase() + source.slice(1));
 
@@ -3227,6 +3227,7 @@
         topLineColor: cssVar("--good"), topFillColor1: cssVar("--good") + "44", topFillColor2: cssVar("--good") + "05",
         bottomLineColor: cssVar("--bad"), bottomFillColor1: cssVar("--bad") + "05", bottomFillColor2: cssVar("--bad") + "44" });
     }
+    if (changed("calendar", [mode, r.curve])) { if (calendarView.mode !== mode) { calendarView.mode = mode; calendarView.month = null; calendarView.pick = null; } renderCalendar(r.curve); renderCalendarDay(); }
     if (pnlView.chart && changed("curve", [mode, r.curve])) {
       pnlView.series.setData(r.curve.map((p) => ({ time: p.time, value: p.value })));
       pnlView.chart.timeScale().fitContent();
@@ -3309,7 +3310,7 @@
     $("#tgc-pin-clear").closest("label").hidden = !c.has_pin;
     $("#tgc-pin").placeholder = c.has_pin ? "set (type to change)" : "4 to 8 digits";
     $("#tgc-profit").value = c.alert_profit || ""; $("#tgc-loss").value = c.alert_loss || "";
-    $("#tgc-summary").checked = c.summary; $("#tgc-summary-time").value = c.summary_time;
+    $("#tgc-summary").checked = c.summary; $("#tgc-summary-time").value = c.summary_time; $("#tgc-weekly").checked = c.weekly !== false;
     $("#tgc-presets").replaceChildren(...c.presets.map(tgcPresetRow));
     const st = c.status || {};
     $("#tgc-status").textContent = !c.token_ok ? "Save the bot token above first." :
@@ -3323,7 +3324,7 @@
       enabled: $("#tgc-enabled").checked, mode: $("#tgc-mode").value,
       unlock_minutes: Number($("#tgc-unlock").value || 15),
       alert_profit: Number($("#tgc-profit").value || 0), alert_loss: Number($("#tgc-loss").value || 0),
-      summary: $("#tgc-summary").checked, summary_time: $("#tgc-summary-time").value,
+      summary: $("#tgc-summary").checked, summary_time: $("#tgc-summary-time").value, weekly: $("#tgc-weekly").checked,
       presets: $$(".tgc-preset", $("#tgc-presets")).map((row) => {
         const v = (cls) => $(cls, row).value;
         const level = (cls) => Number(v(cls)) > 0 ? { unit: v(cls + "-unit"), value: Number(v(cls)) } : null;
@@ -6217,6 +6218,7 @@
       tile("Expectancy in R", o.expectancy_r == null ? "–" : o.expectancy_r.toFixed(2) + "R", o.r_trades ? `${o.r_trades} trades with a planned stoploss` : "write stoplosses in the journal", tone(o.expectancy_r)),
       tile("Worst losing streak", String(o.losing_streak), "losses in a row"),
       tile("Largest fall", signedInr(o.max_drawdown), "from a peak, trade by trade", tone(o.max_drawdown))] : []));
+    renderHabits(d.results.habits);
     const select = $("#results-group");
     if (!select.options.length) {
       select.replaceChildren(...Object.entries(d.results.groups).map(([k, label]) => h("option", { value: k, text: label })));
@@ -6237,6 +6239,111 @@
       : `No closed trades on the ${name.toLowerCase()} account to compare with.`;
   }
   $("#results-group").addEventListener("change", (event) => { journalView.group = event.target.value; renderResults(); });
+
+  // Habits that cost money, from plain rules over the closed trades (desk/behaviour.py): each with its trades' result.
+  function renderHabits(hb) {
+    const host = $("#results-habits");
+    if (!hb || !hb.trades) { host.replaceChildren(); return; }
+    const pill = (c) => (c.off || c.measured === 0 || (c.key === "held_losers" && c.loss_minutes == null) ? h("span", { class: "pill", text: "Not checked" })
+      : c.found && c.pnl < 0 ? h("span", { class: "pill warn", text: "Costing you" })
+        : c.found ? h("span", { class: "pill", text: "Seen, not costing" }) : h("span", { class: "pill good", text: "Clear" }));
+    const extra = (c) => (c.key === "too_many" && (c.days || []).length > 1
+      ? h("div", { class: "hint", text: "Average day: " + c.days.map((b) => `${b.name} ${signedInr(b.avg_day)} (${b.days} day${b.days === 1 ? "" : "s"})`).join(" · ") })
+      : null);
+    host.replaceChildren(
+      h("h3", { text: "Habits that cost you" }),
+      h("p", { class: "hint", text: (hb.enough ? "" : `Only ${hb.trades} closed trades: these show habits, but ${hb.min_trades} or more are needed before the rupee figures mean much. `)
+        + "Plain rules over your closed trades, after charges. A trade can show up under more than one habit, so do not add the figures together." }),
+      h("div", { class: "habits" }, ...hb.checks.map((c) => h("div", { class: "habit" },
+        h("div", { class: "habit-head" }, h("strong", { text: c.title }), pill(c),
+          c.trades ? h("span", { class: "habit-pnl " + tone(c.pnl), text: `${c.trades} trade${c.trades === 1 ? "" : "s"} · ${signedInr(c.pnl)}` }) : null),
+        h("div", { class: "habit-text", text: c.text }), extra(c)))));
+  }
+
+  // The daily P&L calendar (Journal & alerts page): one month at a time from the P&L curve's day results.
+  const calendarView = { month: null, days: {}, pick: null };
+  // Whole rupees in a cell; on a phone, thousands and lakhs shortened (the exact figure is in the tooltip).
+  const calMoney = (v) => {
+    const a = Math.abs(v), sign = v > 0 ? "+" : v < 0 ? "−" : "";
+    if (window.innerWidth >= 700 || a < 1000) return signedInr(v);
+    return sign + "₹" + (a >= 100000 ? (a / 100000).toFixed(1) + "L" : (a / 1000).toFixed(1) + "k");
+  };
+  function renderCalendar(curve) {
+    if (curve) {
+      calendarView.days = Object.fromEntries(curve.map((p) => [p.time, p.day]));
+      if (!calendarView.month) {
+        const last = curve.length ? curve[curve.length - 1].time : new Date().toISOString().slice(0, 10);
+        calendarView.month = last.slice(0, 7);
+      }
+    }
+    const month = calendarView.month || new Date().toISOString().slice(0, 7);
+    const [y, m] = month.split("-").map(Number);
+    const first = new Date(Date.UTC(y, m - 1, 1)), daysIn = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    $("#cal-month").textContent = first.toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
+    const key = (d) => `${month}-${String(d).padStart(2, "0")}`;
+    const values = Array.from({ length: daysIn }, (_, i) => calendarView.days[key(i + 1)]).filter((v) => v != null);
+    const most = Math.max(1, ...values.map((v) => Math.abs(v)));
+    const shade = (v) => {
+      if (v == null || v === 0) return "";
+      const a = Math.round(25 + 175 * Math.min(Math.abs(v) / most, 1)).toString(16).padStart(2, "0");
+      return `background:${cssVar(v > 0 ? "--good" : "--bad")}${a}`;
+    };
+    const head = h("tr", {}, ...["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun", "Week"].map((d) => h("th", { text: d })));
+    const rows = [];
+    let cells = [], week = 0, any = false;
+    const lead = (first.getUTCDay() + 6) % 7;
+    for (let i = 0; i < lead; i++) cells.push(h("td", { class: "cal-empty" }));
+    const close = () => {
+      while (cells.length < 7) cells.push(h("td", { class: "cal-empty" }));
+      cells.push(h("td", { class: "cal-week " + (any ? tone(week) : ""), text: any ? calMoney(week) : "", title: any ? signedInr(week) : "" }));
+      rows.push(h("tr", {}, ...cells)); cells = []; week = 0; any = false;
+    };
+    for (let d = 1; d <= daysIn; d++) {
+      const v = calendarView.days[key(d)];
+      if (v != null) { week += v; any = true; }
+      const cell = h("td", { class: "cal-day" + (v != null ? " has" : "") + (calendarView.pick === key(d) ? " picked" : ""), style: shade(v),
+        title: v != null ? `${key(d)}: ${signedInr(v)}` : key(d) },
+        h("div", { class: "cal-n", text: String(d) }), h("div", { class: "cal-v", text: v != null ? calMoney(v) : "" }));
+      if (v != null) cell.addEventListener("click", () => { calendarView.pick = key(d); renderCalendar(); renderCalendarDay(); });
+      cells.push(cell);
+      if (cells.length === 7) close();
+    }
+    if (cells.length) close();
+    const total = values.reduce((a, b) => a + b, 0), up = values.filter((v) => v > 0).length;
+    $("#pnl-calendar").replaceChildren(h("table", { class: "cal" }, h("thead", {}, head), h("tbody", {}, ...rows)),
+      h("p", { class: "hint", text: values.length ? `Month: ${signedInr(total)} over ${values.length} trading day${values.length === 1 ? "" : "s"}, ${up} in profit.` : "No booked trades this month." }));
+  }
+  function renderCalendarDay() {
+    const day = calendarView.pick, trades = ((journalView.data || {}).trades || []).filter((t) => (t.closed_at || "").startsWith(day || "-"));
+    $("#pnl-calendar-day").replaceChildren(...(day ? [h("h3", { text: `Trades closed on ${day}` }), table([
+      { label: "Closed (IST)", get: (t) => t.closed_at.slice(11, 16) }, { label: "Stock / contract", get: (t) => t.symbol },
+      { label: "From", get: (t) => sourceLabel(t.source) }, { label: "Side", get: (t) => (t.side === "SHORT" ? "Short" : "Long") },
+      { label: "Setup", get: (t) => (t.note && t.note.setup) || "–" },
+      { label: "Profit/Loss", num: true, get: (t) => signedInr(t.pnl), tone: (t) => tone(t.pnl) }], trades, "These trades are older than the journal list shows.")] : []));
+  }
+  const moveMonth = (step) => {
+    const [y, m] = (calendarView.month || new Date().toISOString().slice(0, 7)).split("-").map(Number);
+    const d = new Date(Date.UTC(y, m - 1 + step, 1));
+    calendarView.month = d.toISOString().slice(0, 7); calendarView.pick = null;
+    renderCalendar(); renderCalendarDay();
+  };
+  $("#cal-prev").addEventListener("click", () => moveMonth(-1));
+  $("#cal-next").addEventListener("click", () => moveMonth(1));
+
+  $("#tradebook-load").addEventListener("click", async () => {
+    const file = $("#tradebook-file").files[0];
+    showError("#tradebook-error", null);
+    if (!file) { showError("#tradebook-error", new Error("Choose the tradebook CSV file first.")); return; }
+    const button = $("#tradebook-load");
+    button.disabled = true; $("#tradebook-state").textContent = "Loading…";
+    try {
+      const r = await api("/journal/tradebook", { method: "POST", body: { text: await file.text() } });
+      $("#tradebook-state").textContent = `Read ${r.read} trades: ${r.added} added${r.from ? ` (${r.from} to ${r.to})` : ""}, ${r.duplicates} already in the journal`
+        + (r.refused ? `, ${r.refused} not added` : "") + (r.skipped ? `, ${r.skipped} rows skipped (${r.skipped_rows[0]})` : "") + ". Switch to the Live account at the top to see them.";
+      refreshPnlMore();
+    } catch (err) { showError("#tradebook-error", err); $("#tradebook-state").textContent = ""; }
+    finally { button.disabled = false; }
+  });
 
   function renderJournal() {
     const d = journalView.data;
