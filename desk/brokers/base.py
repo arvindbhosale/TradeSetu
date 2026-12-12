@@ -65,6 +65,7 @@ class RestBroker:
 
         self.creds: dict = {}
         self.token: str | None = None
+        self._token_until: datetime | None = None
         self.error: str | None = None
         self._connected = False
         self._lock = threading.RLock()
@@ -88,8 +89,21 @@ class RestBroker:
             "connected": self.connected, "can_trade": self.can_trade, "tools": sorted(self.tools),
             "missing_order_tools": [], "transport": "rest", "endpoint": self.base_url, "fallback_from": None,
             "error": self.error, "broker": self.name, "broker_label": self.label, "signed_in": bool(self.token),
-            "login_kind": self.login_kind,
+            "login_kind": self.login_kind, "session_until": self.session_until(),
         }
+
+    def session_until(self) -> str | None:
+        """When today's sign-in ends, as "03:30 AM, 13 Dec" (IST), or None when not signed in."""
+        if not self.token:
+            return None
+        until = getattr(self, "_token_until", None)
+        if until is None:
+            return None
+        return until.strftime("%I:%M %p, %d %b").lstrip("0")
+
+    def token_ends(self, now: datetime) -> datetime | None:
+        """When a token issued at ``now`` (IST) stops working; None to keep it for the calendar day only."""
+        return None
 
     def connect(self, entry: dict, timeout: float = 60.0) -> dict:
         """Take the broker's credentials from Settings. Signing in is :meth:`login`."""
@@ -100,7 +114,8 @@ class RestBroker:
                 self.error = f"{self.label} needs {', '.join(missing)} in Settings → Broker."
                 raise KiteError(self.error)
             self.creds, self.error = entry, None
-            self.tools = {tool: {"description": "", "schema": {}} for tool in TOOLS}
+            tools = TOOLS + (("modify_order",) if type(self)._native_modify is not RestBroker._native_modify else ())
+            self.tools = {tool: {"description": "", "schema": {}} for tool in tools}
             self._connected = True
             self.token = entry.get("access_token") or self._saved_token()
             return self.status()
@@ -110,25 +125,60 @@ class RestBroker:
             self._connected, self.tools = False, {}
 
     def _saved_token(self) -> str | None:
-        """Today's session token from an earlier sign-in, if any. Broker sessions end every night."""
-        with contextlib.suppress(OSError, ValueError):
+        """The session token from an earlier sign-in while it is still good. Broker sessions end every night."""
+        with contextlib.suppress(OSError, ValueError, TypeError):
             saved = json.loads(self._session_path.read_text(encoding="utf-8")).get(self.name) or {}
-            if saved.get("day") == ist_now().strftime("%Y-%m-%d") and saved.get("token"):
+            if not saved.get("token"):
+                return None
+            now = ist_now()
+            if saved.get("until"):
+                until = datetime.fromisoformat(saved["until"])
+                if now < until:
+                    self._token_until = until
+                    return saved["token"]
+                return None
+            if saved.get("day") == now.strftime("%Y-%m-%d"):
                 return saved["token"]
         return None
 
     def _save_token(self, token: str, extra: dict | None = None) -> None:
+        now = ist_now()
         self.token = token
+        self._token_until = self.token_ends(now)
+        self._write_session({"token": token, "day": now.strftime("%Y-%m-%d"),
+                             **({"until": self._token_until.isoformat()} if self._token_until else {}), **(extra or {})})
+
+    def _write_session(self, entry: dict | None) -> None:
         try:
             data = json.loads(self._session_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             data = {}
-        data[self.name] = {"token": token, "day": ist_now().strftime("%Y-%m-%d"), **(extra or {})}
+        if entry is None:
+            data.pop(self.name, None)
+        else:
+            data[self.name] = entry
         tmp = self._session_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data), encoding="utf-8")
         with contextlib.suppress(OSError):
             os.chmod(tmp, 0o600)
         os.replace(tmp, self._session_path)
+
+    def logout(self) -> dict:
+        """End today's sign-in here (and at the broker where it offers that)."""
+        with self._lock:
+            if self.token:
+                with contextlib.suppress(KiteError):
+                    self._native_logout()
+            self.token, self._token_until = None, None
+            self._write_session(None)
+            return self.status()
+
+    def _native_logout(self) -> None:
+        return None
+
+    def stream_url(self) -> str | None:
+        """The address of the broker's live price WebSocket for this sign-in; None when the desk cannot stream it."""
+        return None
 
     def login(self) -> dict:
         """Start a sign-in. OAuth brokers answer with a link; the others sign in here and say so."""
@@ -291,6 +341,10 @@ class RestBroker:
             return self.place_order(args)
         if tool == "cancel_order":
             return self.cancel_order(args.get("order_id"), args.get("variety", "regular"))
+        if tool == "modify_order":
+            args = dict(args)
+            order_id, variety = args.pop("order_id", None), args.pop("variety", "regular")
+            return self.modify_order(order_id, variety, **args)
         raise KiteError(f'{self.label} has no "{tool}" here')
 
     def profile(self) -> dict:
@@ -339,6 +393,16 @@ class RestBroker:
     def cancel_order(self, order_id: str, variety: str = "regular"):
         return self._native_cancel(str(order_id))
 
+    def modify_order(self, order_id: str, variety: str = "regular", **changes):
+        """Change an open order's price, trigger, type or quantity (Kite's ``modify_order`` arguments)."""
+        if "modify_order" not in self.tools:
+            raise KiteError(f"{self.label}: changing an open order is not supported here. Cancel it and place a new one.")
+        return self._native_modify(str(order_id), changes)
+
+    def instrument(self, name: str) -> dict | None:
+        """The broker's row for a Kite instrument name, or None when it does not list it."""
+        return self.master().get(str(name).strip().upper())
+
     def candles(self, instrument: str, interval: str, start, end, continuous: bool = False, oi: bool = False) -> list:
         """Candles in Kite's row shape (``date`` with +05:30, open, high, low, close, volume[, oi])."""
         from .. import data
@@ -380,6 +444,7 @@ class RestBroker:
     def _native_quotes(self, rows: dict[str, dict]) -> dict[str, dict]: raise NotImplementedError
     def _native_place(self, row: dict, order: dict) -> dict: raise NotImplementedError
     def _native_cancel(self, order_id: str) -> dict: raise NotImplementedError
+    def _native_modify(self, order_id: str, changes: dict) -> dict: raise NotImplementedError
     def _native_candles(self, row: dict, minutes: int | None, start, end, oi: bool) -> list: raise NotImplementedError
 
 

@@ -105,12 +105,14 @@ def main(argv: list[str] | None = None) -> None:
 
 def _resume_kite(app, redirect_uri: str) -> bool:
     """Reconnect Kite at start with your saved Kite Connect keys, so today's login carries over a restart."""
+    from .brokers import resume as resume_rest
     from .kiteconnect import resume
 
     try:
-        return resume(app.state.kite, app.state.settings, redirect_uri)
+        return resume(app.state.kite, app.state.settings, redirect_uri) or resume_rest(
+            app.state.kite, app.state.settings, redirect_uri)
     except Exception as exc:  # noqa: BLE001 - the Trade tab shows a Connect button
-        logging.getLogger(__name__).warning("Kite not reconnected at start: %s", exc)
+        logging.getLogger(__name__).warning("Broker not reconnected at start: %s", exc)
         return False
 
 
@@ -218,7 +220,7 @@ def serve_hosted(host: str, port: int) -> None:
     public_url = (os.environ.get("DESK_PUBLIC_URL") or "").strip().rstrip("/")
     if _resume_kite(app, f"{public_url}/broker/callback" if public_url else ""):
         kite_url = ""            # today's Kite Connect login is back; no MCP server to wait for
-    if kite_url and not getattr(app.state.kite, "is_direct", False):
+    if kite_url and settings.get("broker") == "kite" and not getattr(app.state.kite, "is_direct", False):
         # Reconnect to the Kite server after a redeploy without waiting for a click.
         # Signing in to Kite itself is still the user's step, every morning.
         def connect_kite():

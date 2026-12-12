@@ -23,7 +23,9 @@ BROKERS: dict[str, dict] = {
              "notes": "With your own Kite Connect API key and secret (below) TradeSetu talks to Kite directly: orders, "
                       "margin and one login a day. Without them it uses the Kite MCP server set further down."},
     "upstox": {"label": "Upstox", "status": "experimental", "cls": Upstox,
-               "notes": "Upstox API app (free). Signs in through Upstox's login page."},
+               "notes": "Upstox API app (free, account.upstox.com/developer/apps). Signs in through Upstox's login "
+                        "page; one login lasts until 3:30 AM. Orders work only from the static IP registered on "
+                        "the app. Live prices stream from Upstox."},
     "dhan": {"label": "Dhan", "status": "experimental", "cls": Dhan,
              "notes": "DhanHQ API. Market data and candles need Dhan's Data API plan."},
     "angelone": {"label": "Angel One", "status": "experimental", "cls": AngelOne,
@@ -54,6 +56,32 @@ def secret_fields(name: str) -> set[str]:
 def field_names(name: str) -> set[str]:
     cls = (BROKERS.get(name) or {}).get("cls")
     return {f["key"] for f in cls.fields} if cls else set()
+
+
+def rest_broker_entry(settings, name: str, redirect_uri: str = "") -> dict:
+    """The saved credentials of a REST broker, with this desk's sign-in return address when none is set."""
+    entry = dict((settings.get("broker_keys") or {}).get(name) or {})
+    if not entry.get("redirect_uri") and redirect_uri:
+        entry["redirect_uri"] = redirect_uri
+    return entry
+
+
+def resume(switch, settings, redirect_uri: str = "") -> bool:
+    """At start-up: reconnect the chosen REST broker with its saved keys, picking up today's sign-in if it is
+    still good (Upstox: until 03:30 IST). True when signed in. Kite resumes in :func:`desk.kiteconnect.resume`."""
+    name = settings.get("broker")
+    if name == "kite" or name not in BROKERS or not isinstance(switch, Switch):
+        return False
+    cls = BROKERS[name]["cls"]
+    entry = rest_broker_entry(settings, name, redirect_uri)
+    if any(f.get("required") and not entry.get(f["key"]) for f in cls.fields):
+        return False
+    switch.use(name)
+    try:
+        status = switch.connect(entry)
+    except KiteError:
+        return False
+    return bool(status.get("signed_in"))
 
 
 class Switch:
@@ -108,4 +136,4 @@ class Switch:
         return getattr(active, attr)
 
 
-__all__ = ["BROKERS", "Switch", "catalog", "secret_fields", "field_names", "RestBroker"]
+__all__ = ["BROKERS", "Switch", "catalog", "rest_broker_entry", "resume", "secret_fields", "field_names", "RestBroker"]

@@ -1,18 +1,25 @@
 """Upstox, over its v2/v3 REST API (https://upstox.com/developer/api-documentation).
 
 Sign-in is OAuth: the desk opens Upstox's login page, Upstox redirects back to the desk with a code, and the
-desk swaps it for the day's access token. Tokens end at 03:30 IST the next morning.
+desk swaps it for the day's access token. Tokens end at 03:30 IST the next morning; the desk keeps the token on
+disk until then, so a restart needs no new login.
+
+Orders go to Upstox's order host (api-hft) with the ``X-Algo-Name`` header when an algo name is saved, as Upstox
+asks since the SEBI retail algo rules of 1 April 2026; they are accepted only from the static IP registered on the
+Upstox app. Live prices come over Upstox's market data WebSocket (v3, Protobuf), see :mod:`desk.brokers.upstoxfeed`.
 """
 
 from __future__ import annotations
 
 import gzip
 import json
+from datetime import datetime, timedelta
 from urllib.parse import quote, urlencode
 
 from ..kite import KiteError
 from .base import RestBroker, ist_stamp, kite_quote, kite_status, margins_shape
 from .instruments import Contract, number, parse_date
+from .upstoxfeed import UpstoxFeed
 
 INSTRUMENTS_URL = "https://assets.upstox.com/market-quote/instruments/exchange/complete.json.gz"
 ORDER_HOST = "https://api-hft.upstox.com"
@@ -57,15 +64,51 @@ class Upstox(RestBroker):
         {"key": "api_secret", "label": "API secret", "required": True, "secret": True},
         {"key": "redirect_uri", "label": "Redirect URL", "required": False, "secret": False,
          "hint": "Leave empty to use this desk's own address; register the same URL on your Upstox app."},
+        {"key": "algo_name", "label": "Algo name", "required": False, "secret": False,
+         "hint": "The Algo Name set on your Upstox app (Algo settings). Sent with every order as Upstox asks."},
     )
     minutes = (1, 3, 5, 15, 30, 60)
     candle_days, day_candle_days = 28, 3000
+    live_feed = UpstoxFeed
 
     def headers(self) -> dict:
         out = super().headers()
         if self.token:
             out["Authorization"] = f"Bearer {self.token}"
         return out
+
+    def token_ends(self, now: datetime) -> datetime:
+        """Upstox tokens stop working at 03:30 IST: later today if signed in before then, else tomorrow."""
+        end = now.replace(hour=3, minute=30, second=0, microsecond=0)
+        return end if now < end else end + timedelta(days=1)
+
+    def order_headers(self) -> dict:
+        name = (self.creds.get("algo_name") or "").strip()
+        return {"X-Algo-Name": name} if name else {}
+
+    def request(self, method: str, path: str, **kw):
+        try:
+            return super().request(method, path, **kw)
+        except KiteError as exc:
+            text = str(exc)
+            lower = text.lower()
+            if kw.get("base") == ORDER_HOST and any(w in lower for w in ("static ip", "ip address", "whitelist",
+                                                                         "registered ip", "unregistered ip")):
+                raise KiteError(f"{text} Upstox accepts API orders only from the static IP registered on your Upstox "
+                                f"app (account.upstox.com/developer/apps). Register this machine's public IP there.",
+                                needs_login=exc.needs_login) from exc
+            raise
+
+    def _native_logout(self) -> None:
+        self.request("DELETE", "/v2/logout")
+
+    def stream_url(self) -> str | None:
+        """A one-time wss:// address for Upstox's market data feed (v3) with today's sign-in."""
+        data = self._data("/v3/feed/market-data-feed/authorize") or {}
+        url = data.get("authorized_redirect_uri") or data.get("authorizedRedirectUri")
+        if not url:
+            raise KiteError("Upstox did not give a live data address. Check that the app has market data access.")
+        return str(url)
 
     # -- sign-in -----------------------------------------------------------
 
@@ -219,10 +262,31 @@ class Upstox(RestBroker):
                 "transaction_type": order["transaction_type"], "disclosed_quantity": 0,
                 "trigger_price": float(order.get("trigger_price") or 0), "is_amo": order.get("variety") == "amo",
                 "slice": False}
-        answer = self.request("POST", "/v3/order/place", json_body=body, base=ORDER_HOST)
+        answer = self.request("POST", "/v3/order/place", json_body=body, base=ORDER_HOST, headers=self.order_headers())
         ids = ((answer or {}).get("data") or {}).get("order_ids") or []
         return {"order_id": str(ids[0]) if ids else None, "broker": answer}
 
     def _native_cancel(self, order_id: str) -> dict:
-        answer = self.request("DELETE", "/v3/order/cancel", params={"order_id": order_id}, base=ORDER_HOST)
+        answer = self.request("DELETE", "/v3/order/cancel", params={"order_id": order_id}, base=ORDER_HOST,
+                              headers=self.order_headers())
         return {"order_id": order_id, "broker": answer}
+
+    def _native_modify(self, order_id: str, changes: dict) -> dict:
+        # Upstox wants the whole order back (type, price, trigger, validity): what is not changed comes from it.
+        current = {}
+        if not all(k in changes for k in ("order_type", "price", "trigger_price")):
+            current = self._data("/v2/order/details", params={"order_id": order_id}) or {}
+        order_type = changes.get("order_type") or current.get("order_type") or "LIMIT"
+        body = {"order_id": order_id, "order_type": order_type,
+                "validity": changes.get("validity") or current.get("validity") or "DAY",
+                "price": float(changes.get("price", current.get("price")) or 0),
+                "trigger_price": float(changes.get("trigger_price", current.get("trigger_price")) or 0),
+                "disclosed_quantity": 0}
+        if order_type in ("LIMIT", "MARKET"):
+            body["trigger_price"] = 0.0
+        quantity = changes.get("quantity", current.get("quantity"))
+        if quantity:
+            body["quantity"] = int(quantity)
+        answer = self.request("PUT", "/v3/order/modify", json_body=body, base=ORDER_HOST, headers=self.order_headers())
+        data = (answer or {}).get("data") or {}
+        return {"order_id": str(data.get("order_id") or order_id), "broker": answer}

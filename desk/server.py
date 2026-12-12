@@ -72,7 +72,7 @@ from .auth import (
 )
 from .backtest import BacktestParams, run_strategy
 from .broker import Desk, OrderRejected
-from .brokers import Switch, catalog as broker_catalog
+from .brokers import BROKERS, Switch, catalog as broker_catalog, rest_broker_entry
 from .chainhistory import (
     DEFAULT_UNDERLYINGS as HISTORY_DEFAULT,
     INDEX_OPTIONS as HISTORY_UNDERLYINGS,
@@ -2937,25 +2937,37 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     def brokers_list():
         return {"brokers": broker_catalog(), "active": settings.get("broker")}
 
+    def callback_url(request: Request) -> str:
+        """Where a broker's sign-in page sends the browser back: the desk's public address when one is set."""
+        base = (os.environ.get("DESK_PUBLIC_URL") or "").strip().rstrip("/") or str(request.base_url).rstrip("/")
+        return base + "/broker/callback"
+
+    def connect_rest_broker(name: str, redirect: str):
+        entry = rest_broker_entry(settings, name, redirect)
+        return kite.connect(entry)
+
     @app.post("/api/kite/connect")
     def kite_connect(request: Request):
         name = settings.get("broker")
         if isinstance(kite, Switch):
             kite.use(name)
             if name != "kite":
-                entry = dict(settings.get("broker_keys").get(name) or {})
-                if not entry.get("redirect_uri"):
-                    entry["redirect_uri"] = str(request.base_url).rstrip("/") + "/broker/callback"
-                return kite.connect(entry)
-        return kite.connect(kite_entry(settings, str(request.base_url).rstrip("/") + "/broker/callback"))
+                return connect_rest_broker(name, callback_url(request))
+        return kite.connect(kite_entry(settings, callback_url(request)))
 
     @app.get("/broker/login")
     def broker_login(request: Request):
         """Open Zerodha's login page for this desk in one step (the morning reminder links here)."""
         try:
-            if settings.all().get("broker", "kite") != "kite":
-                raise KiteError("This link opens the Zerodha Kite login. Your desk uses another broker: sign in "
-                                "from the Trade tab.")
+            broker = settings.all().get("broker", "kite")
+            if broker != "kite":
+                if not isinstance(kite, Switch) or not getattr(BROKERS.get(broker, {}).get("cls"), "login_kind", "") == "oauth":
+                    raise KiteError("This desk's broker signs in from the Trade tab, not from this link.")
+                kite.use(broker)
+                if not kite.connected:
+                    connect_rest_broker(broker, callback_url(request))
+                login = kite.login()
+                return RedirectResponse(login["url"], status_code=303)
             if not kite.connected:
                 base = (os.environ.get("DESK_PUBLIC_URL") or "").strip().rstrip("/") or str(request.base_url).rstrip("/")
                 entry = kite_entry(settings, base + "/broker/callback")
@@ -2980,6 +2992,12 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     @app.post("/api/kite/session")
     def kite_session(payload: dict):
         """Finish a Kite login by hand: the address Kite redirected to, pasted (when that page did not load)."""
+        if isinstance(kite, Switch) and kite.name != "kite":
+            from urllib.parse import parse_qsl, urlsplit
+
+            url = str(body_of(payload).get("url") or "").strip()
+            kite.complete_login(dict(parse_qsl(urlsplit(url).query)))
+            return kite.status()
         if not getattr(kite, "is_direct", False):
             raise KiteError("Save your Kite Connect API key and secret in Settings → Broker, then Connect.")
         return kite.direct.exchange(request_token_from(str(body_of(payload).get("url") or "")))
@@ -2988,6 +3006,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     def kite_logout():
         if getattr(kite, "is_direct", False):
             kite.direct.logout()
+        elif isinstance(kite, Switch) and kite.name != "kite" and hasattr(kite.active, "logout"):
+            kite.active.logout()
         return kite.status()
 
     @app.get("/broker/callback")
