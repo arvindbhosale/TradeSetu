@@ -362,6 +362,17 @@ def test_no_kite_reminder_when_the_desk_uses_another_broker(tmp_path):
     assert messages == [] and reminder.status()["last_outcome"] == "the desk uses another broker"
 
 
+def test_dhan_with_an_api_key_gets_a_login_reminder(tmp_path):
+    settings, reminder, messages, moment = reminder_setup(tmp_path)
+    real = settings.all
+    settings.all = lambda: {**real(), "broker": "dhan", "broker_keys": {"dhan": {"api_key": "k", "api_secret": "s"}}}
+    moment["now"] = moment["now"].replace(minute=30)
+    reminder.tick()
+    assert len(messages) == 1
+    text = messages[0][1] if isinstance(messages[0], tuple) else str(messages[0])
+    assert "Log in to Dhan" in text and "24 hours" in text
+
+
 def test_upstox_gets_its_own_login_reminder(tmp_path):
     settings, reminder, messages, moment = reminder_setup(tmp_path)
     real = settings.all

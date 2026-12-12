@@ -27,13 +27,18 @@ BROKERS: dict[str, dict] = {
                         "page; one login lasts until 3:30 AM. Orders work only from the static IP registered on "
                         "the app. Live prices stream from Upstox."},
     "dhan": {"label": "Dhan", "status": "experimental", "cls": Dhan,
-             "notes": "DhanHQ API. Market data and candles need Dhan's Data API plan."},
+             "notes": "DhanHQ API (free; market data and candles need Dhan's Data API plan). With an API key and "
+                      "secret you sign in on Dhan's page once a day (lasts 24 hours); or paste an access token. "
+                      "Orders work only from the static IP saved on web.dhan.co."},
     "angelone": {"label": "Angel One", "status": "experimental", "cls": AngelOne,
-                 "notes": "SmartAPI (free). Signs in with client code, PIN and TOTP."},
+                 "notes": "SmartAPI (free). Signs in by itself with client code, PIN and TOTP. Orders work only "
+                          "from the static IP registered on the SmartAPI app."},
     "fyers": {"label": "Fyers", "status": "experimental", "cls": Fyers,
-              "notes": "Fyers API v3 app (free). Signs in through Fyers' login page."},
+              "notes": "Fyers API v3 app (free; since 1 Apr 2026 the app must carry your static IP). Signs in "
+                       "through Fyers' login page; one login lasts until 6:30 AM."},
     "groww": {"label": "Groww", "status": "experimental", "cls": Groww,
-              "notes": "Groww Trade API (paid subscription on the Groww account)."},
+              "notes": "Groww Trade API (live data needs Groww's paid plan). An access token, or an API key with "
+                       "its TOTP secret or secret (approve the key in the Groww app each day); lasts until 6 AM."},
 }
 
 

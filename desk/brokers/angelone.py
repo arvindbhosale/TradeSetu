@@ -6,11 +6,12 @@ secret Angel One shows when TOTP is enabled for SmartAPI. Sessions end at midnig
 
 from __future__ import annotations
 
+import contextlib
 import json
 import uuid
 
 from ..kite import KiteError
-from .base import RestBroker, ist_stamp, kite_quote, kite_status, margins_shape
+from .base import RestBroker, ist_stamp, kite_quote, kite_status, margins_shape, next_at
 from .instruments import Contract, number, parse_date
 from .totp import totp
 
@@ -85,6 +86,10 @@ class AngelOne(RestBroker):
 
     def failed(self, body) -> bool:
         return isinstance(body, dict) and body.get("status") is False
+
+    def token_ends(self, now):
+        """Angel One sessions end at midnight IST; the desk signs in again by itself with the TOTP."""
+        return next_at(now, 0, 0)
 
     def login(self) -> dict:
         try:
@@ -218,6 +223,28 @@ class AngelOne(RestBroker):
         data = self._data("POST", "/order/v1/placeOrder", body) or {}
         return {"order_id": str(data.get("orderid")) if data.get("orderid") else None, "broker": data}
 
+    def _raw_order(self, order_id: str) -> dict:
+        found = next((r for r in self._data("GET", "/order/v1/getOrderBook") or [] if str(r.get("orderid")) == order_id), None)
+        if found is None:
+            raise KiteError(f"Angel One has no open order {order_id}.")
+        return found
+
     def _native_cancel(self, order_id: str) -> dict:
+        variety = "NORMAL"
+        with contextlib.suppress(KiteError):
+            variety = self._raw_order(order_id).get("variety") or "NORMAL"
         return {"order_id": order_id, "broker": self._data("POST", "/order/v1/cancelOrder",
-                                                          {"variety": "NORMAL", "orderid": order_id})}
+                                                          {"variety": variety, "orderid": order_id})}
+
+    def _native_modify(self, order_id: str, changes: dict) -> dict:
+        # Angel One wants the whole order back: what is not changed comes from the order book.
+        r = self._raw_order(order_id)
+        order_type = ORDER_TYPES.get(str(changes.get("order_type") or ""), r.get("ordertype") or "LIMIT")
+        body = {"variety": r.get("variety") or "NORMAL", "orderid": order_id, "ordertype": order_type,
+                "producttype": r.get("producttype"), "duration": r.get("duration") or "DAY",
+                "price": str(changes.get("price", r.get("price")) or 0),
+                "triggerprice": str(changes.get("trigger_price", r.get("triggerprice")) or 0),
+                "quantity": str(int(changes.get("quantity") or number(r.get("quantity")))),
+                "tradingsymbol": r.get("tradingsymbol"), "symboltoken": r.get("symboltoken"), "exchange": r.get("exchange")}
+        data = self._data("POST", "/order/v1/modifyOrder", body) or {}
+        return {"order_id": str(data.get("orderid") or order_id), "broker": data}
