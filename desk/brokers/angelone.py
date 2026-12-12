@@ -6,6 +6,7 @@ secret Angel One shows when TOTP is enabled for SmartAPI. Sessions end at midnig
 
 from __future__ import annotations
 
+import contextlib
 import json
 import uuid
 
@@ -230,10 +231,8 @@ class AngelOne(RestBroker):
 
     def _native_cancel(self, order_id: str) -> dict:
         variety = "NORMAL"
-        try:
+        with contextlib.suppress(KiteError):
             variety = self._raw_order(order_id).get("variety") or "NORMAL"
-        except KiteError:
-            pass
         return {"order_id": order_id, "broker": self._data("POST", "/order/v1/cancelOrder",
                                                           {"variety": variety, "orderid": order_id})}
 
