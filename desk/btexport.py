@@ -63,6 +63,7 @@ SETTING_WORDS = {
     "capital": ("Capital", "money"), "allocation_pct": ("Money used per trade", "pct"),
     "stop_loss_pct": ("Stoploss", "pct"), "target_pct": ("Target", "pct"), "trailing_stop_pct": ("Trailing stoploss", "pct"),
     "slippage_bps": ("Slippage (basis points)", "num"), "slippage_pct": ("Slippage", "pct"),
+    "slippage_pts": ("Slippage, premium points each way", "num"),
     "risk_free_rate_pct": ("Safe rate (risk-free) a year", "pct"), "exchange": ("Exchange", "text"),
     "intraday": ("Intraday", "yes"), "positional": ("Positional", "yes"), "max_hold_days": ("Holding limit (days, 0 = none)", "num"),
     "late_candles": ("Buy late, up to this many candles after the signal", "num"),

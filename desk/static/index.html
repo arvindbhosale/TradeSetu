@@ -972,6 +972,7 @@
           <label>Volatility: India VIX × <input name="iv_scale" type="number" min="0.3" max="3" step="0.05" value="1"></label>
           <label>Extra volatility on puts (skew) <input name="skew" type="number" min="0" max="2" step="0.1" value="0"></label>
           <label>Slippage, % of premium <input name="slippage_pct" type="number" min="0" max="20" step="0.25" value="1"></label>
+          <label title="Added to every option buy and taken off every option sell, on top of the %. A cheap option often fills a few paise to a rupee away from its price, which a % misses.">Slippage, premium points each way <input name="slippage_pts" type="number" min="0" max="20" step="0.05" value="0"></label>
           <label>Premiums <select name="premiums"><option value="real">Real prices where stored</option><option value="model">Modelled only</option></select></label>
         </div>
         </details>
@@ -1650,9 +1651,12 @@
         <select id="oc-width" aria-label="Strikes"><option value="8">±8 strikes</option><option value="12" selected>±12 strikes</option><option value="20">±20 strikes</option></select>
         <label class="check"><input type="checkbox" id="oc-live" checked> Live</label>
         <button type="button" id="oc-load" class="primary">Load chain</button>
+        <select id="oc-explain-lang" aria-label="Explain in"><option value="en">English</option><option value="hi">हिंदी</option></select>
+        <button type="button" id="oc-explain-btn" title="Explain this chain in plain words (describes the numbers, no buy or sell advice)">Explain this</button>
       </span></div>
     <div id="oc-error" class="error" hidden></div>
     <div class="tiles" id="oc-tiles"></div>
+    <div class="explain-box" id="oc-explain" hidden></div>
     <div class="scroll chain" id="oc-table"></div>
     <p class="hint">Live from Kite every 5 seconds in market hours. IV and delta are worked out here from each option's last price (Black-Scholes). OI change is since the desk first read the chain today. Click a price to chart the contract and trade it.</p>
   </div>
