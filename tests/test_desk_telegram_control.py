@@ -3,6 +3,8 @@ closing through the owner (algo, Pro Scalper, chart order), Close all with the k
 chased at Kite, an expired Kite login answered, Stoploss to cost, presets through Pro Scalper, P&L alerts and the
 day's summary."""
 
+import json
+
 import pytest
 
 from desk.kite import KiteError
@@ -204,7 +206,11 @@ def test_pin_locks_orders_and_is_deleted(tmp_path):
     bot.tap("Close NIFTY")
     bot.tap("Yes, close")
     assert bot.desk.paper.quantity(CE) == 0
-    assert "4321" not in (tmp_path / "tg.json").read_text()
+    # The PIN is kept only as a salted hash. The salt and hash are random hex and can hold "4321" by chance, so
+    # they are left out of the text search.
+    saved = json.loads((tmp_path / "tg.json").read_text())
+    salt, digest = saved.pop("pin_salt"), saved.pop("pin_hash")
+    assert digest and digest != "4321" and salt and "4321" not in json.dumps(saved)
 
 
 def test_five_wrong_pins_lock_for_half_an_hour(tmp_path):
