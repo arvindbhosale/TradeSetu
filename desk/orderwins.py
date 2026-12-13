@@ -760,6 +760,8 @@ class OrderWins:
         day = now.strftime("%Y-%m-%d")
         if kind is None:
             return
+        if not self._cfg("order_scan"):                   # switched Off while this scan ran: say nothing
+            return
         if not result["ok"]:
             with self._lock:
                 self._state["retry_at"] = self._wall() + RETRY_MINUTES * 60
@@ -772,7 +774,8 @@ class OrderWins:
                 until = f"{hour:02d}:{minute:02d}"
                 self.notifier.deliver(target, "⚠️ Order wins scan could not reach NSE or BSE\n"
                                       + (self._state.get("note") or "")
-                                      + f"\nTrying again every {RETRY_MINUTES} minutes until {until}.")
+                                      + f"\nTrying again every {RETRY_MINUTES} minutes until {until}."
+                                      + "\nTo stop these, switch Order Wins Off in Tools → Order Wins.")
             self.notifier.record("Order wins scan failed", self._state.get("note") or "", "warn")
             return
         self.report(kind)
@@ -809,6 +812,11 @@ class OrderWins:
 
     def tick(self) -> None:
         if not self._cfg("order_scan"):
+            if self._state.get("retry_at") or self._state.get("note"):
+                with self._lock:                          # Off: forget the last failure and its retry
+                    self._state["retry_at"] = 0
+                    self._state["note"] = None
+                    self._save()
             return
         now = self._now()
         day = now.strftime("%Y-%m-%d")

@@ -296,6 +296,28 @@ def test_switched_off_does_nothing(tmp_path):
     assert messages == [] and nse.calls == []
 
 
+def test_switching_off_stops_retries_and_failure_messages(tmp_path):
+    settings, wins, messages, moment, nse, bse = scanner(tmp_path)
+    nse.down, bse["down"] = True, True
+    moment["now"] = datetime(2026, 11, 25, 19, 0, tzinfo=IST)
+    wins.tick()
+    assert len(messages) == 1 and "switch Order Wins Off" in messages[0] and wins.view()["note"]
+    settings.update({"order_scan": False})
+    for _ in range(4):
+        moment["wall"] += orderwins.RETRY_MINUTES * 60
+        wins.tick()
+    assert len(messages) == 1 and len(nse.calls) == 1        # no more tries, no more messages
+    view = wins.view()
+    assert view["enabled"] is False and view["note"] is None
+    wins._run("evening")                                     # a scan that was already running when switched Off
+    assert len(messages) == 1
+    settings.update({"order_scan": True})
+    nse.down, bse["down"] = False, False
+    moment["wall"] += 60
+    wins.tick()
+    assert len(messages) == 2 and "ATLANTAELE" in messages[1]
+
+
 def test_report_times_are_validated(tmp_path):
     settings = Settings(tmp_path / "settings.json")
     with pytest.raises(ValueError, match="15:30 and 23:00"):
