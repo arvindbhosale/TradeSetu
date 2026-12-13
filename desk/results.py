@@ -46,6 +46,7 @@ def positions(closed: list[dict], open_rows: list[dict], notes: dict[str, dict])
                  if entry and quantity else None,
                  "opened_at": first["opened_at"], "closed_at": last["time_ist"],
                  "days": (closed_at.date() - opened.date()).days if opened and closed_at else None,
+                 "value": round(entry * quantity * first.get("multiplier", 1), 2) if entry and quantity else None,
                  "status": "Part closed" if key in still_open else "Closed", "note": note,
                  "r": None, "exits": _exits(rows, long), "entries": _entries(rows, factor=first.get("multiplier", 1))}
         if note and note.get("stop") and entry and quantity:
@@ -188,8 +189,11 @@ def breakdown(trades: list[dict], group: str) -> list[dict]:
     return rows
 
 
-def report(trades: list[dict]) -> dict:
+def report(trades: list[dict], loss_limit: float = 0.0) -> dict:
+    from .behaviour import checks
+
     closed = [t for t in trades if t["status"] == "Closed"]
     return {"overall": summarize(closed), "min_trades": MIN_TRADES,
             "groups": {key: label for key, (label, _) in GROUPS.items()} | {"mistake": "Mistake"},
-            "by": {key: breakdown(closed, key) for key in [*GROUPS, "mistake"]}}
+            "by": {key: breakdown(closed, key) for key in [*GROUPS, "mistake"]},
+            "habits": checks(closed, loss_limit, MIN_TRADES)}

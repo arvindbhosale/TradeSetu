@@ -171,10 +171,13 @@ def test_live_fills_are_read_from_kites_trade_book_once(tmp_path, monkeypatch):
         desk.place(review["token"], review["phrase"])
         kite.call("place_order", {"variety": "regular", "exchange": "NSE", "tradingsymbol": "INFY", "transaction_type": "BUY",
                                   "quantity": 9, "product": "CNC", "order_type": "LIMIT", "price": 1500.0})   # placed outside the desk
-        assert desk.sync_live_fills() == 1 and desk.sync_live_fills() == 0
+        assert desk.sync_live_fills() == 2 and desk.sync_live_fills() == 0
         report = desk.pnl("live")
-        assert [(r["symbol"], r["quantity"], r["average"] > 1400) for r in report["open"]] == [("RELIANCE", 3, True)]
+        # The desk's order under its own source; the one placed in the broker's app as "outside", not the desk's.
+        assert sorted((r["source"], r["symbol"], r["quantity"]) for r in report["open"]) == [
+            ("manual", "RELIANCE", 3), ("outside", "INFY", 9)]
         assert any("LIVE BUY 3 RELIANCE filled" in a["title"] for a in desk.notifier.recent())
+        assert not any("INFY filled" in a["title"] for a in desk.notifier.recent())
     finally:
         kite.disconnect()
 
