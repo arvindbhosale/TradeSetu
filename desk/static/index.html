@@ -1453,6 +1453,7 @@
     <p class="hint">What your own closed trades on this account say. A trade is one position from buy to sell, after charges. Write the setup and the stoploss for each trade in the trade journal (on the Journal &amp; alerts page) to see which setups pay and your results in R (multiples of the planned risk).</p>
     <p class="pnl-sentence" id="results-sentence"></p>
     <div class="tiles" id="results-tiles"></div>
+    <div id="results-habits"></div>
     <div class="scroll" id="results-table"></div>
     <p class="hint" id="results-other"></p>
   </div>
@@ -1467,11 +1468,24 @@
     <div id="journal-error" class="error" hidden></div>
     <div class="scroll" id="journal-trades"></div>
     <details id="journal-pending-box" hidden><summary>Plans waiting for a fill</summary><div class="scroll" id="journal-pending"></div></details>
+    <details id="tradebook-box"><summary>Load older live trades from a tradebook file</summary>
+      <p class="hint">Your broker only gives today's trades to apps, so trades from before TradeSetu (or from days it was off) come from a file. Zerodha: Console → Reports → Tradebook → choose the segment and dates → Download CSV. Other brokers: a CSV with the columns time, exchange, symbol, side, quantity, price (product and trade_id optional). Trades already in the journal are skipped, so loading the same file twice is safe. MCX and currency trades are not read from files.</p>
+      <div class="row"><input type="file" id="tradebook-file" accept=".csv,text/csv"><button type="button" class="primary" id="tradebook-load">Load trades</button></div>
+      <p class="hint" id="tradebook-state"></p>
+      <div id="tradebook-error" class="error" hidden></div>
+    </details>
   </div>
   <div class="panel">
     <h2>Profit/Loss by algo</h2>
     <p class="hint">Each algo, the scanner and your own orders (Manual). Open an algo on the Algos tab to see its every buy and sell.</p>
     <div class="scroll" id="pnl-sources"></div>
+  </div>
+  <div class="panel" id="pnl-calendar-panel">
+    <div class="jobhead"><h2>Daily profit/loss calendar</h2>
+      <span class="actions"><button type="button" id="cal-prev" aria-label="Previous month">‹</button><strong id="cal-month"></strong><button type="button" id="cal-next" aria-label="Next month">›</button></span></div>
+    <p class="hint">Booked profit/loss of each day, after charges: greener for a bigger profit, redder for a bigger loss. Tap a day to see its trades.</p>
+    <div class="scroll" id="pnl-calendar"></div>
+    <div id="pnl-calendar-day"></div>
   </div>
   <div class="panel">
     <h2>Profit/Loss over time</h2>
@@ -1489,7 +1503,7 @@
   <details class="panel advanced-panel" id="pnl-advanced">
     <summary>Advanced: statistics and what is counted</summary>
     <div class="tiles" id="pnl-stats"></div>
-    <p class="hint"><strong>What this counts.</strong> Fills the desk made: every paper fill, and live fills read from Kite's trade book for orders this desk placed. It does not see trades you place in Kite directly, or the order a triggered live GTT sends. For the live account, Kite's console is the final word. Open profit/loss is before the charges of closing.</p>
+    <p class="hint"><strong>What this counts.</strong> Every paper fill, and live fills read from your broker's trade book: orders this desk placed under their algo or order, the order a triggered GTT sends under the GTT's owner, and (when Settings allows it) trades placed outside TradeSetu, shown as "Outside TradeSetu". A sale of shares bought before the desk recorded them has no buy to pair with and is left out. For the live account, your broker's console is the final word. Open profit/loss is before the charges of closing.</p>
   </details>
   <details class="panel advanced-panel" id="tax-panel">
     <summary>Tax statement (estimate)</summary>
@@ -1800,6 +1814,8 @@
         </fieldset>
         <label>Daily loss limit (₹, 0 = off) <input name="daily_loss_limit" type="number" min="0" step="500"></label>
         <p class="hint">When today's loss on an account reaches this, the kill switch turns on by itself, intraday algos close their positions, and you get an alert. You switch it back off yourself.</p>
+        <label class="check"><input type="checkbox" name="journal_outside_trades"> Add trades placed outside TradeSetu (your broker's app, another device) to the live journal and P&amp;L</label>
+        <p class="hint">Read from your broker's trade book during the day. They show as "Outside TradeSetu" and never count towards the daily loss limit above. Older trades: load a tradebook file on the Journal &amp; alerts page.</p>
         <fieldset><legend>Trade window (IST)</legend>
           <div class="row">
             <label>Start buying at <input name="trade_start" type="time" min="09:15" max="15:30" required></label>
@@ -1883,8 +1899,9 @@
         <div class="row">
           <label class="check"><input type="checkbox" id="tgc-summary"> Send a day summary (P&amp;L, trades, charges)</label>
           <label>At (IST) <input id="tgc-summary-time" type="time" min="15:30" max="23:30"></label>
+          <label class="check"><input type="checkbox" id="tgc-weekly"> Send a week review on Saturday at 10:00</label>
         </div>
-        <p class="hint">Each alert is sent once a day, with a Close all button. The summary goes on trading days only.</p>
+        <p class="hint">Each alert is sent once a day, with a Close all button. The summary goes on trading days only. The week review has the week's booked result, best and worst day and setup, mistakes you ticked, costly habits and trades still to review; /week sends it any time.</p>
       </fieldset>
       <fieldset><legend>Order presets</legend>
         <p class="hint">Index option buys you can place from Telegram. Pro Scalper places them (arm it for that account first) and watches the stoploss and target. Strikes from ATM: 0 is ATM, 1 is one strike out of the money, −1 one strike in the money.</p>

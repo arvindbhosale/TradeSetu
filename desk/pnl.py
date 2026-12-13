@@ -5,9 +5,11 @@ fills from Kite's trade book for orders this desk placed. P&L is worked out
 from that ledger by average cost, per account (paper or live), per source (a
 named algo, the scanner, or manual) and per stock.
 
-What it does not see: trades placed in Kite directly, and the order a
-triggered live GTT sends (Kite gives it a new order id). Kite's own console
-is the authority for the live account; this is the desk's view of its work.
+Trades placed outside the desk (in the broker's own app, or by another device)
+are read from the broker's trade book too, under the source ``outside``, and
+older ones can be loaded from a broker tradebook file (``tradebook.py``). The
+order a triggered live GTT sends is booked under the source that placed the
+GTT. The broker's own console stays the authority for the live account.
 """
 
 from __future__ import annotations
@@ -77,9 +79,10 @@ class Ledger:
 
     def add(self, mode: str, source: str, exchange: str, tradingsymbol: str, side: str, quantity: int,
             price: float, product: str = "CNC", charges: float | None = None, trade_id: str | None = None,
-            time_ist: str | None = None, short: bool = False) -> bool:
+            time_ist: str | None = None, short: bool = False, origin: str | None = None) -> bool:
         """Record one fill. A ``trade_id`` already recorded is ignored. ``short`` marks an intraday short sale of
-        shares, which opens a position below zero like an F&O sale."""
+        shares, which opens a position below zero like an F&O sale. ``origin`` says where a fill the desk did not
+        place came from (``broker`` for the day's trade book, ``file`` for an imported tradebook)."""
         if quantity <= 0 or price <= 0:
             return False
         with self._lock:
@@ -108,6 +111,8 @@ class Ledger:
                      "charges": round(float(charges or 0), 2), "trade_id": trade_id}
             if short:
                 entry["short"] = True
+            if origin:
+                entry["origin"] = origin
             if factor != 1.0:
                 entry["multiplier"] = factor      # MCX: quantity is in lots; rupees = price x lots x multiplier
             with open(self.path, "a", encoding="utf-8") as handle:
@@ -145,6 +150,11 @@ class Ledger:
     def fills(self) -> list[dict]:
         """Every fill, oldest first as written. Each call gets its own copies, so a caller may change them."""
         return [dict(fill) for fill in self._parse()[1]]
+
+    def seen(self, trade_id) -> bool:
+        """Whether a fill with this ``trade_id`` is recorded."""
+        with self._lock:
+            return str(trade_id) in self._seen
 
     def open_by_source(self, mode: str, exchange: str, tradingsymbol: str) -> dict[str, int]:
         """The signed quantity of one instrument each source (algo, chart order, manual) still holds in ``mode``, from
