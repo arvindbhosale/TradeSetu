@@ -26,6 +26,15 @@ const LW = /** @type {any} */ (window).LightweightCharts;
 const STORE = "desk-chartdesk";
 const TYPES = { candles: "Candles", ha: "Heikin Ashi", line: "Line", area: "Area" };
 const VENUES = { crypto: "Crypto", delta: "Delta India", forex: "Currencies & gold", india: "NSE / BSE", imported: "Imported" };
+/** Settings → Markets you trade: a market switched off is not offered (the desk sends this with the catalog). */
+let markets = { crypto: true, currency: true };
+/** @param {{crypto?: boolean, currency?: boolean}|null|undefined} m */
+export function setMarkets(m) { if (m) markets = { crypto: m.crypto !== false, currency: m.currency !== false }; }
+/** @param {string} venue */
+export function venueOn(venue) {
+  return venue === "crypto" || venue === "delta" ? markets.crypto : venue === "forex" ? markets.currency : true;
+}
+const shownVenues = () => Object.fromEntries(Object.entries(VENUES).filter(([k]) => venueOn(k)));
 const MAX_INDICATORS = 30;
 const DEFAULTS = { venue: "crypto", symbol: "BTCUSDT", tf: "1h", type: "candles", volume: true,
   indicators: [{ kind: "ema", params: { period: 20 } }, { kind: "bollinger", params: { period: 20, width: 2 } }, { kind: "rsi", params: { period: 14 } }] };
@@ -261,7 +270,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
   root.replaceChildren(compact ? h("div", { class: "cd-compact" }, column, dialog)
     : classic ? h("div", { class: "cd-grid cd-solo" }, column, dialog) : h("div", { class: "cd-grid" }, watchRoot, column, dialog));
 
-  const watch = lite ? { show() {}, hide() {}, render() {} } : mountWatchlist(watchRoot, { api, open: (venue, symbol) => { st.venue = venue; st.symbol = symbol; renderControls(); open(); },
+  const watch = lite ? { show() {}, hide() {}, render() {} } : mountWatchlist(watchRoot, { api, shown: venueOn, open: (venue, symbol) => { st.venue = venue; st.symbol = symbol; renderControls(); open(); },
     current: () => ({ venue: st.venue, symbol: st.blind ? "" : st.symbol }) });
   const lastPrice = () => (st.bars.length ? st.bars[st.bars.length - 1].close : null);
   /** Crypto and currencies trade on paper here only, in their own paper books. */
@@ -351,7 +360,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
       "aria-pressed": String(key === current), text: label, onclick: () => pick(key) })));
   }
   function renderControls() {
-    segment(venueSeg, VENUES, st.venue, (key) => {
+    segment(venueSeg, shownVenues(), st.venue, (key) => {
       if (key === st.venue) return;
       st.venue = key;
       const imports = st.catalog ? st.catalog.imports : [];
@@ -804,8 +813,10 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
       if (st.layoutReady) { await st.layoutReady; st.layoutReady = null; if (request !== st.request) return; renderControls(); }
       if (!st.catalog) {
         st.catalog = await api("/md/catalog");
+        setMarkets(st.catalog.markets);
         renderControls();
       }
+      if (!venueOn(st.venue)) { offVenue(); renderControls(); }
       const tfs = timeframes();
       if (!(st.tf in tfs)) { st.tf = classic ? "1d" : "1h"; renderControls(); }
       save();
@@ -1140,8 +1151,11 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
 
   fetchLayout();
   renderControls();
+  /** The chart's market was switched off in Settings: NSE/BSE instead. */
+  function offVenue() { st.venue = "india"; st.symbol = "NIFTY"; st.info = null; }
   return {
     show() {
+      if (!classic) { if (!venueOn(st.venue)) offVenue(); renderControls(); }   // Settings may have changed the markets
       st.visible = true; watch.show();
       if (!lite && paperVenue()) paper.show();
       if (st.replaying) return;          // a replay stays where it was
@@ -1156,7 +1170,7 @@ export function mount(root, { api, preset = "live", intervals = {}, mode = () =>
     /** Another chart in the same window changed stock and this one follows (charts linked). Shown at once
      * only when on screen. @param {string} venue @param {string} symbol */
     setSymbol(venue, symbol) {
-      if (classic || !(venue in VENUES) || (venue === st.venue && symbol === st.symbol)) return;
+      if (classic || !(venue in VENUES) || !venueOn(venue) || (venue === st.venue && symbol === st.symbol)) return;
       st.venue = venue; st.symbol = String(symbol || "").toUpperCase(); lastSymbol = st.venue + ":" + st.symbol;
       renderControls();
       if (st.visible) open(); else { save(); st.info = null; }

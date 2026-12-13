@@ -1765,6 +1765,19 @@
     </div>
     <p class="hint" id="install-hint">Install TradeSetu on this device to open it from the home screen or desktop in its own window. On iPhone and iPad: Safari → Share → Add to Home Screen. On Android and desktop Chrome or Edge: the Install button here or in the address bar.</p>
   </div>
+  <div class="panel" id="markets-panel">
+    <h2>Markets you trade</h2>
+    <p class="hint">Switch off what you do not trade. Off hides it from the side menu and from every page; nothing is deleted, and switching it back on brings everything back. Saved at once.</p>
+    <div class="mk-row">
+      <label class="check"><input type="checkbox" id="mk-crypto"> <b>Crypto</b> <span class="mk-state" id="mk-crypto-text">On</span></label>
+      <p class="hint">Crypto options and Crypto P&amp;L pages, Crypto (Delta) algos, crypto backtest, crypto charts and paper trading, crypto liquidation map, crypto price alerts and the Delta Exchange settings.</p>
+    </div>
+    <div class="mk-row">
+      <label class="check"><input type="checkbox" id="mk-currency"> <b>Currencies</b> <span class="mk-state" id="mk-currency-text">On</span></label>
+      <p class="hint">The "Currencies &amp; gold" market on Charts (USD/INR, EUR/USD and other pairs, gold in US dollars) and its paper trading.</p>
+    </div>
+    <div id="mk-error" class="error" hidden></div>
+  </div>
   <form id="form-settings">
     <div class="grid2">
       <div class="panel">

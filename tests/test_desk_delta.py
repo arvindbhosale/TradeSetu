@@ -406,6 +406,11 @@ def test_chart_feed_and_routes(tmp_path, monkeypatch):
     fake.closes = list(np.linspace(100, 110, 400))
     app = create_app(settings=Settings(tmp_path / "settings.json"), token="t", fetch=lambda *a, **k: None)
     app.state.delta_public = DeltaClient(transport=fake, clock=lambda: clock.now.timestamp())
+    # The fake's options expire on 6 and 13 Dec 2026: read the chain at the test clock, not the real one.
+    from types import SimpleNamespace
+
+    from desk import deltaoptions
+    monkeypatch.setattr(deltaoptions, "time", SimpleNamespace(time=lambda: clock.now.timestamp()))
     client = TestClient(app)
     headers = {"X-Desk-Token": "t"}
     got = client.get("/api/md/candles?venue=delta&symbol=btcusd&tf=15m", headers=headers)

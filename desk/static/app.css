@@ -553,3 +553,9 @@ dialog#disclaimer-dialog::backdrop { background: rgba(8, 11, 18, .7); }
   #automation-root tr { padding: 8px 0; border-bottom: 1px solid var(--line); }
   #automation-root td { border: 0; padding: 2px 0; text-align: left; }
 }
+
+/* Settings → Markets you trade */
+#markets-panel .mk-row { border-top: 1px solid var(--line); padding: 6px 0 2px; }
+#markets-panel .mk-row .hint { margin: 0 0 6px 24px; }
+#markets-panel .mk-state { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--line); color: var(--text2); }
+#markets-panel input:checked ~ .mk-state { background: var(--good-bg); color: var(--good); }

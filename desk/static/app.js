@@ -247,6 +247,7 @@
   async function chartView(view) {
     if (!chartDesk.mods[view]) {
       const m = await chartModule();
+      m.setMarkets(marketsOn());
       if (!chartDesk.mods[view] && view === "grid") {
         const g = await import("/static/chartdesk/grid.js");
         if (!chartDesk.mods[view]) chartDesk.mods[view] = g.mountGrid(chartHost(view), { api, mode: () => state.mode, openWindow: oneWindow ? null : () => openChartWindow(null) });
@@ -1729,6 +1730,40 @@
     $("#tabbtn-charts").hidden = !on;
     if (!on && !$("#tab-charts").hidden) selectTab("markets");
   }
+
+  // -- markets the user trades (Settings → Markets you trade) --------------------------------
+
+  const marketsOn = () => ({ crypto: state.app.settings.crypto_enabled !== false, currency: state.app.settings.currency_enabled !== false });
+  /** Hides every crypto page, choice and setting when crypto is off (currencies live only in the chart window,
+   * which reads the same switches). Anything left on a hidden choice moves to the first visible one. */
+  function applyMarkets() {
+    const { crypto, currency } = marketsOn();
+    ["cryptoopt", "cryptopnl"].forEach((t) => { $(`.tabs button[data-tab="${t}"]`).hidden = !crypto; });
+    if (!crypto && ["cryptoopt", "cryptopnl"].some((t) => !$("#tab-" + t).hidden)) selectTab("markets");
+    const liq = $('#tool-pick button[data-tool="liqmap"]');
+    liq.hidden = !crypto;
+    if (!crypto && liq.getAttribute("aria-pressed") === "true") $('#tool-pick button[data-tool="deals"]').click();
+    const kind = $('#algo-kind button[data-kind="crypto"]');
+    kind.hidden = !crypto;
+    if (!crypto && kind.getAttribute("aria-pressed") === "true") $("#algo-kind button").click();
+    const what = $("#bt-what"), btDelta = $('option[value="delta"]', what);
+    btDelta.hidden = btDelta.disabled = !crypto;
+    if (!crypto && what.value === "delta") { what.value = "strategy"; what.dispatchEvent(new Event("change")); }
+    const market = $("#form-palert").market, coin = $('option[value="crypto"]', market);
+    coin.hidden = coin.disabled = !crypto;
+    if (!crypto && market.value === "crypto") { market.value = "india"; market.dispatchEvent(new Event("change")); }
+    $("#delta-panel").hidden = !crypto;
+    const box = (name, on) => { $(`#mk-${name}`).checked = on; $(`#mk-${name}-text`).textContent = on ? "On" : "Off"; };
+    box("crypto", crypto); box("currency", currency);
+    if (chartDesk.module) chartDesk.module.then((m) => m.setMarkets(marketsOn())).catch(() => {});
+  }
+  ["crypto", "currency"].forEach((name) => $(`#mk-${name}`).addEventListener("change", async (e) => {
+    const on = e.target.checked;
+    showError("#mk-error", null); $(`#mk-${name}-text`).textContent = on ? "On" : "Off";
+    try { await api("/settings", { method: "PUT", body: { [`${name}_enabled`]: on } }); await loadState(); }
+    catch (err) { showError("#mk-error", err); }
+    applyMarkets();
+  }));
 
   function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
 
@@ -6774,7 +6809,7 @@
     bta.start.value = iso(month); bta.end.value = today; bta.end.max = today;
     $("#form-order").product.value = state.app.settings.product;
     $("#form-order").risk_pct.value = state.app.settings.risk_per_trade_pct;
-    fillSettings(); setMode("paper"); startSectors(); startCharts(); startSecurity(); startOptimiser(); startPairs(); startSignalTest(); startPriceAlerts(); startAiScan(); startOptionsBacktest(); startPrevdayBacktest(); startEmaRetestBacktest(); startFuturesBacktest(); startStructures(); startPortfolios(); startScreens(); startOptionChain(); startMarginCalc(); startAlgos(); startFnoAlgos(); startDeltaAlgos(); startDeltaBacktest(); startCryptoOptions(); startBuilder(); startScanner(); startGtt(); startMarketTools(); renderTheme(); startTicker();
+    fillSettings(); setMode("paper"); startSectors(); startCharts(); startSecurity(); startOptimiser(); startPairs(); startSignalTest(); startPriceAlerts(); startAiScan(); startOptionsBacktest(); startPrevdayBacktest(); startEmaRetestBacktest(); startFuturesBacktest(); startStructures(); startPortfolios(); startScreens(); startOptionChain(); startMarginCalc(); startAlgos(); startFnoAlgos(); startDeltaAlgos(); startDeltaBacktest(); startCryptoOptions(); startBuilder(); startScanner(); startGtt(); startMarketTools(); renderTheme(); startTicker(); applyMarkets();
     syncSharedDates(); showBacktestPane($("#bt-what").value);
     if (state.app.hosted) { $("#logout").hidden = false; $("#logout-2").hidden = false; $("#logout").title = "Signed in as " + state.app.user; }
     const wanted = location.hash.slice(1);        // an app shortcut or a reload opens the same section
