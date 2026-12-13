@@ -28,9 +28,9 @@ export function formatPrice(venue, v) {
 /**
  * @param {HTMLElement} root
  * @param {{ api: (path: string, opts?: any) => Promise<any>, open: (venue: string, symbol: string) => void,
- *   current: () => { venue: string, symbol: string } }} deps
+ *   current: () => { venue: string, symbol: string }, shown?: (venue: string) => boolean }} deps
  */
-export function mountWatchlist(root, { api, open, current }) {
+export function mountWatchlist(root, { api, open, current, shown = () => true }) {
   /** @type {{venue: string, symbol: string}[]} */ let items = [];
   /** @type {Record<string, any>} */ let prices = {};
   let timer = /** @type {any} */ (null), error = "", loaded = false;
@@ -45,7 +45,7 @@ export function mountWatchlist(root, { api, open, current }) {
     const now = current();
     addBtn.hidden = items.some((i) => i.venue === now.venue && i.symbol === now.symbol);
     status.textContent = error; status.hidden = !error;
-    list.replaceChildren(...items.map((i) => {
+    list.replaceChildren(...items.filter((i) => shown(i.venue)).map((i) => {
       const p = prices[key(i)];
       const active = i.venue === now.venue && i.symbol === now.symbol;
       const value = !p ? h("span", { class: "hint", text: loaded ? "…" : "" })
@@ -58,7 +58,7 @@ export function mountWatchlist(root, { api, open, current }) {
           h("span", { class: "cd-watch-sym", text: i.symbol }), value),
         h("button", { type: "button", class: "cd-x", "aria-label": `Remove ${i.symbol} from the watchlist`, text: "×", onclick: () => remove(i) }));
     }));
-    if (!items.length) list.append(h("li", { class: "hint", text: "Empty. Open a chart and press Add." }));
+    if (!items.some((i) => shown(i.venue))) list.append(h("li", { class: "hint", text: "Empty. Open a chart and press Add." }));
   }
 
   async function save(next) {

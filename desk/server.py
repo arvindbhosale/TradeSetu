@@ -875,7 +875,14 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
 
     @app.put("/api/settings")
     def put_settings(payload: dict):
-        updated = settings.update(body_of(payload))
+        changes = body_of(payload)
+        if changes.get("crypto_enabled") is False and settings.get("crypto_enabled"):
+            busy = [a["name"] for a in app.state.delta_algos.list() if a["enabled"] or a["position"]]
+            if busy:
+                raise ValueError(f"Crypto cannot be switched off while {len(busy)} crypto algo"
+                                 f"{'s run or hold' if len(busy) > 1 else ' runs or holds'} a position "
+                                 f"({', '.join(busy[:5])}). Stop them in Algos → Crypto (Delta) first.")
+        updated = settings.update(changes)
         set_config({"default_exchange": settings.get("default_exchange")})
         if isinstance(kite, Switch):
             kite.use(settings.get("broker"))      # a different broker: the old connection closes
@@ -1601,12 +1608,18 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                 "forex": fx_catalog(),
                 "delta": delta_feed.catalog(),
                 "indices": [{"symbol": "IDX:" + e[0], "name": e[1]} for e in indices.entries()],
-                "imports": app.state.imports.list()}
+                "imports": app.state.imports.list(),
+                "markets": {"crypto": bool(settings.get("crypto_enabled")),
+                            "currency": bool(settings.get("currency_enabled"))}}
 
     @app.get("/api/md/candles")
     def md_candles(venue: str = "crypto", symbol: str = "", tf: str = "1h"):
         if not settings.get("charts_enabled"):
             raise ValueError("Charts are switched off in Settings.")
+        if venue in ("crypto", "delta") and not settings.get("crypto_enabled"):
+            raise ValueError("Crypto is switched off in Settings → Markets you trade.")
+        if venue == "forex" and not settings.get("currency_enabled"):
+            raise ValueError("Currencies are switched off in Settings → Markets you trade.")
         if venue == "crypto":
             out = app.state.crypto.candles(symbol, tf)
             return {**out, "market": "crypto", "tf": tf, "session": {"open": True, "note": "Crypto trades all day, every day."}}
@@ -1919,7 +1932,9 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     @app.get("/api/md/prices")
     def md_prices():
         """The watchlist's last prices: crypto from the exchange, NSE/BSE from the broker, imports' last close."""
-        items = app.state.chartstore.watchlist()
+        off = ({"crypto", "delta"} if not settings.get("crypto_enabled") else set()) \
+            | ({"forex"} if not settings.get("currency_enabled") else set())
+        items = [i for i in app.state.chartstore.watchlist() if i["venue"] not in off]   # hidden markets: no fetches
         out: dict[str, dict] = {}
         crypto = [i["symbol"] for i in items if i["venue"] == "crypto"]
         if crypto:

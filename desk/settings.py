@@ -124,6 +124,11 @@ DEFAULTS: dict = {
     "square_off": "15:00",
     # Charts from Yahoo price history. Off hides the Charts tab.
     "charts_enabled": True,
+    # Markets beyond Indian shares, F&O and MCX. Off hides everything for that market: its pages in the side menu,
+    # its choices inside other pages (charts, algos, backtest, alerts, market tools) and its settings. Nothing
+    # is deleted. Crypto cannot be switched off while a crypto algo runs or holds a position.
+    "crypto_enabled": True,
+    "currency_enabled": True,
     # Where chart candles come from: "kite" (Kite's historical data only) or
     # "kite_then_yahoo" (Yahoo's delayed data when Kite cannot serve the chart).
     "chart_source": "kite",
