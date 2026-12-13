@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import contextlib
 import logging
 import os
@@ -55,6 +56,8 @@ def main(argv: list[str] | None = None) -> None:
     # working after the app restarts a backend that stopped.
     app = create_app(token=os.environ.get("DESK_PAGE_TOKEN") or None) if args.desktop else create_app()
     _resume_kite(app, f"http://127.0.0.1:{port}/broker/callback")
+    app.state.self_url = f"http://127.0.0.1:{port}"
+    atexit.register(app.state.script_host.stop_all)
     app.state.algos.start()
     app.state.scalper.start()
     app.state.overnight_buy.start()
@@ -210,6 +213,8 @@ def serve_hosted(host: str, port: int) -> None:
     hosts = [h for h in (os.environ.get("DESK_ALLOWED_HOSTS") or "").split(",") if h.strip()]
     app = create_app(settings=settings, auth=auth, allowed_hosts=hosts,
                      kite_proxy=kite_url.rsplit("/", 1)[0] if kite_url else None)
+    app.state.self_url = f"http://127.0.0.1:{port}"     # Python scripts call back here, inside the container
+    atexit.register(app.state.script_host.stop_all)
     app.state.algos.start()
     app.state.scalper.start()
     app.state.overnight_buy.start()

@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import hmac
 import html
+import json
 import logging
 import math
 import os
@@ -33,6 +34,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 import tradingagents
 from tradingagents.dataflows.config import set_config
@@ -70,6 +72,7 @@ from .auth import (
     RememberedDevices,
     device_name,
 )
+from .automation import Automation, AutomationError, instrument_of, order_from, split_symbol
 from .backtest import BacktestParams, run_strategy
 from .broker import Desk, OrderRejected
 from .brokers import BROKERS, Switch, catalog as broker_catalog, rest_broker_entry
@@ -123,6 +126,7 @@ from .passkeys import PasskeyError, Passkeys, relying_party
 from .prevday import PrevDayWatch
 from .scalper import Scalper
 from .scanner import Scanner
+from .scripthost import EXAMPLE as SCRIPT_EXAMPLE, ScriptError, ScriptHost
 from .sectors import Sectors
 from .settings import Settings, home
 from .stockinfo import stock_view
@@ -399,6 +403,17 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     app.state.supervisor = supervisor
     app.state.reminder, app.state.remembered = reminder, remembered
     app.state.telegram_control = telegram_control
+    # Orders from outside (API keys, webhooks, Python scripts) and approval before they go: desk/automation.py.
+    automation = Automation(desk, home())
+    automation.on_waiting.append(lambda item, text: telegram_control.ask_approval(
+        text, item["id"], 60 * int(automation.cfg["approval_minutes"]),
+        lambda approve: automation.decide(item["id"], approve, by="Telegram")))
+    app.state.self_url = ""                  # set by desk.app once it knows its port; scripts call back on it
+    script_host = ScriptHost(home() / "scripts", automation, base_url=lambda: app.state.self_url,
+                             allowed=not hosted or os.environ.get("DESK_ALLOW_SCRIPTS", "").strip() == "1",
+                             now=desk._now, notify=lambda title, body, level: desk.notifier.notify(title, body, level))
+    algos.extra_ticks.append(script_host.tick)
+    app.state.automation, app.state.script_host = automation, script_host
     app.state.order_wins = order_wins
     app.state.stream, app.state.scalper = stream, scalper
     app.state.overnight_buy = overnight_buy
@@ -423,6 +438,23 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         if (not hosted and host not in local_hosts) or (hosted and allowed and host not in allowed
                                                         and host not in local_hosts):
             return JSONResponse({"error": "forbidden host"}, status_code=403)
+        if path.startswith(("/api/v1/", "/hook/")):
+            # Programs, not browsers: an API key (scripts, Amibroker, Excel) or a webhook's secret URL
+            # (TradingView, ChartInk). No session, no page token; desk/automation.py checks each.
+            if path.startswith("/api/v1/"):
+                sent = request.headers.get("x-api-key", "")
+                bearer = request.headers.get("authorization", "")
+                if not sent and bearer.lower().startswith("bearer "):
+                    sent = bearer[7:]
+                caller = automation.caller(sent)
+                if caller is None:
+                    return JSONResponse({"error": "Missing or unknown API key (send it as the X-API-Key header)."},
+                                        status_code=401)
+                request.state.api_caller = caller
+            response = await call_next(request)
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            return response
         device_cookie = None                     # a new device cookie to send back ("" to clear it)
         if hosted:
             session = auth.session(request.cookies.get(COOKIE))
@@ -3097,6 +3129,149 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     def order_place(payload: dict):
         payload = body_of(payload)
         return desk.place(str(payload.get("token", "")), str(payload.get("phrase", "")))
+
+    # -- automation: orders from outside, approvals, Python scripts (desk/automation.py, desk/scripthost.py) ----
+
+    @app.exception_handler(AutomationError)
+    async def automation_refused(_, exc: AutomationError):
+        return JSONResponse({"error": str(exc)}, status_code=422)
+
+    @app.exception_handler(ScriptError)
+    async def script_refused(_, exc: ScriptError):
+        return JSONResponse({"error": str(exc)}, status_code=422)
+
+    @app.get("/api/automation")
+    def automation_view():
+        return {**automation.view(), "scripts": script_host.listing(), "scripts_allowed": script_host.allowed,
+                "hosted": hosted, "public_url": public_base()}
+
+    @app.put("/api/automation/config")
+    def automation_config(payload: dict):
+        return automation.update(body_of(payload))
+
+    @app.post("/api/automation/keys")
+    def automation_key_create(payload: dict):
+        payload = body_of(payload)
+        return automation.create_key(payload.get("name"), bool(payload.get("live")))
+
+    @app.post("/api/automation/keys/revoke")
+    def automation_key_revoke(payload: dict):
+        automation.revoke_key(str(body_of(payload).get("id", "")))
+        return {"ok": True}
+
+    @app.post("/api/automation/hooks")
+    def automation_hook_save(payload: dict):
+        return automation.save_hook(body_of(payload))
+
+    @app.post("/api/automation/hooks/delete")
+    def automation_hook_delete(payload: dict):
+        automation.delete_hook(str(body_of(payload).get("id", "")))
+        return {"ok": True}
+
+    @app.post("/api/automation/approvals/{item_id}")
+    def automation_decide(item_id: str, payload: dict):
+        return automation.decide(item_id, bool(body_of(payload).get("approve")), by="the app")
+
+    @app.get("/api/automation/scripts/example")
+    def automation_script_example():
+        return {"code": SCRIPT_EXAMPLE}
+
+    @app.post("/api/automation/scripts")
+    def automation_script_save(payload: dict):
+        return script_host.save(body_of(payload))
+
+    @app.get("/api/automation/scripts/{script_id}")
+    def automation_script_get(script_id: str):
+        return script_host.get(script_id)
+
+    @app.get("/api/automation/scripts/{script_id}/log")
+    def automation_script_log(script_id: str):
+        return {"log": script_host.log(script_id), **script_host.get(script_id) | {"code": None}}
+
+    @app.post("/api/automation/scripts/{script_id}/{action}")
+    def automation_script_action(script_id: str, action: str):
+        if action == "start":
+            return script_host.start(script_id, by="you")
+        if action == "stop":
+            return script_host.stop(script_id)
+        if action == "delete":
+            script_host.delete(script_id)
+            return {"ok": True}
+        raise ValueError("action must be start, stop or delete")
+
+    # The outside API (/api/v1): an API key in X-API-Key, checked by the guard above.
+    def caller_of(request: Request) -> dict:
+        return request.state.api_caller
+
+    def mode_of(mode: str) -> str:
+        if mode not in ("paper", "live"):
+            raise ValueError("mode must be paper or live")
+        return mode
+
+    @app.get("/api/v1/ping")
+    def v1_ping(request: Request):
+        who = caller_of(request)
+        return {"ok": True, "name": who["name"], "live": who["live"], "enabled": automation.cfg["enabled"],
+                "time_ist": desk._now().strftime("%Y-%m-%d %H:%M:%S"), "session": market.session_status()}
+
+    @app.get("/api/v1/quote")
+    def v1_quote(symbol: str = ""):
+        instrument = instrument_of(symbol)
+        price, source = desk.last_price(instrument)
+        return {"symbol": instrument, "price": price, "source": source}
+
+    @app.get("/api/v1/candles")
+    def v1_candles(symbol: str = "", interval: str = "5m"):
+        instrument = instrument_of(symbol)
+        out = chart(interval=interval, instrument=instrument) if not instrument.startswith(("NSE:", "BSE:")) else \
+            chart(symbol=instrument.split(":", 1)[1] + (".BO" if instrument.startswith("BSE:") else ""), interval=interval)
+        return {"symbol": instrument, "interval": interval, "source": out.get("source"), "candles": out["candles"]}
+
+    @app.get("/api/v1/positions")
+    def v1_positions(mode: str = "paper"):
+        return pnl(mode_of(mode))
+
+    @app.get("/api/v1/funds")
+    def v1_funds(mode: str = "paper"):
+        return desk.funds(mode_of(mode))
+
+    @app.get("/api/v1/orders")
+    def v1_orders(request: Request):
+        source = caller_of(request)["source"]
+        return {"orders": [row for row in desk.journal_rows(500) if row.get("source") == source]}
+
+    @app.post("/api/v1/order")
+    def v1_order(request: Request, payload: dict):
+        payload, who = body_of(payload), caller_of(request)
+        exchange, tradingsymbol = split_symbol(payload.get("symbol") or payload.get("tradingsymbol"),
+                                               str(payload.get("exchange") or ""))
+        raw = order_from(payload.get("action") or payload.get("side"), exchange, tradingsymbol,
+                         payload.get("quantity"), str(payload.get("product") or ""), payload.get("price"),
+                         str(payload.get("order_type") or "LIMIT"), payload.get("trigger_price"))
+        return automation.submit(raw, str(payload.get("mode") or "paper"), who["source"], who["live"],
+                                 label=("Script" if who["source"].startswith("script:") else "API key") + f" “{who['name']}”")
+
+    @app.get("/api/v1/approval/{item_id}")
+    def v1_approval(item_id: str):
+        item = automation.approval(item_id)
+        if item is None:
+            raise ValueError("No such approval.")
+        return item
+
+    @app.post("/hook/{secret}")
+    async def webhook(secret: str, request: Request):
+        raw = await request.body()
+        if len(raw) > 20_000:
+            return JSONResponse({"error": "too large"}, status_code=413)
+        try:
+            body = json.loads(raw.decode("utf-8") or "null")
+        except ValueError:
+            body = None
+        try:
+            results = await run_in_threadpool(automation.handle_hook, secret, body)
+        except LookupError:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return {"results": results}
 
     # -- GTT -----------------------------------------------------------------
 

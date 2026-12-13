@@ -286,6 +286,43 @@ class TelegramControl(BuyBuilder):
         except ControlError:
             self.send(text, buttons)          # too old to edit, or unchanged: say it anew
 
+    # -- orders from outside waiting for approval (desk/automation.py) ---------------------------------------------
+    def ask_approval(self, text: str, item_id: str, seconds: float, decide) -> bool:
+        """Send an order that waits for approval with Approve and Reject buttons. False when the bot is not on (the
+        app's Automation page is then the only place to approve it)."""
+        if not (self.cfg["enabled"] and self._token() and self._chat()):
+            return False
+        group = uuid.uuid4().hex
+        buttons = [[self._button("✅ Approve", {"kind": "approve", "decide": decide, "group": group}, seconds),
+                    self._button("✖ Reject", {"kind": "reject", "decide": decide, "group": group}, seconds)]]
+        return self.send("🔔 " + text, buttons) is not None
+
+    def _approval_tap(self, message: dict, action: dict) -> None:
+        self._drop_group(action.get("group"))              # the other button no longer applies
+        approve = action["kind"] == "approve"
+        if approve:
+            locked = self._locked_reason()
+            if locked:
+                self._edit(message, locked + " The order is still waiting: approve it in the app, or send the PIN "
+                                    "and use the app.")
+                return
+        self._edit(message, "⏳ Working on it…" if approve else "Rejecting…")
+
+        def run():
+            try:
+                item = action["decide"](approve)
+                outcome = {"placed": "✅ Approved and sent.", "rejected": "✖ Rejected. Nothing was sent.",
+                           "refused": "Refused by the desk: "}.get(item["status"], item["status"])
+                self._edit(message, f"{item['phrase']} ({item['mode']}): {outcome}"
+                                    f"{item.get('result', '') if item['status'] == 'refused' else ''}")
+            except Exception as exc:  # noqa: BLE001 - always answer the tap
+                self._edit(message, f"Nothing was sent: {self._why(exc)}")
+
+        thread = threading.Thread(target=run, name="desk-telegram-approval", daemon=True)
+        thread.start()
+        if not self._background:
+            thread.join()
+
     # -- one-time buttons -------------------------------------------------------------------------------------------
     def _button(self, label: str, action: dict, seconds: float = LIST_SECONDS) -> dict:
         code = secrets.token_urlsafe(9)
@@ -702,6 +739,9 @@ class TelegramControl(BuyBuilder):
                                 "Nothing was sent.")
             return
         kind = action["kind"]
+        if kind in ("approve", "reject"):
+            self._approval_tap(message, action)
+            return
         if kind == "positions":
             self.cmd_positions()
         elif kind == "pnl":
