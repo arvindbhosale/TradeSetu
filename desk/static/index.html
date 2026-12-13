@@ -200,6 +200,7 @@
   <div class="tool" id="tool-orders" hidden>
     <div class="panel">
       <div class="jobhead"><h2>Order wins</h2>
+        <label class="check" title="Off: no automatic checks, no Telegram reports and no failure messages. Check now still works."><input type="checkbox" id="orders-on"> <b id="orders-on-text">On</b></label>
         <form class="row inline" id="form-orders"><label class="inline">Last <select name="days"><option value="1">1 day</option><option value="3">3 days</option><option value="7" selected>7 days</option><option value="30">30 days</option></select></label>
           <label class="inline">Show <select name="only" style="max-width:100%"><option value="early">Filed while market was shut</option><option value="all">All order wins</option><option value="everything">Everything filed</option></select></label>
           <label class="inline"><input type="search" name="q" placeholder="Stock, company or customer"></label>
@@ -212,13 +213,12 @@
     <div class="panel">
       <h2>Telegram reports</h2>
       <form class="row inline" id="form-orders-settings">
-        <label class="check"><input type="checkbox" name="order_scan"> Send order wins on Telegram</label>
         <label class="inline">Evening at (IST) <input name="order_scan_evening" type="time" min="15:30" max="23:00"></label>
         <label class="inline">Morning at (IST) <input name="order_scan_morning" type="time" min="06:00" max="09:05"></label>
         <label class="inline">Leave out orders under <input name="order_scan_min_pct" type="number" min="0" max="100" step="0.1" style="width:70px">% of market value</label>
         <label class="check"><input type="checkbox" name="order_scan_ai"> Let the AI read unclear filings</label>
         <button type="submit">Save</button><span class="hint" id="orders-saved"></span></form>
-      <p class="hint">The evening report goes every day, holidays too; the morning one on trading days, with what was filed overnight. Each order is sent once. Uses the bot and chat in Settings → Alerts, even with "Send alerts" off. NSE and BSE refuse many cloud servers: on a server the desk reads them through your exchange proxy (DESK_EXCHANGE_PROXY), so that computer must be on. When it is off, Telegram says so once and the desk tries again every 15 minutes.</p>
+      <p class="hint">Reports go only while Order Wins is On (switch at the top). The evening report goes every day, holidays too; the morning one on trading days, with what was filed overnight. Each order is sent once. Uses the bot and chat in Settings → Alerts, even with "Send alerts" off. NSE and BSE refuse many cloud servers: on a server the desk reads them through your exchange proxy (DESK_EXCHANGE_PROXY), so that computer must be on. When it is off, Telegram says so once and the desk tries again every 15 minutes.</p>
       <details><summary>How stocks reacted to past order wins</summary><div id="orders-study">
         <p class="hint">3,117 order-win filings on NSE and BSE, Sep 2024 to Nov 2026, priced from NSE's daily files. Moves are against the Nifty Smallcap 250 the same day. Most filers are small companies.</p>
         <table><thead><tr><th>Filed</th><th class="num">Filings</th><th class="num">Open vs previous close</th><th class="num">Open to close</th><th class="num">Open to close 4 days later</th></tr></thead><tbody>

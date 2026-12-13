@@ -3828,11 +3828,13 @@
       { key: "pdf", label: "", cell: link }], rows, toolState.sorts.orders, "No order wins in this period yet.");
     const when = (t) => (t ? new Date(t * 1000).toLocaleString("en-IN") : "never");
     const rep = d.last_report ? ` Last Telegram report: ${d.last_report.at} (${d.last_report.sent ? `${d.last_report.orders} sent` : d.last_report.error}).` : "";
-    $("#orders-status").textContent = (d.note ? d.note + " " : "") + `Checked ${when(d.scanned_at)}${d.busy ? " (checking now…)" : ""}.` + rep
-      + (d.enabled ? ` Reports at ${d.evening} and ${d.morning} IST.` : " Telegram reports are off.") + (d.ai ? "" : " AI reading is not set up.");
+    $("#orders-on").checked = !!d.enabled; $("#orders-on-text").textContent = d.enabled ? "On" : "Off";
+    if (!d.enabled) { $("#orders-status").textContent = `Order Wins is Off: no automatic checks, no Telegram reports and no failure messages. Check now still works. Last checked ${when(d.scanned_at)}${d.busy ? " (checking now…)" : ""}.`; }
+    else $("#orders-status").textContent = (d.note ? d.note + " " : "") + `Checked ${when(d.scanned_at)}${d.busy ? " (checking now…)" : ""}.` + rep
+      + ` Reports at ${d.evening} and ${d.morning} IST.` + (d.ai ? "" : " AI reading is not set up.");
     $("#tool-updated").textContent = `${rows.length} shown${d.hidden ? `, ${d.hidden} other filings hidden` : ""}`;
     const f = $("#form-orders-settings"), s = state.app.settings;
-    if (!f.dataset.filled) { f.order_scan.checked = s.order_scan; f.order_scan_evening.value = s.order_scan_evening; f.order_scan_morning.value = s.order_scan_morning; f.order_scan_min_pct.value = s.order_scan_min_pct; f.order_scan_ai.checked = s.order_scan_ai; f.dataset.filled = "1"; }
+    if (!f.dataset.filled) { f.order_scan_evening.value = s.order_scan_evening; f.order_scan_morning.value = s.order_scan_morning; f.order_scan_min_pct.value = s.order_scan_min_pct; f.order_scan_ai.checked = s.order_scan_ai; f.dataset.filled = "1"; }
   }
 
   // -- market structure ----------------------------------------------------------------------------
@@ -4019,10 +4021,15 @@
       try { const out = await api("/order-wins/send", { method: "POST" }); $("#orders-saved").textContent = out.sent ? `${out.orders} order wins sent.` : `Not sent: ${out.error}.`; await loadTool("orders"); } catch (err) { showError("#tool-error", err); }
       busy(e.target, false);
     });
+    $("#orders-on").addEventListener("change", async (e) => {
+      const on = e.target.checked; $("#orders-on-text").textContent = on ? "On" : "Off";
+      try { await api("/settings", { method: "PUT", body: { order_scan: on } }); await loadState(); loadTool("orders"); }
+      catch (err) { e.target.checked = !on; $("#orders-on-text").textContent = on ? "Off" : "On"; showError("#tool-error", err); }
+    });
     $("#form-orders-settings").addEventListener("submit", async (e) => {
       e.preventDefault(); const f = e.target;
       try {
-        await api("/settings", { method: "PUT", body: { order_scan: f.order_scan.checked, order_scan_evening: f.order_scan_evening.value, order_scan_morning: f.order_scan_morning.value, order_scan_min_pct: Number(f.order_scan_min_pct.value) || 0, order_scan_ai: f.order_scan_ai.checked } });
+        await api("/settings", { method: "PUT", body: { order_scan_evening: f.order_scan_evening.value, order_scan_morning: f.order_scan_morning.value, order_scan_min_pct: Number(f.order_scan_min_pct.value) || 0, order_scan_ai: f.order_scan_ai.checked } });
         await loadState(); $("#orders-saved").textContent = "Saved."; loadTool("orders");
       } catch (err) { showError("#tool-error", err); }
     });
