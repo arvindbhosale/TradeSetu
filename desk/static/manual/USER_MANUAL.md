@@ -2089,6 +2089,19 @@ Live safety: Settings → Live orders must be on, and you type the arming phrase
 
 ---
 
+### Automation: Python scripts, API keys and webhooks
+
+The **Automation** page lets things outside TradeSetu place orders: your own Python strategies, TradingView and ChartInk alerts, Amibroker or Excel. Every such order goes through the same checks as yours: kill switch, the Live trading switch, trade window, order value, orders a day and the daily loss limit. Nothing comes in until you tick **Allow orders from outside**.
+
+- **Approval.** By default a LIVE order from outside waits until you press **Approve**, in the app or on the Telegram message (when Telegram control is on). Paper orders go at once. Not approved within the time you set (5 minutes by default), it lapses and nothing is sent. You can make every order wait, or none.
+- **Orders a minute.** One source (one key, one webhook, one script) may send at most this many orders a minute, so a script stuck in a loop is stopped after a few orders.
+- **Python scripts.** Press **New script** (it starts with an example) or **Upload .py file**. In the script, `from desk.sdk import TradeSetu`, then `desk = TradeSetu()`, `desk.quote("NSE:TCS")`, `desk.candles("NSE:TCS", "5m")`, `desk.buy("NSE:TCS", 1, product="MIS")`, `desk.sell(...)`, `desk.positions()`. Orders are paper unless you write `mode="live"` and tick **May place LIVE orders** for that script. Start and stop it by hand, or set a schedule (IST, chosen weekdays, trading days only). `print()` goes to its **Log**. Secrets you add reach the script as environment variables and are kept encrypted.
+  - A script gets no broker keys, but it is still code running on your computer: run only code you have read.
+  - The desktop app runs scripts on its own bundled Python: they can import pandas, numpy and httpx, not packages from pip.
+  - On a hosted server scripts are off unless whoever runs the server sets `DESK_ALLOW_SCRIPTS=1`. The phone app shows and controls scripts that run on the server or desktop it is connected to.
+- **API keys.** For programs on your side. A key is shown once; copy it then. Send it in the `X-API-Key` header to `/api/v1/` (ping, quote, candles, positions, funds, orders, order). A key is paper only unless you tick **May place LIVE orders**.
+- **Webhooks.** Each webhook has a secret URL: paste it into the TradingView alert's Webhook URL, or ChartInk's. The webhook fixes the account (paper or live), product and quantity (or an amount in rupees per order). TradingView message: `{"action": "{{strategy.order.action}}", "symbol": "{{ticker}}", "exchange": "NSE"}`. ChartInk sends its stocks; each gets the action you chose (Buy, Sell, Short, Cover). The same alert again within 30 seconds is ignored. Webhooks need TradeSetu reachable from the internet, so they work with the hosted desk, not the desktop app alone.
+
 ## 9. Trade: orders, GTT, Kite
 
 ![Trade section](img/15-trade.png)

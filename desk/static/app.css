@@ -541,3 +541,15 @@ dialog#disclaimer-dialog::backdrop { background: rgba(8, 11, 18, .7); }
 .habit-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .habit-pnl { margin-left: auto; font-weight: 600; white-space: nowrap; }
 .habit-text { margin-top: 4px; }
+
+/* Automation: the Python script editor */
+#automation-root textarea.code { width: 100%; box-sizing: border-box; min-height: 340px; font: 13px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; tab-size: 4; white-space: pre; overflow: auto; background: var(--surface-2); color: inherit; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
+#automation-root code.wrap { word-break: break-all; font-size: 12px; }
+#automation-root #auto-log { max-height: 360px; }
+#automation-root .secret input { min-width: 160px; }
+@media (max-width: 700px) {
+  #automation-root table, #automation-root tbody, #automation-root tr, #automation-root td { display: block; width: auto; }
+  #automation-root thead { display: none; }
+  #automation-root tr { padding: 8px 0; border-bottom: 1px solid var(--line); }
+  #automation-root td { border: 0; padding: 2px 0; text-align: left; }
+}

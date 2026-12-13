@@ -203,6 +203,15 @@
     if (name === "scanner") refreshScanner();
     showChartDesk(name === "charts");
     showScalper(name === "scalper");
+    showAutomation(name === "automation");
+  }
+
+  // Automation (API keys, webhooks, approvals, Python scripts) lives in static/automation.js, loaded on first use.
+  const automationTab = { mod: null };
+  function showAutomation(on) {
+    if (!on) { if (automationTab.mod) automationTab.mod.hide(); return; }
+    import("/static/automation.js").then((mod) => { automationTab.mod = mod; return mod.mount($("#automation-root")); })
+      .catch((err) => { $("#automation-root").replaceChildren(h("div", { class: "error", text: "Automation did not load: " + err.message })); });
   }
 
   // Pro Scalper lives in its own file (static/scalper.js), loaded the first time its tab opens. Leaving the tab
