@@ -50,16 +50,20 @@ def resample(frame: pd.DataFrame, minutes: int) -> pd.DataFrame:
     """
     if frame.empty or minutes <= 1:
         return frame
-    index = frame.index
+    stamp = bucket_starts(frame.index, minutes)
+    how = {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}
+    how.update({c: "last" for c in frame.columns if c not in how})
+    out = frame.groupby(pd.DatetimeIndex(stamp, name=frame.index.name)).agg(how)
+    return out[list(frame.columns)]
+
+
+def bucket_starts(index: pd.DatetimeIndex, minutes: int) -> pd.DatetimeIndex:
+    """The start of the ``minutes``-long candle each intraday bar falls in, aligned as ``resample`` aligns them."""
     day = index.normalize()
     clock = pd.Series(index - day, index=index)
     anchor = clock.groupby(day).transform("min").clip(upper=SESSION_OPEN)
     step = pd.Timedelta(minutes=minutes)
-    stamp = day + anchor.to_numpy() + ((clock - anchor) // step).to_numpy() * step
-    how = {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}
-    how.update({c: "last" for c in frame.columns if c not in how})
-    out = frame.groupby(pd.DatetimeIndex(stamp, name=index.name)).agg(how)
-    return out[list(frame.columns)]
+    return pd.DatetimeIndex(day + anchor.to_numpy() + ((clock - anchor) // step).to_numpy() * step)
 
 
 class NoData(Exception):

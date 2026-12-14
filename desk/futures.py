@@ -110,10 +110,13 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
     params.validate()
     stamps = bars.index
     opens, highs, lows, closes = (bars[c].to_numpy(float) for c in ("Open", "High", "Low", "Close"))
+    two_sided = bool(signal.attrs.get("two_sided"))
     raw = signal.reindex(stamps).fillna(0).astype(int).to_numpy()
     # Nothing is shorted before the strategy has said anything (its indicators are still warming up).
     started = np.maximum.accumulate(raw > 0)
-    if direction == "long":
+    if two_sided:            # the strategy's own Sell-short rules decide the shorts
+        want = np.where(raw > 0, 1 if direction != "short" else 0, np.where(raw < 0, -1 if direction != "long" else 0, 0))
+    elif direction == "long":
         want = np.where(raw > 0, 1, 0)
     elif direction == "short":
         want = np.where((raw == 0) & started, -1, 0)

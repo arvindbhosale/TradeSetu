@@ -242,6 +242,7 @@ class Operand:
     history_days: int = 0    # calendar days of intraday history it needs before it has a value
     intraday: bool = False   # only means something on intraday candles (time of day, VWAP)
     kind: str = "number"     # what the right side of a rule takes: a number, a time (HH:MM) or weekdays
+    group: str = ""          # where the rule builder lists it: "levels" for support and resistance
 
 
 def _p(name, label, default, lo, hi, integer=True):
@@ -265,6 +266,41 @@ def _pivot_operands() -> list:
                                lambda b, freq=freq, level=level: period_pivots(b, freq)[level],
                                history_days=_PIVOT_HISTORY[freq]))
     return out
+
+def _level_operands() -> list:
+    """Support and resistance levels (desk/levels.py)."""
+    from . import levels as lv
+    width = _p("width", "Candles each side", 3, 1, 20)
+    zone = (width, _p("lookback", "Look back (candles)", 200, 20, 2000), _p("tolerance", "Group within (× ATR)", 0.5, 0.05, 5, False),
+            _p("touches", "Swings needed", 2, 1, 10))
+    step = _p("step", "Step", 100.0, 0.05, 100000, False)
+    lvl = {"group": "levels"}
+    return [
+        Operand("swing_high", "Swing high (last)", (width,), lv.swing_high, **lvl),
+        Operand("swing_low", "Swing low (last)", (width,), lv.swing_low, **lvl),
+        Operand("zone_res", "Resistance zone (nearest above)", zone,
+                lambda b, width, lookback, tolerance, touches: lv.zones(b, width, lookback, tolerance, touches, True), **lvl),
+        Operand("zone_sup", "Support zone (nearest below)", zone,
+                lambda b, width, lookback, tolerance, touches: lv.zones(b, width, lookback, tolerance, touches, False), **lvl),
+        Operand("prev_day_high", "Previous day high", (), lambda b: lv.previous_period(b, "D", "High"), history_days=5, **lvl),
+        Operand("prev_day_low", "Previous day low", (), lambda b: lv.previous_period(b, "D", "Low"), history_days=5, **lvl),
+        Operand("prev_day_close", "Previous day close", (), lambda b: lv.previous_period(b, "D", "Close"), history_days=5, **lvl),
+        Operand("prev_week_high", "Previous week high", (), lambda b: lv.previous_period(b, "W", "High"), history_days=14, **lvl),
+        Operand("prev_week_low", "Previous week low", (), lambda b: lv.previous_period(b, "W", "Low"), history_days=14, **lvl),
+        Operand("prev_month_high", "Previous month high", (), lambda b: lv.previous_period(b, "M", "High"), history_days=62, **lvl),
+        Operand("prev_month_low", "Previous month low", (), lambda b: lv.previous_period(b, "M", "Low"), history_days=62, **lvl),
+        Operand("day_high", "Today's high so far", (), lambda b: lv.day_so_far(b, "High"), intraday=True, **lvl),
+        Operand("day_low", "Today's low so far", (), lambda b: lv.day_so_far(b, "Low"), intraday=True, **lvl),
+        Operand("or_high", "Opening range high", (_p("minutes", "First minutes", 15, 1, 180),),
+                lambda b, minutes: lv.opening_range(b, minutes, "High"), intraday=True, **lvl),
+        Operand("or_low", "Opening range low", (_p("minutes", "First minutes", 15, 1, 180),),
+                lambda b, minutes: lv.opening_range(b, minutes, "Low"), intraday=True, **lvl),
+        Operand("round_above", "Round number above", (step,), lambda b, step: lv.round_level(b, step, True), **lvl),
+        Operand("round_below", "Round number below", (step,), lambda b, step: lv.round_level(b, step, False), **lvl),
+        Operand("structure_trend", "Structure trend (+1 up, −1 down)", (_p("width", "Candles each side", 3, 1, 10),),
+                lv.structure_trend, overlay=False),
+    ]
+
 
 OPERANDS: dict[str, Operand] = {o.key: o for o in (
     Operand("close", "Close price", (), lambda b: b["Close"]),
@@ -307,6 +343,9 @@ OPERANDS: dict[str, Operand] = {o.key: o for o in (
     Operand("weekday", "Day of week", (), day_of_week, overlay=False, kind="weekday"),
     # "Candle pattern is one of Hammer, Morning Star": true on the candle the pattern closes on.
     Operand("pattern", "Candle pattern", (), candle_patterns, overlay=False, kind="pattern"),
+    # "Price (this candle) bounces up from Support zone": price action against a level (desk/custom.py PA_OPS).
+    Operand("candle", "Price (this candle)", (), lambda b: b["Close"], overlay=False, kind="candle"),
+    *_level_operands(),
 )}
 
 
@@ -334,6 +373,6 @@ def compute(bars: pd.DataFrame, key: str, params: dict | None = None) -> pd.Seri
 
 
 def describe() -> list[dict]:
-    return [{"key": o.key, "label": o.label, "overlay": o.overlay, "intraday": o.intraday, "kind": o.kind,
+    return [{"key": o.key, "label": o.label, "overlay": o.overlay, "intraday": o.intraday, "kind": o.kind, "group": o.group,
              "params": [{"name": n, "label": lab, "default": d, "minimum": lo, "maximum": hi, "integer": i}
                         for n, lab, d, lo, hi, i in o.params]} for o in OPERANDS.values()]

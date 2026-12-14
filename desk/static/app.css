@@ -148,6 +148,11 @@ td input[type=number] { width: 76px; min-width: 0; padding: 4px 6px; text-align:
 .rule select, .rule input { min-width: 0; } .rule input[type=number] { width: 84px; }
 .rulegroup { border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-bottom: 10px; background: var(--surface-2); }
 .rulegroup h3 { display: flex; gap: 10px; align-items: center; }
+.rule-sub { border-left: 3px solid var(--line-strong); padding: 6px 0 2px 10px; margin: 6px 0 8px; }
+.rule .more { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; flex-basis: 100%; padding-left: 12px; } .rule .more[hidden] { display: none; } .rule label.inline { display: inline-flex; gap: 4px; align-items: center; font-size: 12.5px; }
+.rule button.link { padding: 2px 6px; }
+.rule select { width: auto; max-width: 100%; } .rule-list > .rule { border-bottom: 1px dashed var(--line); padding-bottom: 6px; }
+.rule .operand { flex-wrap: wrap; } .rule .more input[type=number] { width: 64px; } .plan .row { align-items: flex-end; } #strategy-plan summary { cursor: pointer; }
 
 /* Sector board */
 .board-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 14px; flex-wrap: wrap; margin-bottom: 12px; }

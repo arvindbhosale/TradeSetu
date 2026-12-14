@@ -97,7 +97,7 @@ function build(host) {
       h("span", { class: "lbl", text: "Strategy" }),
       h("div", { class: "seg small", id: "ps-strat" },
         h("button", { type: "button", "data-strat": "none", text: "None" }), h("button", { type: "button", "data-strat": "pdb", text: "Previous Day Breakout" }),
-        h("button", { type: "button", "data-strat": "er", text: "EMA Retest" })),
+        h("button", { type: "button", "data-strat": "er", text: "EMA Retest" }), h("button", { type: "button", "data-strat": "rs", text: "My strategy" })),
       h("span", { class: "pill", id: "ps-stream", text: "Connecting…" }),
       h("span", { class: "pill ps-desk-only", id: "ps-clock" }),
       h("button", { type: "button", id: "ps-arm", class: "primary" }),
@@ -117,6 +117,7 @@ function build(host) {
       h("aside", { class: "ps-panel" },
         h("div", { class: "ps-box ps-pdb", id: "ps-pdb", hidden: true }),
         h("div", { class: "ps-box ps-pdb", id: "ps-er", hidden: true }),
+        h("div", { class: "ps-box ps-pdb", id: "ps-rs", hidden: true }),
         h("div", { class: "ps-box" },
           h("div", { class: "row between" }, h("span", { class: "lbl", text: "Expiry" }), h("select", { id: "ps-expiry", "aria-label": "Expiry" })),
           leg("ce"), leg("pe"),
@@ -197,6 +198,7 @@ function wire() {
     if (d.strat) setStrategy(d.strat);
     else if (d.pdb) pdbAction(d.pdb);
     else if (d.er) erAction(d.er);
+    else if (d.rs) rsAction(d.rs);
     else if (d.under) setUnder(d.under);
     else if (d.tf) { S.tf = d.tf; store("tf", S.tf); loadChart(); paintSegs(); }
     else if (d.on) { S.chartOn = d.on; loadChart(); paintSegs(); }
@@ -800,7 +802,7 @@ function onKey(e) {
 export function modeChanged(mode) {
   if (mode === S.mode) return;
   S.mode = mode; S.view = null; positionsSig = ""; /** @type {any} */ (paintView).sig = "";
-  if (S.host) { paintSegs(); loadView(); ticket(); loadPdb(); loadEr(); }
+  if (S.host) { paintSegs(); loadView(); ticket(); loadPdb(); loadEr(); loadRs(); }
 }
 function setUnder(name) {
   S.under = name; store("under", name); S.expiry = ""; S.chain = null; S.spot = null;
@@ -813,7 +815,7 @@ function paintSegs() {
   S.host.querySelectorAll("[data-under]").forEach((b) => b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.under === S.under)));
   S.host.querySelectorAll("[data-tf]").forEach((b) => b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.tf === S.tf)));
   S.host.querySelectorAll("[data-on]").forEach((b) => b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.on === S.chartOn)));
-  const strat = S.pdb && S.pdb.settings.enabled ? "pdb" : S.er && S.er.settings.enabled ? "er" : "none";
+  const strat = S.pdb && S.pdb.settings.enabled ? "pdb" : S.er && S.er.settings.enabled ? "er" : S.rs && S.rs.settings.enabled ? "rs" : "none";
   S.host.querySelectorAll("[data-strat]").forEach((b) => b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.strat === strat)));
   S.host.querySelectorAll("[data-unit]").forEach((b) => b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.unit === S.unit)));
   ["ce", "pe"].forEach((k) => S.host && S.host.querySelectorAll(`[data-follow="${k}"] button`).forEach((b) =>
@@ -1149,9 +1151,21 @@ async function setStrategy(which) {
   try {
     await api("/scalper/prevday", { method: "PUT", body: { enabled: which === "pdb" } });
     await api("/scalper/emaretest", { method: "PUT", body: { enabled: which === "er" } });
+    if (which === "rs" && !(S.rs && S.rs.settings.strategy)) {
+      await loadRs();
+      const first = S.rs && S.rs.strategies && S.rs.strategies[0];
+      if (!first) throw new Error("Build a strategy on the Strategies tab first.");
+      await api("/scalper/rules", { method: "PUT", body: { strategy: first.key } });
+    }
+    await api("/scalper/rules", { method: "PUT", body: { enabled: which === "rs" } });
   } catch (err) { toast(err.message, "bad"); }
   if (which === "pdb" && S.under !== "NIFTY") setUnder("NIFTY");
-  await Promise.all([loadPdb(), loadEr()]);
+  await Promise.all([loadPdb(), loadEr(), loadRs()]);
+  if (which === "rs" && S.rs) {
+    const u = S.rs.settings.underlying, tf = S.rs.settings.timeframe;
+    if (u && S.under !== u) setUnder(u);
+    if (tf && TFS.some(([v]) => v === tf) && S.tf !== tf) { S.tf = tf; store("tf", S.tf); loadChart(); paintSegs(); }
+  }
   const under = S.er && S.er.settings.underlying;
   if (which === "er") {
     if (under && S.under !== under) setUnder(under);
@@ -1449,6 +1463,134 @@ function erAdvanced() {
   });
 }
 
+// -- My strategy: a strategy from the builder on index options (desk/rulewatch.py) -----------------------------------------
+
+async function loadRs() {
+  if (!S.shown || S.rsBusy) return;
+  S.rsBusy = true;
+  try { S.rs = await api("/scalper/rules?mode=" + S.mode); } catch (err) { S.rs = { error: err.message, settings: (S.rs && S.rs.settings) || { enabled: false } }; }
+  S.rsBusy = false;
+  const v = S.rs, p = v.pending;
+  if (v.ready && p && v.settings.when !== "show" && S.rsSeen !== p.signal) {
+    toast(`My strategy: entry due, buy ${p.side > 0 ? "CE" : "PE"} (signal ${p.signal}). See the card on the right.`, "good");
+    S.rsSeen = p.signal;
+  }
+  paintRs(); paintSegs();
+}
+
+async function saveRs(body, done) {
+  try { await api("/scalper/rules", { method: "PUT", body }); if (done) toast(done, "good"); } catch (err) { toast(err.message, "bad"); }
+  await loadRs();
+}
+
+async function rsAction(what) {
+  const v = S.rs;
+  if (!v) return;
+  const p = v.pending;
+  if (what === "skip") { if (p) await act("/scalper/rules/skip", { signal: p.signal }, "Skipped this signal."); loadRs(); return; }
+  if (what === "advanced") { rsAdvanced(); return; }
+  if (what.startsWith("when:")) {
+    const when = what.slice(5);
+    if (when === "auto" && S.mode === "live" && !v.settings.live_auto) {
+      if (!window.confirm("Place LIVE trades by itself with real money, whenever this strategy's entry is due? Pro Scalper's daily loss limit and lots cap still apply. You can switch it off here at any time.")) return;
+      await saveRs({ when, live_auto: true }, "Live trades will be placed by itself.");
+      return;
+    }
+    saveRs({ when }); return;
+  }
+  if (what === "live_off") { saveRs({ live_auto: false }, "Live trades are no longer placed by itself."); return; }
+  if (what.startsWith("under:")) { await saveRs({ underlying: what.slice(6) }); if (S.under !== what.slice(6)) setUnder(what.slice(6)); return; }
+  if (what.startsWith("offset:")) { saveRs({ offset: Number(what.slice(7)) }); return; }
+  if (what.startsWith("lots:")) { saveRs({ lots: Math.max(1, Math.min(50, v.settings.lots + Number(what.slice(5)))) }); return; }
+  if (what !== "buy") return;
+  const plan = v.plan;
+  if (!plan || !p) { toast("No entry is due now.", "bad"); return; }
+  if (!S.view || !S.view.armed) { toast(`Arm Pro Scalper for ${S.mode} trading first (the button at the top).`, "bad"); return; }
+  if (S.view.prefs.confirm_orders) {
+    const ok = await confirmOrder({ mode: S.mode, kind: plan.option.toLowerCase(), key: plan.key, action: "buy", lots: v.settings.lots, spot_key: plan.spot_key });
+    if (!ok) return;
+  }
+  try {
+    const out = await api("/scalper/rules/take", { method: "POST", body: { mode: S.mode, signal: p.signal, lots: v.settings.lots } });
+    if (out.position) toast(`Bought ${out.position.quantity} ${out.position.tradingsymbol} at ${f2(out.position.avg)}.`, "good");
+    else if (out.working) toast(`Buying ${out.working.quantity} ${out.working.tradingsymbol} at ${f2(out.working.price)}…`);
+  } catch (err) { toast(err.message, "bad"); }
+  loadView(); loadRs();
+}
+
+function paintRs() {
+  const box = $("#ps-rs"), v = S.rs;
+  if (!box) return;
+  box.hidden = !(v && v.settings && v.settings.enabled);
+  if (box.hidden) { box.replaceChildren(); return; }
+  const st = v.settings, today = v.today, p = v.pending, plan = v.plan, under = st.underlying;
+  const parts = [];
+  if (S.under !== under) parts.push(h("div", { class: "ps-banner warn", text: `My strategy is set to ${under}. Pick ${under} above to trade it.` }));
+  if (v.error) parts.push(h("div", { class: "ps-banner bad", text: v.error }));
+  const name = (today && today.name) || ((v.strategies || []).find((s) => s.key === st.strategy) || {}).name || "My strategy";
+  const mark = p && v.marks && v.marks[p.signal];
+  const how = (x) => (x.kind === "next_open" ? "at the next open" : x.kind === "stop" ? `${x.side > 0 ? "above" : "below"} ${f2(x.level)}` : `${x.side > 0 ? "at or under" : "at or over"} ${f2(x.level)}`);
+  if (v.positions && v.positions.length) {
+    const q = v.positions[0];
+    parts.push(h("div", { class: "ps-pdb-head" }, h("b", { text: "In a trade" }), h("span", { class: "ps-tag up", text: "OPEN" })),
+      h("p", { class: "muted", text: `${q.tradingsymbol || ""} (${q.mode}). Stoploss and target on the index are in the position below; the strategy's exit rules are read on each finished ${st.timeframe} candle. One trade at a time.` }));
+  } else if (p && v.ready && plan) {
+    const pts = (a, b) => `${Math.abs(a - b).toFixed(0)} pts`;
+    parts.push(h("div", { class: "ps-pdb-head" }, h("b", { text: "Entry due" }), h("span", { class: "ps-tag up", text: `BUY ${plan.option}` })),
+      h("p", { class: "muted", text: `${name}: ${p.side > 0 ? "Buy" : "Sell-short"} signal on the ${p.signal.slice(11)} candle, entry ${how(p)}.` }),
+      h("div", { class: "ps-pdb-kv num" },
+        h("div", {}, h("span", { text: "Strike" }), h("b", { text: `${under} ${nf0.format(plan.strike)} ${plan.option}` })),
+        h("div", {}, h("span", { text: "Premium · bid / ask" }), h("b", { text: `${f2(plan.ltp)} · ${f2(plan.bid)} / ${f2(plan.ask)}` })),
+        h("div", {}, h("span", { text: `Stoploss on ${under}` }), h("b", { class: "down" }, plan.stop == null ? "none" : f2(plan.stop), plan.stop == null ? null : h("small", { text: ` (${pts(plan.stop, plan.spot)})` }))),
+        h("div", {}, h("span", { text: `Target on ${under}` }), h("b", { class: "up" }, plan.target == null ? "none" : f2(plan.target), plan.target == null ? null : h("small", { text: ` (${pts(plan.target, plan.spot)})` }))),
+        h("div", {}, h("span", { text: "Lots" }), h("div", { class: "ps-step" }, h("button", { type: "button", "data-rs": "lots:-1", text: "−" }),
+          h("span", { class: "num", text: `${st.lots} lot${st.lots === 1 ? "" : "s"}` }), h("button", { type: "button", "data-rs": "lots:1", text: "+" })))),
+      h("div", { class: "ps-act" }, h("button", { type: "button", class: "ps-buy", "data-rs": "buy", text: `Buy ${nf0.format(plan.strike)} ${plan.option}` }),
+        h("button", { type: "button", "data-rs": "skip", style: "flex:0 0 auto", text: "Skip" })));
+  } else if (p && v.ready && v.plan_error) {
+    parts.push(h("div", { class: "ps-pdb-head" }, h("b", { text: "Entry due" })), h("div", { class: "ps-banner bad", text: v.plan_error }));
+  } else if (p && mark) {
+    parts.push(h("div", { class: "ps-pdb-head" }, h("b", { text: name }), h("span", { class: "ps-tag", text: mark.what === "skipped" ? "SKIPPED" : mark.what === "bought" ? "TAKEN" : "NOT PLACED" })),
+      h("p", { class: "muted", text: mark.what === "refused" ? `The ${p.signal.slice(11)} signal was not placed: ${mark.why}` : `The ${p.signal.slice(11)} signal is ${mark.what}.` }));
+  } else if (p) {
+    parts.push(h("div", { class: "ps-pdb-head" }, h("b", { text: name }), h("span", { class: "ps-tag", text: `WAITING · ${p.side > 0 ? "CE" : "PE"}` })),
+      h("p", { class: "muted", text: `${p.side > 0 ? "Buy" : "Sell-short"} signal on the ${p.signal.slice(11)} candle: entry ${how(p)} (${p.left} candle${p.left === 1 ? "" : "s"} left). Now ${f2(v.spot)}.` }));
+  } else if (today) {
+    parts.push(h("div", { class: "ps-pdb-head" }, h("b", { text: name }), h("span", { class: "ps-tag", text: "WATCHING" })),
+      h("p", { class: "muted", text: today.sim_open ? "The backtest would still be in a trade from an earlier signal: waiting for it to end, as Backtest does." : `Watching ${st.timeframe} candles (last finished ${today.bar.slice(11)}). ${today.text}` }));
+  }
+  parts.push(h("div", { class: "ps-pdb-how" },
+    h("div", { class: "row between" }, h("span", { class: "lbl", text: "How it trades" }), h("button", { type: "button", class: "link", "data-rs": "advanced", text: "Strategy and times…" })),
+    h("div", { class: "row" }, ...(v.underlyings || ["NIFTY", "BANKNIFTY"]).map((u) =>
+      h("button", { type: "button", class: "ps-chk", "data-rs": "under:" + u, "aria-pressed": String(under === u), text: u }))),
+    h("div", { class: "row between", style: "margin-top:6px" }, h("span", { class: "muted", text: "Strike" }),
+      h("div", { class: "seg small" }, ...ER_OFFSETS.map(([k, t]) => h("button", { type: "button", "data-rs": "offset:" + k, "aria-pressed": String(st.offset === k), text: t })))),
+    h("div", { class: "row between", style: "margin-top:6px" }, h("span", { class: "muted", text: "When the entry is due" }),
+      h("div", { class: "seg small" }, ...[["show", "Only show"], ["ask", "Ask me"], ["auto", "Place by itself"]].map(([k, t]) => h("button", { type: "button", "data-rs": "when:" + k, "aria-pressed": String(st.when === k), text: t })))),
+    st.live_auto ? h("div", { class: "ps-banner warn" }, "Live trades are placed by itself when Pro Scalper is armed for live. ", h("button", { type: "button", class: "link", "data-rs": "live_off", text: "Switch off" })) : null,
+    h("p", { class: "hint", text: `Buy side buys a CE, Sell-short side buys a PE. ${st.timeframe} candles, entries ${st.start}–${st.last_entry}, out by ${st.square_off}. Same signals and levels as Backtest on the index. Test it there first.` })));
+  box.replaceChildren(...parts.filter(Boolean));
+}
+
+function rsAdvanced() {
+  const v = S.rs;
+  if (!v) return;
+  const st = v.settings;
+  const time = (name, label) => h("label", {}, label, h("input", { type: "time", name, value: st[name], min: "09:15", max: "15:30" }));
+  const pick = (name, label, options) => h("label", {}, label, h("select", { name }, options.map(([k, t]) => h("option", { value: k, text: t, selected: String(st[name]) === k }))));
+  const form = h("form", { method: "dialog" },
+    (v.strategies || []).length ? null : h("p", { class: "hint warn", text: "Build a strategy on the Strategies tab first." }),
+    h("div", { class: "grid2" },
+      pick("strategy", "Strategy", (v.strategies || []).map((s) => [s.key, s.name + (s.shorts ? " (Buy + Sell short)" : "")])),
+      pick("timeframe", "Candle size", (v.timeframes || []).map((k) => [k, k])),
+      time("start", "Entries from"), time("last_entry", "No new entry from"), time("square_off", "Square off at")));
+  dialog("My strategy settings", [form], "Save", true).then((ok) => {
+    if (!ok) return;
+    const f = /** @type {any} */ (form);
+    saveRs({ strategy: f.strategy.value, timeframe: f.timeframe.value, start: f.start.value, last_entry: f.last_entry.value, square_off: f.square_off.value }, "Saved.");
+  });
+}
+
 // -- the tab's life -------------------------------------------------------------------------------------------------------
 
 /** First open: build the screen and load it. */
@@ -1462,7 +1604,7 @@ export async function mount(host, mode = "paper") {
   paintSegs(); paintInputs();
   show();
   await loadUnderlyings();
-  await Promise.all([loadView(), loadChain(true), loadPdb(), loadEr()]);
+  await Promise.all([loadView(), loadChain(true), loadPdb(), loadEr(), loadRs()]);
 }
 
 export function show() {
@@ -1473,6 +1615,7 @@ export function show() {
   S.timers.push(setInterval(pollPrices, 3000));
   S.timers.push(setInterval(() => { if (!document.hidden) loadPdb(); }, 15000));
   S.timers.push(setInterval(() => { if (!document.hidden) loadEr(); }, 5000));
+  S.timers.push(setInterval(() => { if (!document.hidden) loadRs(); }, 5000));
   if (S.chain) loadChart();
   loadView();
 }

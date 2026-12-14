@@ -1123,15 +1123,23 @@ class FnoAlgoEngine:
     def _read_signal(self, algo: dict, bars: pd.DataFrame, today: str, bar: str) -> int:
         strategy = self.library.strategy(algo["strategy"])
         try:
-            positions = strategy.positions(bars, algo["params"]).fillna(0).astype(int)
+            raw = strategy.signal(bars, algo["params"])
+            two_sided = bool(raw.attrs.get("two_sided"))
+            positions = raw.fillna(0).astype(int)
         except ValueError as exc:
             raise AlgoError(f"Strategy error: {exc}") from None
         long, started = int(positions.iloc[-1]) > 0, bool((positions > 0).any())
+        short = int(positions.iloc[-1]) < 0
         bias = (algo.get("bias") or optstrat.STRUCTURES.get(algo["structure"], {}).get("bias")
                 if algo["kind"] == "structure" else None)
-        if algo["kind"] == "futures":
+        if algo["kind"] == "futures" and two_sided:      # the strategy's own Sell-short rules decide the shorts
+            want = {"long": 1 if long else 0, "short": -1 if short else 0,
+                    "both": 1 if long else (-1 if short else 0)}[algo["direction"]]
+        elif algo["kind"] == "futures":
             want = {"long": 1 if long else 0, "short": -1 if not long and started else 0,
                     "both": 1 if long else (-1 if started else 0)}[algo["direction"]]
+        elif two_sided:
+            want = (1 if short else 0) if bias == "bear" else (1 if long else 0)
         elif bias == "bear":
             want = 1 if not long and started else 0          # a bearish structure is on while the strategy is flat
         else:

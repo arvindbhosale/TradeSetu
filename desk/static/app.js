@@ -1126,6 +1126,8 @@
         { label: "Result in R", num: true, get: (t) => (t.r_multiple == null ? "–" : (t.r_multiple > 0 ? "+" : "") + t.r_multiple.toFixed(2) + "R"), tone: (t) => tone(t.pnl) }] : []),
       ...(r.mother ? [{ label: "Buy / Sell", get: (t) => (t.side === "SHORT" ? "Sell" : "Buy"), tone: (t) => (t.side === "SHORT" ? -1 : 1) },
         { label: "Mother candle", get: (t) => `${t.mother} (₹${inr2.format(t.mother_low)}–₹${inr2.format(t.mother_high)})` }] : []),
+      ...(r.plan ? [{ label: "Buy / Sell short", get: (t) => (t.side === "SHORT" ? "Sell short" : "Buy"), tone: (t) => (t.side === "SHORT" ? -1 : 1) },
+        { label: "Signal", get: (t) => t.signal }] : []),
       { label: "Entry", get: (t) => t.entry_date + (t.reentry ? " (re-entry)" : "") }, { label: "Exit", get: (t) => t.exit_date || "open" },
       { label: "Qty", num: true, get: (t) => inr.format(t.quantity) },
       { label: r.structure ? "Net credit (+) / debit (−) per unit" : "Entry ₹", num: true, get: (t) => inr2.format(t.entry_price) },
@@ -1133,6 +1135,10 @@
       { label: "Net P&L", num: true, get: (t) => rupees(t.pnl), tone: (t) => tone(t.pnl) },
       { label: "Return", num: true, get: (t) => pct(t.return_pct), tone: (t) => tone(t.pnl) },
       ...(r.trades.some((t) => t.worst_pct != null) ? [{ label: "Lowest / highest", num: true, get: (t) => `${pct(t.worst_pct, false)} / ${pct(t.best_pct)}` }] : []),
+      ...(r.plan ? [{ label: "Stoploss ₹", num: true, get: (t) => (t.stop == null ? "none" : inr2.format(t.stop)) },
+        { label: "Target ₹", num: true, get: (t) => (t.target == null ? "none" : inr2.format(t.target)) },
+        { label: "Result in R", num: true, get: (t) => (t.r_multiple == null ? "–" : (t.r_multiple > 0 ? "+" : "") + t.r_multiple.toFixed(2) + "R"), tone: (t) => tone(t.pnl) },
+        { label: "Filled", get: (t) => t.how }] : []),
       ...(r.mother ? [{ label: "Stoploss ₹", num: true, get: (t) => inr2.format(t.stop) },
         { label: "Target ₹", num: true, get: (t) => (t.target == null ? "none" : inr2.format(t.target)) },
         { label: "Result in R", num: true, get: (t) => (t.r_multiple == null ? "–" : (t.r_multiple > 0 ? "+" : "") + t.r_multiple.toFixed(2) + "R"), tone: (t) => tone(t.pnl) },
@@ -1173,6 +1179,7 @@
 
   // Mother candle breakout: how many setups formed, which were traded, and why the rest were not.
   function renderMother(r) {
+    if (r.plan && !r.mother) { renderPlan(r); return; }
     const panel = $("#bt-mother"), x = r.mother;
     panel.hidden = !x;
     if (!x) { panel.replaceChildren(); return; }
@@ -1188,6 +1195,19 @@
     ].filter(Boolean);
     panel.replaceChildren(h("h3", { text: "Mother candle breakouts" }), h("p", { class: "hint", text: x.rules + "." }),
       h("ul", {}, lines.map((t) => h("li", { text: t }))));
+  }
+
+  // A builder strategy with an entry/exit plan: signals, orders, skips and the stoploss-first assumption.
+  function renderPlan(r) {
+    const panel = $("#bt-mother"), x = r.plan;
+    panel.hidden = !x;
+    if (!x) { panel.replaceChildren(); return; }
+    const skipped = Object.entries(x.skipped || {}).map(([why, n]) => `${n} ${why}`);
+    const lines = [
+      `${x.signals} signal${x.signals === 1 ? "" : "s"}; ${x.orders ? `${x.orders} order${x.orders === 1 ? "" : "s"} at a level; ` : ""}${x.long_trades} buy and ${x.short_trades} sell-short trades closed.`,
+      x.average_r == null ? null : `Average closed trade: ${x.average_r > 0 ? "+" : ""}${x.average_r.toFixed(2)}R, where 1R is the planned loss from the entry to the stoploss (charges included).`,
+      skipped.length ? `Not taken: ${skipped.join(", ")}.` : null, ...(x.notes || [])].filter(Boolean);
+    panel.replaceChildren(h("h3", { text: "Entry and exit plan" }), h("p", { class: "hint", text: x.rules }), h("ul", {}, lines.map((t) => h("li", { text: t }))));
   }
 
   // Previous Day Breakout: the result by year, by setup and by strike row.
@@ -5865,42 +5885,74 @@
     } catch (err) { showError("#tax-error", err); } finally { busy(button, false); }
   });
 
-  // -- strategy builder ---------------------------------------------------------------
+  // -- strategy builder ---------------------------------------------------------------------------------------------
+  // Rules compare an indicator with another one or a number, or the candle's price action with a level. Every side can
+  // read a bigger timeframe (its last finished candle), look back N candles, and carry simple maths: under "More".
 
   const builder = { editing: null };
+  const operandOf = (key) => state.app.indicators.find((o) => o.key === key) || {};
 
-  function operandControls(side, allowNumber) {
-    const wrap = h("span", { class: "rule" });
+  function operandControls(side, allowNumber, levelsOnly) {
+    const wrap = h("span", { class: "rule operand" });
     const select = h("select", { "aria-label": "Indicator" });
     if (allowNumber) select.append(h("option", { value: "value", text: "a number" }));
-    const group = (label, items) => h("optgroup", { label }, items.map((o) => h("option", { value: o.key, text: o.label })));
+    const group = (label, items) => (items.length ? h("optgroup", { label }, items.map((o) => h("option", { value: o.key, text: o.label }))) : null);
     const pivot = (o) => o.key.startsWith("pivot");
     const numbers = state.app.indicators.filter((o) => (o.kind || "number") === "number");
-    select.append(group("Price and price levels", numbers.filter((o) => o.overlay && !pivot(o))),
+    const levels = numbers.filter((o) => o.group === "levels");
+    select.append(...[group("Price", numbers.filter((o) => o.overlay && !pivot(o) && o.group !== "levels")),
+      group("Support and resistance", levels),
       group("Pivots (traditional: daily, weekly, monthly)", numbers.filter(pivot)),
-      group("Oscillators and volume", numbers.filter((o) => !o.overlay)));
-    if (!allowNumber) select.append(group("Time, day and candle pattern", state.app.indicators.filter((o) => (o.kind || "number") !== "number")));
+      levelsOnly ? null : group("Oscillators, trend and volume", numbers.filter((o) => !o.overlay)),
+      allowNumber ? null : group("Price action, time, day and candle pattern", state.app.indicators.filter((o) => (o.kind || "number") !== "number"))].filter(Boolean));
     const extra = h("span", { class: "rule" });
+    const more = h("span", { class: "more", hidden: true });
+    const moreBtn = h("button", { type: "button", class: "link", text: "More", title: "Timeframe, candles ago, maths" });
+    const tfSelect = h("select", { "aria-label": "Timeframe", title: "Read this on a bigger timeframe: its last finished candle" },
+      Object.entries(state.app.rule_timeframes || {}).map(([k, t]) => h("option", { value: k, text: k ? "on " + t : "on this candle size" })));
+    const num = (label, title, value, step) => h("label", { class: "inline", title }, label, h("input", { type: "number", step: step || "any", value: value == null ? "" : value, "aria-label": title }));
+    const ago = num("candles ago", "Look back this many candles (0 = this candle)", side && side.ago ? side.ago : 0, 1);
+    const times = num("×", "Multiply by (1 = as is)", side && side.times != null ? side.times : 1);
+    const plus = num("+", "Add a number (points or price)", side && side.plus ? side.plus : 0);
+    const plusAtr = num("+ ATR ×", "Add this many ATRs (14 candles); use a minus to subtract", side && side.plus_atr ? side.plus_atr : 0);
+    more.append(tfSelect, ago, times, plus, plusAtr);
     const draw = (values) => {
       if (select.value === "value") {
         extra.replaceChildren(h("input", { type: "number", step: "any", "data-role": "value", value: values && values.value != null ? values.value : "", required: true, "aria-label": "Number" }));
+        moreBtn.hidden = true; more.hidden = true;
         return;
       }
-      const operand = state.app.indicators.find((o) => o.key === select.value);
+      const operand = operandOf(select.value), kind = operand.kind || "number";
       extra.replaceChildren(...operand.params.map((p) => h("input", { type: "number", "data-param": p.name, min: p.minimum, max: p.maximum,
-        step: p.integer ? 1 : 0.1, value: values && values.params && values.params[p.name] != null ? values.params[p.name] : p.default, title: p.label, "aria-label": p.label, required: true })));
+        step: p.integer ? 1 : "any", value: values && values.params && values.params[p.name] != null ? values.params[p.name] : p.default, title: p.label, "aria-label": p.label, required: true })));
+      const can = kind === "number" || kind === "pattern";
+      moreBtn.hidden = !can;
+      [ago, times, plus, plusAtr].forEach((el) => { el.hidden = kind !== "number" && !(el === ago && kind === "pattern"); });
+      if (!can) more.hidden = true;
     };
     select.value = side && side.indicator ? side.indicator : (allowNumber ? "value" : "close");
+    tfSelect.value = (side && side.tf) || "";
     select.addEventListener("change", () => draw(null));
+    moreBtn.addEventListener("click", () => { more.hidden = !more.hidden; });
     draw(side);
-    wrap.append(select, extra);
-    wrap.kind = () => ((state.app.indicators.find((o) => o.key === select.value) || {}).kind || "number");
+    if (side && (side.tf || side.ago || (side.times != null && side.times !== 1) || side.plus || side.plus_atr)) more.hidden = false;
+    wrap.append(select, extra, moreBtn, more);
+    wrap.kind = () => (operandOf(select.value).kind || "number");
     wrap.onChange = (fn) => select.addEventListener("change", fn);
     wrap.read = () => {
       if (select.value === "value") return { value: Number($("[data-role=value]", extra).value) };
       const params = {};
       $$("[data-param]", extra).forEach((input) => { params[input.dataset.param] = Number(input.value); });
-      return { indicator: select.value, params };
+      const out = { indicator: select.value, params };
+      if (!moreBtn.hidden) {
+        const v = (label) => Number($("input", label).value || 0);
+        if (tfSelect.value) out.tf = tfSelect.value;
+        if (!ago.hidden && v(ago)) out.ago = v(ago);
+        if (!times.hidden && v(times) && v(times) !== 1) out.times = v(times);
+        if (!plus.hidden && v(plus)) out.plus = v(plus);
+        if (!plusAtr.hidden && v(plusAtr)) out.plus_atr = v(plusAtr);
+      }
+      return out;
     };
     return wrap;
   }
@@ -5912,15 +5964,25 @@
     const left = operandControls(rule && rule.left, false);
     const op = h("select", { "aria-label": "Comparison" });
     const host = h("span", { class: "rule" });
+    const within = h("label", { class: "inline", hidden: true, title: "The break must be within this many candles before the retest" }, "break within",
+      h("input", { type: "number", min: 1, max: 100, step: 1, value: rule && rule.within ? rule.within : 10, "aria-label": "Break within candles" }), "candles");
+    const whenSel = h("select", { "aria-label": "When", title: "Must the rule hold on this candle only, on any of the last N, or on each of the last N?" },
+      Object.entries(state.app.rule_when || { now: "on this candle" }).map(([k, t]) => h("option", { value: k, text: t })));
+    const whenN = h("input", { type: "number", min: 1, max: 100, step: 1, value: rule && rule.when ? rule.when.bars : 3, "aria-label": "Number of candles", hidden: true });
+    whenSel.value = rule && rule.when ? rule.when.mode : "now";
+    const syncWhen = () => { whenN.hidden = whenSel.value === "now"; };
+    whenSel.addEventListener("change", syncWhen); syncWhen();
     let right = null;
+    const syncWithin = () => { within.hidden = !["retests_up", "retests_down"].includes(op.value); };
     const draw = (r) => {
       const kind = left.kind();
       const ops = kind === "time" ? state.app.rule_time_ops : kind === "weekday" || kind === "pattern" ? { is_one_of: state.app.rule_ops.is_one_of }
-        : Object.fromEntries(Object.entries(state.app.rule_ops).filter(([key]) => key !== "is_one_of"));
+        : kind === "candle" ? state.app.rule_pa_ops
+          : Object.fromEntries(Object.entries(state.app.rule_ops).filter(([key]) => key !== "is_one_of"));
       op.replaceChildren(...Object.entries(ops).map(([key, label]) => h("option", { value: key, text: label })));
       if (r && r.op in ops) op.value = r.op;
       if (kind === "time") {
-        const input = h("input", { type: "time", min: "09:00", max: "23:59", required: true, "aria-label": "Time", value: r && r.right && r.right.value != null ? hhmm(r.right.value) : "09:30" });
+        const input = h("input", { type: "time", min: "00:00", max: "23:59", required: true, "aria-label": "Time", value: r && r.right && r.right.value != null ? hhmm(r.right.value) : "09:30" });
         right = h("span", {}, input);
         right.read = () => { const [hh, mm] = input.value.split(":").map(Number); return { value: hh * 100 + mm }; };
       } else if (kind === "pattern") {
@@ -5935,30 +5997,165 @@
         const chosen = r && r.right && r.right.days ? r.right.days : [1, 2, 3, 4, 5];
         right = h("span", { class: "days" }, DAYS.map(([n, label]) => h("label", { class: "check" }, h("input", { type: "checkbox", value: n, checked: chosen.includes(n) }), " " + label)));
         right.read = () => ({ days: $$("input:checked", right).map((c) => Number(c.value)) });
+      } else if (kind === "candle") {
+        right = operandControls(r && r.right && r.right.indicator ? r.right : { indicator: "zone_sup" }, true, true);
       } else {
         right = operandControls(r && r.right && !r.right.days ? r.right : { value: "" }, true);
       }
       host.replaceChildren(right);
+      syncWithin();
     };
     left.onChange(() => draw(null));
+    op.addEventListener("change", syncWithin);
     draw(rule);
-    const row = h("div", { class: "rule" }, left, op, host, h("button", { type: "button", text: "Remove", onclick: () => row.remove() }));
-    row.read = () => ({ left: left.read(), op: op.value, right: right.read() });
+    const row = h("div", { class: "rule" }, left, op, host, within, whenSel, whenN, h("button", { type: "button", text: "Remove", onclick: () => row.remove() }));
+    row.read = () => {
+      const out = { left: left.read(), op: op.value, right: right.read() };
+      if (!within.hidden) out.within = Number($("input", within).value);
+      if (whenSel.value !== "now") out.when = { mode: whenSel.value, bars: Number(whenN.value) };
+      return out;
+    };
     return row;
   }
 
+  // A group of rules: ALL or ANY of them; inside a side, one level of sub-groups ("(A OR B)").
+  function groupEditor(spec, first, nested) {
+    const match = h("select", { "aria-label": "Match" }, [h("option", { value: "all", text: "ALL of these are true" }), h("option", { value: "any", text: "ANY of these is true" })]);
+    match.value = (spec && spec.match) || first;
+    const list = h("div", { class: "rule-list" });
+    const add = (r) => list.append(r && r.rules ? groupEditor(r, "any", true) : ruleRow(r));
+    ((spec && spec.rules) || []).forEach(add);
+    const buttons = h("div", { class: "row" }, h("button", { type: "button", text: "+ Add rule", onclick: () => add(null) }),
+      nested ? h("button", { type: "button", text: "Remove group", onclick: () => box.remove() })
+        : h("button", { type: "button", text: "+ Add group (ANY / ALL inside)", onclick: () => add({ match: "any", rules: [null] }) }));
+    const box = h("div", { class: nested ? "rule-sub" : "rule-top" }, h("div", { class: "row" }, match), list, buttons);
+    box.read = () => ({ match: match.value, rules: [...list.children].map((row) => row.read()) });
+    box.load = (g) => { match.value = (g && g.match) || first; list.replaceChildren(); ((g && g.rules) || []).forEach(add); };
+    return box;
+  }
+
+  // Entry, stoploss and target: how a builder strategy enters and exits (desk/ruleplan.py). Empty = next open, exit rules.
+  function planEditor() {
+    const ch = state.app.plan_choices || { entries: {}, stops: {}, targets: {} };
+    const pick = (options, value) => { const s = h("select", {}, Object.entries(options).map(([k, t]) => h("option", { value: k, text: t }))); s.value = value; return s; };
+    const n = (label, value, attrs = {}) => h("label", {}, label, h("input", { type: "number", step: "any", value, ...attrs }));
+    const entryKind = pick(ch.entries, "next_open"), valid = n("Order stays out for (candles)", 3, { min: 1, max: 100, step: 1 });
+    let entryBuy = operandControls({ indicator: "high" }, true, true), entryShort = operandControls({ indicator: "low" }, true, true);
+    const entryLevels = h("div", { class: "row" }, h("span", { class: "hint", text: "Buy level" }), entryBuy, h("span", { class: "hint", text: "Sell-short level" }), entryShort, valid);
+    const part = (kinds, label) => {
+      const kind = pick(kinds, "none"), value = n("Value", 1, { min: 0.01 });
+      let buy = operandControls({ indicator: "swing_low" }, true, true), short = operandControls({ indicator: "swing_high" }, true, true);
+      const lv = h("div", { class: "row" }, h("span", { class: "hint", text: "for a Buy" }), buy, h("span", { class: "hint", text: "for a Sell short" }), short);
+      const sync = () => { value.hidden = ["none", "level"].includes(kind.value); lv.hidden = kind.value !== "level"; };
+      kind.addEventListener("change", sync); sync();
+      const el = h("div", {}, h("div", { class: "row" }, h("label", {}, label, kind), value), lv);
+      el.read = () => { const out = { kind: kind.value }; if (!value.hidden) out.value = Number($("input", value).value); if (!lv.hidden) { out.level = buy.read(); out.short_level = short.read(); } return out; };
+      el.load = (p) => {
+        kind.value = (p && p.kind) || "none"; $("input", value).value = p && p.value != null ? p.value : 1;
+        if (p && p.level) { const nb = operandControls(p.level, true, true); buy.replaceWith(nb); buy = nb; }
+        if (p && p.short_level) { const ns = operandControls(p.short_level, true, true); short.replaceWith(ns); short = ns; }
+        sync();
+      };
+      return el;
+    };
+    const stop = part(ch.stops, "Stoploss"), target = part(ch.targets, "Target");
+    const toCost = n("Stoploss to cost after (× risk, 0 = off)", 0, { min: 0, max: 20 }), perDay = n("Trades a day at most (0 = no limit)", 0, { min: 0, max: 50, step: 1 }),
+      losses = n("Stop for the day after this many losses (0 = never)", 0, { min: 0, max: 50, step: 1 });
+    const syncEntry = () => { entryLevels.hidden = entryKind.value === "next_open"; };
+    entryKind.addEventListener("change", syncEntry); syncEntry();
+    const el = h("div", { class: "plan" },
+      h("p", { class: "hint", text: "Leave as it is to buy at the next candle's open and sell on the Sell rules. Levels are read on the signal candle. One trade at a time; when a candle reaches both the stoploss and the target, the backtest takes the stoploss (the worse case)." }),
+      h("div", { class: "row" }, h("label", {}, "Entry", entryKind)), entryLevels, stop, target, h("div", { class: "row" }, toCost, perDay, losses));
+    const v = (label) => Number($("input", label).value || 0);
+    el.read = () => {
+      const out = { entry: { kind: entryKind.value }, stop: stop.read(), target: target.read() };
+      if (entryKind.value !== "next_open") Object.assign(out.entry, { level: entryBuy.read(), short_level: entryShort.read(), valid: v(valid) });
+      if (v(toCost)) out.to_cost_r = v(toCost);
+      if (v(perDay)) out.max_trades_day = v(perDay);
+      if (v(losses)) out.max_losses_day = v(losses);
+      const plain = out.entry.kind === "next_open" && out.stop.kind === "none" && out.target.kind === "none" && !out.to_cost_r && !out.max_trades_day && !out.max_losses_day;
+      return plain ? null : out;
+    };
+    el.load = (p) => {
+      p = p || {};
+      const e = p.entry || { kind: "next_open" };
+      entryKind.value = e.kind;
+      if (e.level) { const nb = operandControls(e.level, true, true); entryBuy.replaceWith(nb); entryBuy = nb; }
+      if (e.short_level) { const ns = operandControls(e.short_level, true, true); entryShort.replaceWith(ns); entryShort = ns; }
+      $("input", valid).value = e.valid || 3;
+      stop.load(p.stop); target.load(p.target);
+      $("input", toCost).value = p.to_cost_r || 0; $("input", perDay).value = p.max_trades_day || 0; $("input", losses).value = p.max_losses_day || 0;
+      syncEntry();
+    };
+    return el;
+  }
+
+  // Ready-made starting points, built from the same blocks; change anything before saving.
+  const C = (k, params) => ({ indicator: k, ...(params ? { params } : {}) });
+  const STRATEGY_TEMPLATES = {
+    retest: { name: "Breakout and retest", about: "Buy when the price comes back to a 20-candle high it broke within 10 candles and closes above it; stoploss at the last swing low, target 2 × the risk.",
+      entry: { match: "all", rules: [{ left: C("candle"), op: "retests_up", right: { ...C("donchian_high", { period: 20 }), ago: 1 }, within: 10 }] },
+      exit: { match: "any", rules: [] },
+      plan: { entry: { kind: "next_open" }, stop: { kind: "level", level: C("swing_low"), short_level: C("swing_high") }, target: { kind: "r", value: 2 } } },
+    bounce: { name: "Support bounce with the 1-hour trend", about: "Buy when a candle dips into the nearest support zone and closes above it while the price is above the 50 EMA on 1-hour candles. Stoploss half an ATR under the zone, target the next resistance zone.",
+      entry: { match: "all", rules: [{ left: C("candle"), op: "bounces_up", right: C("zone_sup") }, { left: C("close"), op: ">", right: { ...C("ema", { period: 50 }), tf: "1h" } }] },
+      exit: { match: "any", rules: [] },
+      plan: { entry: { kind: "next_open" }, stop: { kind: "level", level: { ...C("zone_sup"), plus_atr: -0.5 }, short_level: { ...C("zone_res"), plus_atr: 0.5 } }, target: { kind: "level", level: C("zone_res"), short_level: C("zone_sup") } } },
+    orb: { name: "Opening range breakout", about: "Intraday: Buy when a candle closes above the first 15 minutes' high, Sell short when one closes below its low, before 14:30. Stoploss at the other side of the range, target 2 × the risk, one trade a day.",
+      entry: { match: "all", rules: [{ left: C("close"), op: "crosses_above", right: C("or_high", { minutes: 15 }) }, { left: C("time"), op: "<", right: { value: 1430 } }] },
+      exit: { match: "any", rules: [] },
+      short_entry: { match: "all", rules: [{ left: C("close"), op: "crosses_below", right: C("or_low", { minutes: 15 }) }, { left: C("time"), op: "<", right: { value: 1430 } }] },
+      short_exit: { match: "any", rules: [] },
+      plan: { entry: { kind: "next_open" }, stop: { kind: "level", level: C("or_low", { minutes: 15 }), short_level: C("or_high", { minutes: 15 }) }, target: { kind: "r", value: 2 }, max_trades_day: 1 } },
+    inside: { name: "Inside bar breakout", about: "When a candle forms inside the one before it (lower high, higher low), place a Buy order above the mother candle's high (Sell short below its low) for 3 candles. Stoploss 1 ATR, target 2 × the risk.",
+      entry: { match: "all", rules: [{ left: C("high"), op: "<", right: { ...C("high"), ago: 1 } }, { left: C("low"), op: ">", right: { ...C("low"), ago: 1 } }] },
+      exit: { match: "any", rules: [] },
+      short_entry: { match: "all", rules: [{ left: C("high"), op: "<", right: { ...C("high"), ago: 1 } }, { left: C("low"), op: ">", right: { ...C("low"), ago: 1 } }] },
+      short_exit: { match: "any", rules: [] },
+      plan: { entry: { kind: "stop", level: { ...C("high"), ago: 1 }, short_level: { ...C("low"), ago: 1 }, valid: 3 }, stop: { kind: "atr", value: 1 }, target: { kind: "r", value: 2 } } },
+    pdh: { name: "Previous day high / low break", about: "Buy when a candle closes above yesterday's high, Sell short when one closes below yesterday's low. Stoploss 1.5 ATR, target 2 × the risk, stoploss to cost after 1 × the risk.",
+      entry: { match: "all", rules: [{ left: C("close"), op: "crosses_above", right: C("prev_day_high") }] }, exit: { match: "any", rules: [] },
+      short_entry: { match: "all", rules: [{ left: C("close"), op: "crosses_below", right: C("prev_day_low") }] }, short_exit: { match: "any", rules: [] },
+      plan: { entry: { kind: "next_open" }, stop: { kind: "atr", value: 1.5 }, target: { kind: "r", value: 2 }, to_cost_r: 1 } },
+    pullback: { name: "EMA pullback in an uptrend", about: "Buy when a candle dips to the 20 EMA and closes above it while the 20 EMA is above the 50 EMA on 1-hour candles. Sell when the price closes below the 50 EMA.",
+      entry: { match: "all", rules: [{ left: C("candle"), op: "bounces_up", right: C("ema", { period: 20 }) }, { left: { ...C("ema", { period: 20 }), tf: "1h" }, op: ">", right: { ...C("ema", { period: 50 }), tf: "1h" } }] },
+      exit: { match: "any", rules: [{ left: C("close"), op: "crosses_below", right: C("ema", { period: 50 }) }] } },
+  };
+
+  const sides = {};
+  function loadBuilder(spec) {
+    const form = $("#form-strategy");
+    builder.editing = spec && spec.id ? spec.id : null;
+    form.name.value = spec ? spec.name : "";
+    const empty = (m) => ({ match: m, rules: [] });
+    const entry = spec ? spec.entry : { match: "all", rules: [null] }, exit = spec ? spec.exit : { match: "any", rules: [null] };
+    sides.entry.load(entry); sides.exit.load(exit);
+    const shorts = !!(spec && spec.short_entry && spec.short_entry.rules.length);
+    $("#strategy-shorts").checked = shorts; $("#short-sides").hidden = !shorts;
+    sides.short_entry.load(shorts ? spec.short_entry : { match: "all", rules: [null] }); sides.short_exit.load(shorts ? spec.short_exit : empty("any"));
+    sides.plan.load(spec && spec.plan); $("#strategy-plan").open = !!(spec && spec.plan);
+    $("button[type=submit]", form).textContent = builder.editing ? "Save changes" : "Save strategy";
+    $("#strategy-new").hidden = !builder.editing; $("#strategy-msg").textContent = builder.editing ? `Editing “${spec.name}”` : "";
+    showError("#strategy-error", null);
+  }
+
+  function readBuilder() {
+    const form = $("#form-strategy");
+    const body = { name: form.name.value, entry: sides.entry.read(), exit: sides.exit.read() };
+    if ($("#strategy-shorts").checked) { body.short_entry = sides.short_entry.read(); body.short_exit = sides.short_exit.read(); }
+    const plan = sides.plan.read();
+    if (plan) body.plan = plan;
+    return body;
+  }
+
   function rulesEditor() {
-    const matchSelect = (first) => h("select", {}, first === "all"
-      ? [h("option", { value: "all", text: "ALL of these are true" }), h("option", { value: "any", text: "ANY of these is true" })]
-      : [h("option", { value: "any", text: "ANY of these is true" }), h("option", { value: "all", text: "ALL of these are true" })]);
-    const entryMatch = matchSelect("all"), exitMatch = matchSelect("any");
-    const entry = h("div"), exit = h("div");
+    const entry = groupEditor({ match: "all", rules: [{ left: { indicator: "close" }, op: "crosses_above", right: { indicator: "ema", params: { period: 20 } } }] }, "all");
+    const exit = groupEditor({ match: "any", rules: [{ left: { indicator: "close" }, op: "crosses_below", right: { indicator: "ema", params: { period: 20 } } }] }, "any");
     const message = h("span", { class: "hint" });
     const el = h("div", { class: "rulegroups" },
-      h("div", { class: "rulegroup" }, h("h4", {}, "Entry when (buy) ", entryMatch), entry,
-        h("button", { type: "button", text: "+ Add rule", onclick: () => entry.append(ruleRow(null)) })),
-      h("div", { class: "rulegroup" }, h("h4", {}, "Exit when (sell) ", exitMatch), exit,
-        h("button", { type: "button", text: "+ Add rule", onclick: () => exit.append(ruleRow(null)) })),
+      h("div", { class: "rulegroup" }, h("h4", { text: "Entry when (buy)" }), entry),
+      h("div", { class: "rulegroup" }, h("h4", { text: "Exit when (sell)" }), exit),
+      h("p", { class: "hint", text: "For Sell-short rules, levels, a stoploss at a level or a target in R, build the strategy on the Strategies tab." }),
       h("div", { class: "row" }, h("button", { type: "button", text: "Save these rules as a strategy", onclick: async (event) => {
         const name = window.prompt("Name for this strategy (it will appear in Backtest and Algos):");
         if (!name) return;
@@ -5967,27 +6164,9 @@
         catch (err) { message.textContent = err.message; }
         busy(event.target, false);
       } }), message));
-    el.read = () => ({ entry: { match: entryMatch.value, rules: $$(":scope > .rule", entry).map((row) => row.read()) },
-      exit: { match: exitMatch.value, rules: $$(":scope > .rule", exit).map((row) => row.read()) } });
-    el.load = (spec) => {
-      entryMatch.value = spec.entry.match; exitMatch.value = spec.exit.match;
-      entry.replaceChildren(...spec.entry.rules.map(ruleRow)); exit.replaceChildren(...spec.exit.rules.map(ruleRow));
-    };
-    el.load({ entry: { match: "all", rules: [{ left: { indicator: "close" }, op: "crosses_above", right: { indicator: "ema", params: { period: 20 } } }] },
-      exit: { match: "any", rules: [{ left: { indicator: "close" }, op: "crosses_below", right: { indicator: "ema", params: { period: 20 } } }] } });
+    el.read = () => ({ entry: entry.read(), exit: exit.read() });
+    el.load = (spec) => { entry.load(spec.entry); exit.load(spec.exit); };
     return el;
-  }
-
-  function loadBuilder(spec) {
-    const form = $("#form-strategy");
-    builder.editing = spec ? spec.id : null;
-    form.name.value = spec ? spec.name : "";
-    form.entry_match.value = spec ? spec.entry.match : "all"; form.exit_match.value = spec ? spec.exit.match : "any";
-    $("#rules-entry").replaceChildren(...(spec ? spec.entry.rules : [null]).map(ruleRow));
-    $("#rules-exit").replaceChildren(...(spec ? spec.exit.rules : [null]).map(ruleRow));
-    $("button[type=submit]", form).textContent = spec ? "Save changes" : "Save strategy";
-    $("#strategy-new").hidden = !spec; $("#strategy-msg").textContent = spec ? `Editing “${spec.name}”` : "";
-    showError("#strategy-error", null);
   }
 
   async function reloadStrategies() {
@@ -6000,16 +6179,25 @@
   async function refreshStrategyList() {
     let data;
     try { data = await reloadStrategies(); } catch (err) { showError("#strategy-error", err); return; }
+    const dl = (c) => {
+      const items = [h("dt", { text: "Buy when" }), h("dd", { text: c.entry_text || "—" })];
+      if (c.exit_text) items.push(h("dt", { text: "Sell when" }), h("dd", { text: c.exit_text }));
+      if (c.short_entry_text) items.push(h("dt", { text: "Sell short when" }), h("dd", { text: c.short_entry_text }));
+      if (c.short_exit_text) items.push(h("dt", { text: "Buy back when" }), h("dd", { text: c.short_exit_text }));
+      if (c.plan_text) items.push(h("dt", { text: "Entry and exit" }), h("dd", { text: c.plan_text }));
+      return h("dl", { class: "kv" }, items);
+    };
     $("#strategy-list").replaceChildren(...(data.custom.length ? data.custom.map((c) => h("div", { class: "algo" },
       h("div", { class: "head" }, h("strong", { text: c.name }), h("span", { class: "actions" },
         h("button", { type: "button", class: "primary", text: "Backtest", onclick: () => { $("#bt-what").value = "strategy"; showBacktestPane("strategy"); $("#form-bt").strategy.value = c.key; renderStrategyParams(); selectTab("backtest"); } }),
         h("button", { type: "button", text: "Edit", onclick: () => { loadBuilder(c); window.scrollTo({ top: 0, behavior: "smooth" }); } }),
+        h("button", { type: "button", text: "Copy", onclick: () => { loadBuilder({ ...c, id: null, name: (c.name + " copy").slice(0, 50) }); window.scrollTo({ top: 0, behavior: "smooth" }); } }),
         h("button", { type: "button", text: "Delete", onclick: async () => {
           if (!window.confirm(`Delete the strategy “${c.name}”?`)) return;
           try { await api("/strategies/" + c.id, { method: "DELETE" }); if (builder.editing === c.id) loadBuilder(null); } catch (err) { showError("#strategy-error", err); }
           refreshStrategyList(); } }))),
-      h("dl", { class: "kv" }, h("dt", { text: "Buy when" }), h("dd", { text: c.entry_text }), h("dt", { text: "Sell when" }), h("dd", { text: c.exit_text }))))
-      : [h("p", { class: "hint", text: "None yet. Build one above: for example, buy when RSI(14) is below 35 AND Close is above SMA(200); sell when RSI(14) is above 60." })]));
+      dl(c)))
+      : [h("p", { class: "hint", text: "None yet. Build one above, or start from a template: for example, buy when RSI(14) is below 35 AND Close is above SMA(200); sell when RSI(14) is above 60." })]));
     $("#builtin-list").replaceChildren(table([{ label: "Strategy", get: (x) => x.name }, { label: "What it does", get: (x) => x.description },
       { label: "Candles", get: (x) => (x.intraday_only ? "intraday only" : "any") }, { label: "After", get: (x) => x.source || "standard" }],
     state.app.strategies.filter((x) => !x.custom), ""));
@@ -6017,20 +6205,35 @@
 
   function startBuilder() {
     const form = $("#form-strategy");
-    $("#add-entry").addEventListener("click", () => $("#rules-entry").append(ruleRow(null)));
-    $("#add-exit").addEventListener("click", () => $("#rules-exit").append(ruleRow(null)));
+    sides.entry = groupEditor(null, "all"); sides.exit = groupEditor(null, "any");
+    sides.short_entry = groupEditor(null, "all"); sides.short_exit = groupEditor(null, "any");
+    sides.plan = planEditor();
+    $("#rules-entry").replaceWith(Object.assign(sides.entry, { id: "rules-entry" }));
+    $("#rules-exit").replaceWith(Object.assign(sides.exit, { id: "rules-exit" }));
+    $("#rules-short-entry").replaceWith(Object.assign(sides.short_entry, { id: "rules-short-entry" }));
+    $("#rules-short-exit").replaceWith(Object.assign(sides.short_exit, { id: "rules-short-exit" }));
+    $("#plan-host").replaceWith(Object.assign(sides.plan, { id: "plan-host" }));
+    $("#strategy-shorts").addEventListener("change", (e) => { $("#short-sides").hidden = !e.target.checked; });
+    const tpl = $("#strategy-template");
+    tpl.replaceChildren(h("option", { value: "", text: "Start from a template…" }), ...Object.entries(STRATEGY_TEMPLATES).map(([k, t]) => h("option", { value: k, text: t.name })));
+    tpl.addEventListener("change", () => {
+      const t = STRATEGY_TEMPLATES[tpl.value];
+      if (!t) { $("#strategy-template-about").textContent = ""; return; }
+      loadBuilder({ ...t, id: null });
+      $("#strategy-template-about").textContent = t.about + " Test it on Backtest before using it; change anything first.";
+      tpl.value = "";
+    });
     $("#strategy-new").addEventListener("click", () => loadBuilder(null));
     loadBuilder(null);
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const button = $("button[type=submit]", form); showError("#strategy-error", null);
-      const body = { name: form.name.value,
-        entry: { match: form.entry_match.value, rules: $$("#rules-entry > .rule").map((row) => row.read()) },
-        exit: { match: form.exit_match.value, rules: $$("#rules-exit > .rule").map((row) => row.read()) } };
+      const body = readBuilder();
       busy(button, true, "Saving…");
       try {
         const saved = await api(builder.editing ? "/strategies/" + builder.editing : "/strategies", { method: builder.editing ? "PUT" : "POST", body });
-        busy(button, false); loadBuilder(null); $("#strategy-msg").textContent = `Saved “${saved.name}”. It is now in Backtest and Algos.`;
+        busy(button, false); loadBuilder(null); $("#strategy-msg").textContent = `Saved “${saved.name}”. It is now in Backtest, Algos and Pro Scalper (My strategy).`;
+        $("#strategy-template-about").textContent = "";
         await refreshStrategyList();
       } catch (err) { busy(button, false); showError("#strategy-error", err); }
     });
@@ -6623,6 +6826,22 @@
       items.push(item(mc.loss_chance_pct >= 20 ? "warn" : "",
         `The same trades in ${inr.format(mc.runs)} random orders: the worst fall was ${Math.abs(mc.drawdown_pct.median).toFixed(1)}% in a typical run and ${Math.abs(mc.drawdown_pct.bad).toFixed(1)}% or deeper in 1 run in 20. `
         + `The final value ranged from ${rupees(mc.final.low)} to ${rupees(mc.final.high)} (9 runs in 10). ${mc.loss_chance_pct}% of runs lost money; ${mc.below_safe_pct}% ended below the safe rate.`));
+    }
+    const rnd = c.random_entries;
+    if (rnd) {
+      items.push(item(rnd.beat_pct >= 90 ? "ok" : "warn", rnd.beat_pct >= 90
+        ? `Beat ${rnd.beat_pct}% of ${inr.format(rnd.runs)} sets of random entries held as long, on the same side (average trade ${pct(rnd.own_avg_pct)} against ${pct(rnd.random_avg_pct)}, before charges). The entries look like they carry an edge.`
+        : `Beat only ${rnd.beat_pct}% of ${inr.format(rnd.runs)} sets of random entries held as long, on the same side (average trade ${pct(rnd.own_avg_pct)} against ${pct(rnd.random_avg_pct)}, before charges). Under 90%, the entries may be no better than chance.`));
+    }
+    const half = c.halves;
+    if (half) {
+      items.push(item(half.uneven ? "warn" : "ok", `Trades before ${half.split}: ${rupees(half.first)}; from then on: ${rupees(half.second)}.`
+        + (half.uneven ? " One half made money and the other lost: the result leans on one stretch of the market." : " Both halves point the same way.")));
+    }
+    const set = c.settings;
+    if (set && set.count) {
+      items.push(item(set.few ? "warn" : "ok", `${set.count} rules and numbers in this strategy, ${set.trades} closed trades.`
+        + (set.few ? " Fewer than 10 trades for each of them: the rules may simply fit this period. Test other periods and symbols, and keep the rules few." : "")));
     }
     items.push(item("", "Survivorship: a list of stocks chosen today leaves out companies that dropped out of the index or were delisted, so a test on today's index members looks better than trading through those years would have been."));
     box.replaceChildren(h("h3", { text: "Can you trust this result?" }), h("ul", { class: "checklist" }, items),

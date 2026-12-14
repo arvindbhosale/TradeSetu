@@ -253,6 +253,7 @@ def run_options(underlying: str, bars: pd.DataFrame, positions: pd.Series, vix: 
     stamps, opens, closes = bars.index, bars["Open"].to_numpy(float), bars["Close"].to_numpy(float)
     highs = bars["High"].to_numpy(float) if "High" in bars else np.maximum(opens, closes)
     lows = bars["Low"].to_numpy(float) if "Low" in bars else np.minimum(opens, closes)
+    two_sided = bool(positions.attrs.get("two_sided"))     # the strategy's own Sell-short rules pick the puts
     want = positions.reindex(stamps).fillna(0).astype(int).to_numpy()
     quantity = lots * lot_size
     slip = slippage_pct / 100
@@ -379,6 +380,8 @@ def run_options(underlying: str, bars: pd.DataFrame, positions: pd.Series, vix: 
         wanted_kind = None
         if signal == 1 and side in ("calls", "both"):
             wanted_kind = "CE"
+        elif two_sided:
+            wanted_kind = "PE" if signal == -1 and side in ("puts", "both") else None
         elif signal == 0 and side in ("puts", "both") and i > 1 and want[:i].any():
             wanted_kind = "PE"
         if held is not None and held["kind"] != wanted_kind:

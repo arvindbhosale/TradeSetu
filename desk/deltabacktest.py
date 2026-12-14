@@ -24,6 +24,7 @@ def run(bars: pd.DataFrame, held: pd.Series, cfg: dict, product: dict, rate: flo
     leverage = min(cfg["leverage"], product.get("max_leverage") or cfg["leverage"])
     stop_pct, target_pct, limit = cfg["stop_loss_pct"], cfg["target_pct"], cfg.get("day_loss_limit") or 0
     o, h, low, c = (bars[k].to_numpy(float) for k in ("Open", "High", "Low", "Close"))
+    two_sided = bool(held.attrs.get("two_sided"))       # the strategy's own Sell-short rules decide the shorts
     sig = held.reindex(bars.index).fillna(0).astype(int).to_numpy()
     idx = bars.index
     pos, entry, entry_at, entry_fee, stop, target = 0, 0.0, None, 0.0, None, None
@@ -59,7 +60,7 @@ def run(bars: pd.DataFrame, held: pd.Series, cfg: dict, product: dict, rate: flo
             stopped_day = today
             if pos:
                 close_at(i, c[i], "daily loss limit")
-        want = _wanted(cfg["direction"], int(sig[i]))
+        want = _wanted(cfg["direction"], int(sig[i]), two_sided)
         if pos and want != _sign(pos):
             close_at(i, c[i], "signal")
         fresh = sig[i] != sig[i - 1]
