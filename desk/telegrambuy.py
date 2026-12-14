@@ -8,7 +8,7 @@ every Pro Scalper limit applies (armed, daily loss limit, lots), and it watches 
 move to cost while the desk runs. Only buying is offered: no option writing from a phone.
 
 Typed answers are read only while the bot is waiting for one (a strike, lots, a level); otherwise digits are
-taken as the PIN.
+taken as the PIN. With a PIN set and orders locked, 🟢 Buy asks for the PIN before the first step.
 """
 
 from __future__ import annotations
@@ -348,7 +348,9 @@ class BuyBuilder:
                 f"Stoploss to cost: {f'when up {cost:g} pts (about {_rs(ask + cost)})' if cost else 'off'}\n"
                 f"Pro Scalper places it and will not pay more than {_rs(cap)}.")
         do = {"kind": "preset", "key": key, "type": draft["kind"], "lots": lots, "stop": draft["stop"],
-              "target": draft["target"], "cap": cap, "name": "Telegram buy", "to_cost": cost}
+              "target": draft["target"], "cap": cap, "name": "Telegram buy", "to_cost": cost,
+              # kept so a Yes that meets the PIN lock can ask again after the PIN, without the steps
+              "draft": {k: v for k, v in draft.items() if k not in ("id", "until")}}
         self._draft = None
         self.send(text + "\n\nTap Yes, buy within 60 s.", self._confirm_buttons(do, "Yes, buy"))
 

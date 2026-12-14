@@ -196,14 +196,13 @@ def test_pin_locks_orders_and_is_deleted(tmp_path):
     bot.paper_buy()
     bot.say("/positions")
     bot.tap("Close NIFTY")
-    assert "Orders are locked" in bot.tg.last()
+    assert "Send your PIN first" in bot.tg.last()
     bot.say("1111")
-    assert "Wrong PIN (4 tries left)" in bot.tg.last()
+    assert "Wrong PIN (4 tries left). Your order is kept" in bot.tg.last()
     bot.say("4321")
     assert ("deleteMessage", {"chat_id": CHAT, "message_id": bot.update_id}) in bot.tg.calls
-    assert "Unlocked" in bot.tg.last()
-    bot.say("/positions")
-    bot.tap("Close NIFTY")
+    assert "Unlocked" in bot.tg.texts()[-2]
+    assert "close NIFTY" in bot.tg.last()                                    # the kept close comes back to confirm
     bot.tap("Yes, close")
     assert bot.desk.paper.quantity(CE) == 0
     # The PIN is kept only as a salted hash. The salt and hash are random hex and can hold "4321" by chance, so
@@ -457,12 +456,14 @@ def test_buy_step_by_step_with_stoploss_target_and_to_cost(tmp_path):
 
 def test_typed_strike_is_not_taken_as_the_pin(tmp_path):
     bot = Bot(tmp_path)
-    bot.control.update({"pin": "4321"})
+    bot.control.update({"pin": "4321", "unlock_minutes": 1})
     bot.scalper.arm("paper")
     bot.say("/buy nifty pe")
+    bot.say("4321")                                                           # asked first
     bot.tap("08 Dec")
+    bot.clock.advance(61)                                                     # the unlock runs out meanwhile
     bot.say("24500")                                                          # five digits: a strike here
-    assert not any(m == "deleteMessage" for m, _ in bot.tg.calls)
+    assert not any(m == "deleteMessage" and a["message_id"] == bot.update_id for m, a in bot.tg.calls)
     assert "How many lots" in bot.tg.last()
     bot.say("2")
     bot.say("₹1500")
@@ -470,9 +471,65 @@ def test_typed_strike_is_not_taken_as_the_pin(tmp_path):
     bot.say("off")
     assert "BUY 2 lots (130) NIFTY26D0824500PE" in bot.tg.last() and "₹1,500 on the trade" in bot.tg.last()
     bot.tap("Yes, buy")
-    assert "Orders are locked" in bot.tg.last()
+    assert "Nothing was sent. 🔒 Send your PIN first" in bot.tg.last()
+    assert bot.scalper.view("paper")["positions"] == []
     bot.say("4321")                                                           # now it is the PIN
+    assert "Unlocked" in bot.tg.texts()[-2]
+    assert "BUY 2 lots (130) NIFTY26D0824500PE" in bot.tg.last()            # same order, no steps again
+    bot.tap("Yes, buy")
+    assert bot.scalper.view("paper")["positions"][0]["quantity"] == 130
+
+
+def test_buy_asks_the_pin_before_the_first_step(tmp_path):
+    bot = Bot(tmp_path)
+    bot.control.update({"pin": "4321"})
+    bot.scalper.arm("paper")
+    bot.say("🟢 Buy")
+    assert "Send your PIN first" in bot.tg.last() and not bot.tg.buttons()
+    bot.say("4321")
+    assert "which index?" in bot.tg.last()
+    bot.tap("NIFTY")
+    bot.tap("CE")
+    bot.tap("08 Dec")
+    bot.tap("24500 ATM")
+    bot.tap("1")
+    bot.tap("20 pts")
+    bot.tap("No target")
+    bot.tap("Off")
+    bot.tap("Yes, buy")                                                       # still unlocked: no PIN again
+    assert bot.scalper.view("paper")["positions"][0]["quantity"] == 65
+
+
+def test_one_line_buy_waits_for_the_pin_and_a_new_command_drops_it(tmp_path):
+    bot = Bot(tmp_path)
+    bot.control.update({"pin": "4321"})
+    bot.scalper.arm("paper")
+    bot.say("/buy nifty 24500 ce 1 sl 20 tgt 60 cost 15")
+    assert "Send your PIN first" in bot.tg.last()
+    bot.say("4321")
+    assert "BUY 1 lot (65) NIFTY26D0824500CE" in bot.tg.last()
+    bot.say("/lock")
+    bot.say("/buy nifty 24500 ce 1 sl 20")
+    bot.say("📊 P&L")                                                         # something else: the buy is dropped
+    bot.say("4321")
     assert "Unlocked" in bot.tg.last()
+
+
+def test_kept_order_expires_and_five_wrong_pins_drop_it(tmp_path):
+    bot = Bot(tmp_path)
+    bot.control.update({"pin": "4321"})
+    bot.scalper.arm("paper")
+    bot.say("/buy nifty 24500 ce 1 sl 20")
+    bot.clock.advance(181)
+    bot.say("4321")
+    assert "Unlocked" in bot.tg.last()                                        # too late: nothing comes back
+    bot.say("/lock")
+    bot.say("/buy nifty 24500 ce 1 sl 20")
+    for _ in range(5):
+        bot.say("0000")
+    assert "locked for 30 min" in bot.tg.last()
+    bot.say("/buy nifty 24500 ce 1 sl 20")
+    assert "Too many wrong PINs" in bot.tg.last()
 
 
 def test_one_line_buy_and_bad_strike(tmp_path):

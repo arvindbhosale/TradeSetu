@@ -748,7 +748,7 @@ The same bot can close positions, show P&L and place your saved orders. Turn it 
 
 **Only your chat.** The bot answers only the private chat linked above. Anyone else who writes to it is ignored, and you get an alert that someone tried.
 
-**PIN.** With a PIN set, orders from Telegram wait until you send the PIN in the chat (digits only). It unlocks orders for the minutes you choose, and the message with the PIN is deleted at once. Five wrong PINs lock orders for 30 minutes. Set one for the Live account.
+**PIN.** With a PIN set, orders from Telegram wait until you send the PIN in the chat (digits only). It unlocks orders for the minutes you choose, and the message with the PIN is deleted at once. **🟢 Buy** asks for the PIN first, before any step, so the order you build is never thrown away. If the unlock runs out while you are still picking (or you send a wrong PIN), the order is kept for 3 minutes: send the PIN and the same order comes back with the price now, for a fresh **Yes**. Five wrong PINs lock orders for 30 minutes and drop the kept order. Set one for the Live account.
 
 **Who closes what.** If an algo holds the position, the algo closes it and **stops**, so it cannot buy again at once. An F&O algo closes **all** its legs, not only the one you tapped; the confirmation says so. A Pro Scalper trade exits through Pro Scalper. A chart order's stoploss and target are removed before the position is sold, so they cannot fire on a closed position. Whatever no one in the desk holds is closed by a limit order that crosses the spread (about 1% past the best price). On Live the bot looks again every few seconds and moves the price up to 3 times; if it is still open after that, it says so. Holdings (shares bought on earlier days) are never touched.
 
