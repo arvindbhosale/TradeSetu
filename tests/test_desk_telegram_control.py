@@ -441,6 +441,7 @@ def test_buy_step_by_step_with_stoploss_target_and_to_cost(tmp_path):
     assert "24500 ATM · ₹120.1" in [b["text"] for b in bot.tg.buttons()]
     bot.tap("24500 ATM")
     bot.tap("2")
+    bot.tap("Buy now")
     bot.tap("20 pts")
     bot.tap("60 pts")
     bot.tap("+20")
@@ -466,6 +467,7 @@ def test_typed_strike_is_not_taken_as_the_pin(tmp_path):
     assert not any(m == "deleteMessage" and a["message_id"] == bot.update_id for m, a in bot.tg.calls)
     assert "How many lots" in bot.tg.last()
     bot.say("2")
+    bot.say("now")
     bot.say("₹1500")
     bot.say("none")
     bot.say("off")
@@ -493,6 +495,7 @@ def test_buy_asks_the_pin_before_the_first_step(tmp_path):
     bot.tap("08 Dec")
     bot.tap("24500 ATM")
     bot.tap("1")
+    bot.tap("Buy now")
     bot.tap("20 pts")
     bot.tap("No target")
     bot.tap("Off")
@@ -579,3 +582,49 @@ def test_change_stoploss_and_target_from_positions(tmp_path):
     bot.say("none")
     position = bot.scalper.view("paper")["positions"][0]
     assert position["stop_level"] == 110.5 and position["target"] is None
+
+
+def test_buy_when_the_premium_reaches_a_price(tmp_path):
+    bot = Bot(tmp_path)
+    bot.scalper.arm("paper")
+    bot.say("🟢 Buy")
+    bot.tap("NIFTY")
+    bot.tap("CE")
+    bot.tap("08 Dec")
+    bot.tap("24500 ATM")
+    bot.tap("1")
+    assert "Buy now, or wait for a premium price?" in bot.tg.last()
+    bot.say("135")
+    bot.tap("20 pts")
+    bot.tap("No target")
+    bot.tap("Off")
+    text = bot.tg.last()
+    assert "WAIT, then buy when the premium goes above ₹135" in text and "about ₹115" in text
+    bot.tap("Yes, buy")
+    assert "⏳ Waiting: buys NIFTY26D0824500CE when the premium goes above ₹135" in bot.tg.last()
+    bot.scalper.step()
+    assert bot.scalper.view("paper")["positions"] == []                        # not there yet
+    bot.stream.set(CE, 135.5, 135.4, 135.6)
+    bot.scalper.step()
+    [position] = bot.scalper.view("paper")["positions"]
+    assert position["quantity"] == 65 and position["avg"] == 135.6
+    assert position["stop_level"] == pytest.approx(115.6)
+    assert bot.scalper.view("paper")["triggers"][0]["state"] == "fired"
+
+
+def test_one_line_below_entry_is_listed_and_cancelled(tmp_path):
+    bot = Bot(tmp_path)
+    bot.scalper.arm("paper")
+    bot.say("/buy nifty 24500 ce 1 above 110 sl 20 tgt 40 cost off")
+    assert "already above ₹110" in bot.tg.last()
+    bot.say("/buy nifty 24500 ce 1 below 100 sl 20 tgt 40 cost off")
+    assert "comes down to" not in bot.tg.last() and "goes down to ₹100" in bot.tg.last()
+    bot.tap("Yes, buy")
+    assert "comes down to ₹100" in bot.tg.last()
+    bot.say("📋 Positions")
+    assert "⏳ Waiting: buy 1 lot NIFTY26D0824500CE when the premium is below ₹100" in bot.tg.last()
+    bot.tap("Cancel waiting")
+    assert "Cancelled the waiting buy" in bot.tg.last()
+    bot.stream.set(CE, 99.0, 98.9, 99.1)
+    bot.scalper.step()
+    assert bot.scalper.view("paper")["positions"] == []

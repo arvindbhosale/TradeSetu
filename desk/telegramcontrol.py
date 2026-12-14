@@ -643,10 +643,16 @@ class TelegramControl(BuyBuilder):
         except ControlError as exc:
             self.send(str(exc))
             return
-        if not rows:
+        waits = self._waiting_buys()
+        if not rows and not waits:
             self.send(f"{self._head()}: no open positions.", keyboard=KEYBOARD)
             return
-        lines, buttons = [f"{self._head()} open positions"], []
+        lines, buttons = [f"{self._head()} open positions" if rows else f"{self._head()}: no open positions."], []
+        for t in waits:
+            lines.append(f"⏳ Waiting: buy {t['lots']} lot{'s' if t['lots'] > 1 else ''} {t['key'].split(':', 1)[1]} when "
+                         f"the premium is {t['direction']} {_rs(t['level'])}")
+            buttons.append([self._button(f"Cancel waiting {t['key'].split(':', 1)[1]}",
+                                         {"kind": "untrigger", "id": t["id"], "mode": self.mode})])
         for r in rows:
             lines.append(f"• {r['tradingsymbol']} {r['product']} qty {r['quantity']:+d} avg {_rs(r['average'])} "
                          f"ltp {_rs(r['last'])} P&L {_rs(r['pnl'], True)}")
@@ -667,11 +673,23 @@ class TelegramControl(BuyBuilder):
                                                                  "mode": self.mode}),
                                 self._button("Change target", {"kind": "edit", "field": "target", "id": trade["id"],
                                                                "mode": self.mode})])
+        if not rows:
+            self.send("\n".join(lines), buttons)
+            return
         total = sum(r["pnl"] or 0 for r in rows)
         lines.append(f"Open P&L {_rs(total, True)}")
         buttons.append([self._button("🛑 Close all", {"kind": "closeall", "mode": self.mode}),
                         self._button("🔄 Refresh", {"kind": "positions"})])
         self.send("\n".join(lines), buttons)
+
+    def _waiting_buys(self) -> list[dict]:
+        """Premium-price buys waiting in Pro Scalper (made from Telegram or the app)."""
+        if self.scalper is None:
+            return []
+        with contextlib.suppress(Exception):
+            return [t for t in self.scalper.view(self.mode)["triggers"] if t["state"] == "waiting" and t.get("key")
+                    and t.get("watch_key") == t.get("key")]
+        return []
 
     def _scalp_trades(self, instrument: str) -> list[dict]:
         if self.scalper is None:
@@ -734,7 +752,7 @@ class TelegramControl(BuyBuilder):
                   "📋 Positions: each open position with a Close button (and Stoploss to cost where it has a stoploss)\n"
                   "📊 P&L: running P&L now\n"
                   "🟢 Buy: any NIFTY / SENSEX / BANKNIFTY CE or PE, step by step, or in one line: "
-                  "/buy nifty 24500 ce 2 sl 20 tgt 60 cost 20\n"
+                  "/buy nifty 24500 ce 2 sl 20 tgt 60 cost 20. Add above 180 to buy only when the premium reaches 180\n"
                   "🛒 Presets: place one of the orders you saved in the app (always with its stoploss)\n"
                   "🛑 Close all: close every open position and turn the kill switch on\n"
                   "/alerts 5000 3000: tell me when today's P&L reaches +₹5,000 or −₹3,000 (0 for off)\n"
@@ -798,6 +816,12 @@ class TelegramControl(BuyBuilder):
             self._builder_tap(action)
         elif kind == "edit":
             self._ask_edit(action)
+        elif kind == "untrigger":                          # cancelling a waiting buy sends nothing: no PIN
+            try:
+                self.scalper.cancel_trigger(action["id"])
+                self._edit(message, "Cancelled the waiting buy. Nothing was bought.")
+            except Exception as exc:  # noqa: BLE001 - say why
+                self._edit(message, f"Not cancelled: {self._why(exc)}")
         elif kind == "cancel":
             self._drop_group(action.get("group"))          # its Yes no longer works
             self._edit(message, "Cancelled. Nothing was sent.")
@@ -1230,6 +1254,17 @@ class TelegramControl(BuyBuilder):
         return text, "Yes, buy", do
 
     def place_preset(self, do: dict) -> str:
+        if do.get("entry"):
+            entry = do["entry"]
+            self.scalper.add_trigger({"mode": self.mode, "direction": entry["direction"], "level": entry["level"],
+                                      "kind": do["type"], "action": "buy", "key": do["key"], "strike_mode": "fixed",
+                                      "lots": do["lots"], "stop": do["stop"], "target": do["target"],
+                                      "max_premium": do["cap"], "to_cost": do.get("to_cost"), "watch": "premium",
+                                      "confirm": "touch"})
+            word = "goes above" if entry["direction"] == "above" else "comes down to"
+            return (f"⏳ Waiting: buys {do['key'].split(':', 1)[1]} when the premium {word} {_rs(entry['level'])}. "
+                    f"Pro Scalper places it (not above {_rs(do['cap'])}) and you get an alert when it fires. "
+                    f"Cancel it from 📋 Positions.")
         answer = self.scalper.order({"mode": self.mode, "kind": do["type"], "key": do["key"], "lots": do["lots"],
                                      "action": "buy", "stop": do["stop"], "target": do["target"],
                                      "max_premium": do["cap"], "to_cost": do.get("to_cost")},

@@ -287,7 +287,7 @@ function wantedKeys() {
     S.chain.rows.forEach((r) => ["ce", "pe"].forEach((k) => r[k] && keys.add(r[k].key)));
   }
   ((S.view && S.view.positions) || []).forEach((p) => { keys.add(p.key); keys.add(p.spot_key); });
-  ((S.view && S.view.triggers) || []).filter((t) => t.state === "waiting").forEach((t) => keys.add(t.spot_key));
+  ((S.view && S.view.triggers) || []).filter((t) => t.state === "waiting").forEach((t) => keys.add(t.watch_key || t.spot_key));
   return [...keys].filter(Boolean).sort();
 }
 
@@ -402,7 +402,7 @@ function paintLines() {
     notes.push(`${shortName(p)}: drag the stoploss or target line to move it`);
   }
   for (const t of S.view.triggers) {
-    if (t.state !== "waiting" || t.spot_key !== key) continue;
+    if (t.state !== "waiting" || (t.watch_key || t.spot_key) !== key) continue;
     add(t.level, css("--s4"), `${t.action === "buy" ? "Buy" : "Sell"} ${t.kind.toUpperCase()} ${t.direction} ${f2(t.level)}`, LWC.LineStyle.Dotted, { trig: t.id });
   }
   const pdb = S.pdb, today = pdb && pdb.settings.enabled && pdb.today;
@@ -1050,7 +1050,7 @@ function paintView() {
   $("#ps-triggers").replaceChildren(...(trig.length ? [h("table", { class: "ps-table num", style: "margin-top:8px" },
     h("thead", {}, h("tr", {}, ...["When", "Then", "Lots", "State", ""].map((t) => h("th", { text: t })))),
     h("tbody", {}, ...trig.map((t) => h("tr", {},
-      h("td", { text: `${t.spot_key.split(":")[1]} ${t.direction} ${f2(t.level)}${t.confirm === "close1m" ? " (1-min close)" : ""}` }),
+      h("td", { text: `${(t.watch_key || t.spot_key).split(":")[1]} ${t.direction} ${f2(t.level)}${t.confirm === "close1m" ? " (1-min close)" : ""}` }),
       h("td", { text: `${t.action === "buy" ? "Buy" : "Sell"} ${t.kind.toUpperCase()} ${t.strike_mode === "atm" && t.kind !== "fut" ? (t.offset ? `ATM ${t.offset > 0 ? "OTM" : "ITM"} ${Math.abs(t.offset)}` : "ATM") : (t.key || "").split(":")[1] || ""}${t.max_premium ? ` · at most ${f2(t.max_premium)}` : ""}` }),
       h("td", { text: String(t.lots) }),
       h("td", { class: "wrap" }, h("span", { class: "ps-tag " + (t.state === "waiting" ? "w" : t.state === "fired" ? "b" : "s"), text: t.state.toUpperCase() }), t.note ? h("span", { class: "ps-log", text: " " + t.note }) : null),
