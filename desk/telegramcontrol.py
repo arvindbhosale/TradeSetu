@@ -10,7 +10,10 @@ the desk has to be reachable from the internet). The rules that keep it safe:
   confirmation is a one-time code held in memory for 60 seconds: a second tap, a repeated delivery from Telegram
   or a restart can never send the order twice.
 * An optional PIN: orders from Telegram wait until you send the PIN, which unlocks them for some minutes. The
-  message with the PIN is deleted from the chat. Five wrong PINs lock the bot for 30 minutes.
+  message with the PIN is deleted from the chat. Five wrong PINs lock the bot for 30 minutes. 🟢 Buy asks for the
+  PIN first, before any step. When an order meets the lock anyway (the unlock ran out while you were picking), it
+  is kept: send the PIN and the same order comes back with the price now, for a fresh Yes. A wrong PIN keeps it
+  too. Nothing is ever sent without that Yes.
 * A message the desk reads late (it was off, or offline) is not acted on: you are told to send it again.
 * Closing a position an algo, a Pro Scalper trade or a chart order owns goes through that owner: the algo closes
   it and stops (so it cannot buy again at once), Pro Scalper exits its trade, and a chart order's stoploss and
@@ -41,7 +44,7 @@ from . import market, weekly
 from .broker import DERIVATIVES, OrderRejected, fees, multiplier
 from .kite import KiteError
 from .settings import home
-from .telegrambuy import BuyBuilder
+from .telegrambuy import DRAFT_SECONDS, BuyBuilder
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +53,7 @@ LIST_SECONDS = 300            # the buttons under a positions list or a preset l
 STALE_SECONDS = 90            # a message older than this when read is not acted on
 PIN_TRIES = 5
 PIN_LOCK_SECONDS = 1800
+RESUME_SECONDS = 180          # an order kept while you send the PIN waits this long
 CHASE_TRIES = 3               # a live closing order still open is repriced this many times
 CHASE_WAIT = 4.0              # seconds between looks at a live closing order
 ALERT_EVERY = 60              # P&L alerts are checked this often (seconds)
@@ -157,6 +161,7 @@ class TelegramControl(BuyBuilder):
         self._lock = threading.RLock()
         self._action = threading.Lock()          # one order action from Telegram at a time
         self._tokens: dict[str, dict] = {}
+        self._resume: dict | None = None          # what to do once the right PIN arrives
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._menu_sent = False
@@ -453,6 +458,10 @@ class TelegramControl(BuyBuilder):
             return
         command, _, rest = WORDS.get(text.lower(), text).partition(" ")
         command = command.split("@", 1)[0].lower()
+        self._resume = None                       # a new command replaces an order waiting for the PIN
+        if command == "/buy" and self.scalper is not None and self._locked_reason():
+            self.send(self._hold({"kind": "start_buy", "rest": rest}, "the buy starts right after"))
+            return
         handlers = {"/start": self.cmd_help, "/help": self.cmd_help, "/menu": self.cmd_help,
                     "/positions": self.cmd_positions, "/close": self.cmd_positions, "/pnl": self.cmd_pnl,
                     "/closeall": self.cmd_close_all, "/presets": self.cmd_presets,
@@ -479,6 +488,33 @@ class TelegramControl(BuyBuilder):
             return None
         return f"Orders are locked. Send your PIN (digits only) to unlock for {self.cfg['unlock_minutes']} min, then tap again."
 
+    def _hold(self, action: dict, after: str) -> str:
+        """Keep an order while the PIN is asked for; the text to send. Under the 30-minute lock nothing is kept."""
+        if self.runtime["locked_until"] > self._wall():
+            self._resume = None
+            return self._locked_reason() or ""
+        self._waiting = None
+        self._resume = {**action, "mode": self.mode, "until": self._wall() + RESUME_SECONDS}
+        return (f"🔒 Send your PIN first (digits only): {after}. Orders then stay unlocked for "
+                f"{self.cfg['unlock_minutes']} min.")
+
+    def _resume_order(self) -> None:
+        """After the right PIN: carry on with the order that was kept (it is asked again, with the price now)."""
+        action, self._resume = self._resume, None
+        if not action or action["until"] < self._wall():
+            return
+        if action["mode"] != self.mode:
+            self.send("The account the bot controls was changed meanwhile. Nothing was sent; start again.")
+            return
+        kind = action["kind"]
+        if kind == "start_buy":
+            self.cmd_buy(action["rest"])
+        elif kind == "draft":
+            self._draft = {**action["draft"], "id": uuid.uuid4().hex[:8], "until": self._wall() + DRAFT_SECONDS}
+            self._next()                                  # straight to the confirmation, priced now
+        else:
+            self._ask({}, action)
+
     def _pin(self, text: str) -> None:
         if not self.cfg["pin_hash"]:
             self.send("No PIN is set (Settings → Telegram control), so there is nothing to unlock.")
@@ -501,17 +537,21 @@ class TelegramControl(BuyBuilder):
                 ok = False
         if ok:
             self.send(f"🔓 Unlocked for {self.cfg['unlock_minutes']} min. (Your PIN message was deleted.)", keyboard=KEYBOARD)
+            self._resume_order()
         elif fails >= PIN_TRIES:
+            self._resume = None
             self.send("🔒 Wrong PIN 5 times: orders from Telegram are locked for 30 min.")
             self.desk.notifier.notify("Telegram control locked", "Five wrong PINs were sent to your bot. Orders from "
                                       "Telegram are locked for 30 minutes.", "bad")
         else:
-            self.send(f"Wrong PIN ({PIN_TRIES - fails} tries left).")
+            kept = " Your order is kept; send the PIN again." if self._resume and self._resume["until"] >= now else ""
+            self.send(f"Wrong PIN ({PIN_TRIES - fails} tries left).{kept}")
 
     def cmd_lock(self) -> None:
         with self._lock:
             self.runtime["unlocked_until"] = 0.0
             self._save()
+        self._resume = None
         self.send("🔒 Locked. Send your PIN to unlock." if self.cfg["pin_hash"] else
                   "No PIN is set. Set one in Settings → Telegram control to lock orders.")
 
@@ -603,10 +643,16 @@ class TelegramControl(BuyBuilder):
         except ControlError as exc:
             self.send(str(exc))
             return
-        if not rows:
+        waits = self._waiting_buys()
+        if not rows and not waits:
             self.send(f"{self._head()}: no open positions.", keyboard=KEYBOARD)
             return
-        lines, buttons = [f"{self._head()} open positions"], []
+        lines, buttons = [f"{self._head()} open positions" if rows else f"{self._head()}: no open positions."], []
+        for t in waits:
+            lines.append(f"⏳ Waiting: buy {t['lots']} lot{'s' if t['lots'] > 1 else ''} {t['key'].split(':', 1)[1]} when "
+                         f"the premium is {t['direction']} {_rs(t['level'])}")
+            buttons.append([self._button(f"Cancel waiting {t['key'].split(':', 1)[1]}",
+                                         {"kind": "untrigger", "id": t["id"], "mode": self.mode})])
         for r in rows:
             lines.append(f"• {r['tradingsymbol']} {r['product']} qty {r['quantity']:+d} avg {_rs(r['average'])} "
                          f"ltp {_rs(r['last'])} P&L {_rs(r['pnl'], True)}")
@@ -627,11 +673,23 @@ class TelegramControl(BuyBuilder):
                                                                  "mode": self.mode}),
                                 self._button("Change target", {"kind": "edit", "field": "target", "id": trade["id"],
                                                                "mode": self.mode})])
+        if not rows:
+            self.send("\n".join(lines), buttons)
+            return
         total = sum(r["pnl"] or 0 for r in rows)
         lines.append(f"Open P&L {_rs(total, True)}")
         buttons.append([self._button("🛑 Close all", {"kind": "closeall", "mode": self.mode}),
                         self._button("🔄 Refresh", {"kind": "positions"})])
         self.send("\n".join(lines), buttons)
+
+    def _waiting_buys(self) -> list[dict]:
+        """Premium-price buys waiting in Pro Scalper (made from Telegram or the app)."""
+        if self.scalper is None:
+            return []
+        with contextlib.suppress(Exception):
+            return [t for t in self.scalper.view(self.mode)["triggers"] if t["state"] == "waiting" and t.get("key")
+                    and t.get("watch_key") == t.get("key")]
+        return []
 
     def _scalp_trades(self, instrument: str) -> list[dict]:
         if self.scalper is None:
@@ -694,7 +752,7 @@ class TelegramControl(BuyBuilder):
                   "📋 Positions: each open position with a Close button (and Stoploss to cost where it has a stoploss)\n"
                   "📊 P&L: running P&L now\n"
                   "🟢 Buy: any NIFTY / SENSEX / BANKNIFTY CE or PE, step by step, or in one line: "
-                  "/buy nifty 24500 ce 2 sl 20 tgt 60 cost 20\n"
+                  "/buy nifty 24500 ce 2 sl 20 tgt 60 cost 20. Add above 180 to buy only when the premium reaches 180\n"
                   "🛒 Presets: place one of the orders you saved in the app (always with its stoploss)\n"
                   "🛑 Close all: close every open position and turn the kill switch on\n"
                   "/alerts 5000 3000: tell me when today's P&L reaches +₹5,000 or −₹3,000 (0 for off)\n"
@@ -758,21 +816,25 @@ class TelegramControl(BuyBuilder):
             self._builder_tap(action)
         elif kind == "edit":
             self._ask_edit(action)
+        elif kind == "untrigger":                          # cancelling a waiting buy sends nothing: no PIN
+            try:
+                self.scalper.cancel_trigger(action["id"])
+                self._edit(message, "Cancelled the waiting buy. Nothing was bought.")
+            except Exception as exc:  # noqa: BLE001 - say why
+                self._edit(message, f"Not cancelled: {self._why(exc)}")
         elif kind == "cancel":
             self._drop_group(action.get("group"))          # its Yes no longer works
             self._edit(message, "Cancelled. Nothing was sent.")
         elif kind in ("close", "closeall", "tocost", "preset"):
-            locked = self._locked_reason()
-            if locked:
-                self._waiting = None
-                self.send(locked)
+            if self._locked_reason():
+                self.send(self._hold(action, "then you see the order to confirm"))
                 return
             self._ask(message, action)
         elif kind == "yes":
-            locked = self._locked_reason()
-            if locked:
-                self._waiting = None
-                self._edit(message, locked + " Nothing was sent.")
+            if self._locked_reason():
+                self._drop_group(action.get("group"))
+                self._edit(message, "Nothing was sent. " + self._hold(
+                    self._again(action["do"]), "then this order comes back with the price now, for a fresh Yes"))
                 return
             self._drop_group(action.get("group"))          # and Cancel no longer applies
             if not self._action.acquire(blocking=False):
@@ -785,6 +847,15 @@ class TelegramControl(BuyBuilder):
             thread.start()
             if not self._background:            # tests: finish before returning
                 thread.join()
+
+    @staticmethod
+    def _again(do: dict) -> dict:
+        """The action that asks for this order again (its confirmation is rebuilt with the price now)."""
+        if do.get("draft"):
+            return {"kind": "draft", "draft": do["draft"]}
+        if do["kind"] == "preset":
+            return {"kind": "preset", "preset": do.get("preset")}
+        return {"kind": do["kind"], "instrument": do.get("instrument")}
 
     def _confirm_buttons(self, do: dict, yes: str) -> list:
         group = uuid.uuid4().hex
@@ -1183,6 +1254,17 @@ class TelegramControl(BuyBuilder):
         return text, "Yes, buy", do
 
     def place_preset(self, do: dict) -> str:
+        if do.get("entry"):
+            entry = do["entry"]
+            self.scalper.add_trigger({"mode": self.mode, "direction": entry["direction"], "level": entry["level"],
+                                      "kind": do["type"], "action": "buy", "key": do["key"], "strike_mode": "fixed",
+                                      "lots": do["lots"], "stop": do["stop"], "target": do["target"],
+                                      "max_premium": do["cap"], "to_cost": do.get("to_cost"), "watch": "premium",
+                                      "confirm": "touch"})
+            word = "goes above" if entry["direction"] == "above" else "comes down to"
+            return (f"⏳ Waiting: buys {do['key'].split(':', 1)[1]} when the premium {word} {_rs(entry['level'])}. "
+                    f"Pro Scalper places it (not above {_rs(do['cap'])}) and you get an alert when it fires. "
+                    f"Cancel it from 📋 Positions.")
         answer = self.scalper.order({"mode": self.mode, "kind": do["type"], "key": do["key"], "lots": do["lots"],
                                      "action": "buy", "stop": do["stop"], "target": do["target"],
                                      "max_premium": do["cap"], "to_cost": do.get("to_cost")},

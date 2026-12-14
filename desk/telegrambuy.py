@@ -1,14 +1,17 @@
 """Buy any NIFTY / SENSEX / BANKNIFTY option from the Telegram bot, step by step or in one line, and change a
 Pro Scalper trade's stoploss and target from the chat.
 
-Step by step: index → CE/PE → expiry → strike (ATM ± 4 with their ask, or type any strike) → lots → stoploss →
-target → move the stoploss to cost at +N points → a confirmation with the exact contract and prices. One line:
-``/buy nifty 24500 ce 2 sl 20 tgt 60 cost 20`` (anything left out is asked). Pro Scalper places the order, so
+Step by step: index → CE/PE → expiry → strike (ATM ± 4 with their ask, or type any strike) → lots → buy now or
+when the premium reaches a price → stoploss → target → move the stoploss to cost at +N points → a confirmation
+with the exact contract and prices. One line: ``/buy nifty 24500 ce 2 above 180 sl 20 tgt 60 cost 20`` (``at 180``
+/ ``below 150`` / ``now``; a line with the strike and no entry buys now; anything else left out is asked). A
+premium entry is a Pro Scalper trigger on the option's own price: it waits, buys once when the premium gets
+there, and ends at the square-off time. Pro Scalper places the order, so
 every Pro Scalper limit applies (armed, daily loss limit, lots), and it watches the stoploss, the target and the
 move to cost while the desk runs. Only buying is offered: no option writing from a phone.
 
 Typed answers are read only while the bot is waiting for one (a strike, lots, a level); otherwise digits are
-taken as the PIN.
+taken as the PIN. With a PIN set and orders locked, 🟢 Buy asks for the PIN before the first step.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ import uuid
 from datetime import datetime
 
 BUY_INDICES = ("NIFTY", "SENSEX", "BANKNIFTY")
-STEPS = ("index", "kind", "expiry", "contract", "lots", "stop", "target", "to_cost")
+STEPS = ("index", "kind", "expiry", "contract", "lots", "entry", "stop", "target", "to_cost")
 DRAFT_SECONDS = 600
 QUESTION = {"strike": "strike", "lots": "number of lots", "stop": "stoploss", "target": "target",
             "to_cost": "profit at which the stoploss moves to cost"}
@@ -42,6 +45,14 @@ def parse_level(text: str) -> dict | None:
     if value <= 0:
         return None
     return {"unit": "rupees" if rupees else "premium", "value": value}
+
+
+def parse_entry(text: str, direction: str | None = None) -> dict | None:
+    """'180' / '₹180' → buy when the premium reaches 180 (direction from the price now unless given)."""
+    number = re.fullmatch(r"(?:₹|rs\.?)?\s*(\d+(\.\d+)?)", text.strip().lower().replace(",", ""))
+    if not number or float(number.group(1)) <= 0:
+        return None
+    return {"level": float(number.group(1)), "direction": direction}
 
 
 class BuyBuilder:
@@ -81,17 +92,25 @@ class BuyBuilder:
         words = rest.lower().replace(",", " ").split()
         strike, expiry_word, i = None, None, 0
         keys = {"sl": "stop", "stop": "stop", "stoploss": "stop", "tgt": "target", "target": "target",
-                "cost": "to_cost", "lots": "lots", "lot": "lots", "exp": "expiry", "expiry": "expiry"}
+                "cost": "to_cost", "lots": "lots", "lot": "lots", "exp": "expiry", "expiry": "expiry",
+                "at": "entry", "above": "entry", "below": "entry", "when": "entry", "@": "entry"}
         while i < len(words):
             w = words[i]
             if w.upper() in BUY_INDICES:
                 draft["index"] = w.upper()
             elif w in ("ce", "pe"):
                 draft["kind"] = w
+            elif w == "now":
+                draft["entry"] = None
             elif w in keys and i + 1 < len(words):
                 field, value = keys[w], words[i + 1]
                 i += 1
-                if field == "expiry":
+                if field == "entry":
+                    entry = parse_entry(value, w if w in ("above", "below") else None)
+                    if not entry:
+                        return f"Entry “{value}” must be a premium price, for example above 180."
+                    draft["entry"] = entry
+                elif field == "expiry":
                     expiry_word = value
                 elif field == "lots":
                     if not value.isdigit() or not 1 <= int(value) <= 50:
@@ -136,6 +155,7 @@ class BuyBuilder:
             problem = self._set_strike(draft, strike)
             if problem:
                 return problem
+            draft.setdefault("entry", None)              # a full line with no entry price buys now, as before
         return None
 
     def _expiries(self, index: str) -> list[str]:
@@ -217,6 +237,15 @@ class BuyBuilder:
         quote = self._quote(draft["contract"]["key"])
         return quote.get("ask") or quote.get("ltp")
 
+    def _ask_entry(self, draft: dict) -> None:
+        self._waiting = {"step": "entry"}
+        quote = self._quote(draft["contract"]["key"])
+        ask, ltp = quote.get("ask") or quote.get("ltp"), quote.get("ltp")
+        now = f" Last ₹{ltp:,.2f}, ask ₹{ask:,.2f}." if ltp and ask else ""
+        self.send(f"{self._head_of(draft)}\nBuy now, or wait for a premium price?{now}\nType a price like "
+                  f"{round((ltp or 100) * 1.1):g} to buy when the premium reaches it, or above 180 / below 150.",
+                  [[self._pick("Buy now" + (f" (₹{ask:,.1f})" if ask else ""), "entry", None)]])
+
     def _ask_stop(self, draft: dict) -> None:
         self._waiting = {"step": "stop"}
         ask = self._price_now(draft)
@@ -293,6 +322,19 @@ class BuyBuilder:
                 self.send("Type the lots as a whole number from 1 to 50.")
                 return
             self._apply(draft, "lots", int(t))
+        elif step == "entry":
+            if t in ("now", "buy now"):
+                self._apply(draft, "entry", None)
+                return
+            words = t.split()
+            direction = words[0] if words and words[0] in ("above", "below", "at", "when") else None
+            entry = parse_entry(" ".join(words[1:]) if direction else t,
+                                direction if direction in ("above", "below") else None)
+            if not entry:
+                self._waiting = waiting
+                self.send("Type a premium price, for example 180, above 180 or below 150. Or Now.")
+                return
+            self._apply(draft, "entry", entry)
         elif step == "to_cost":
             if t in ("off", "no", "none", "0"):
                 self._apply(draft, "to_cost", None)
@@ -332,6 +374,23 @@ class BuyBuilder:
         quantity = lots * contract["lot_size"]
         from .telegramcontrol import _rs, _tick_round
 
+        entry = draft.get("entry")
+        if entry:
+            ltp = self._quote(key).get("ltp")
+            if not ltp:
+                self._draft = None
+                self.send(f"No last price for {contract['tradingsymbol']} right now. Nothing was sent.")
+                return
+            level = entry["level"]
+            direction = entry.get("direction") or ("above" if level > ltp else "below")
+            if (direction == "above" and ltp >= level) or (direction == "below" and ltp <= level):
+                self._draft = None
+                self.send(f"The premium is already {direction} {_rs(level)} (last {_rs(ltp)}). Nothing was sent. "
+                          f"Buy now, or pick a price it has not reached.")
+                return
+            entry = {"level": level, "direction": direction}
+            ask = level                                   # levels below are shown from the entry price
+
         def level(spec, sign):
             if not spec:
                 return "none"
@@ -341,14 +400,22 @@ class BuyBuilder:
 
         cost = draft["to_cost"]
         cap = _tick_round(ask * 1.05, contract["tick"], "up")
+        if entry:
+            when = (f"WAIT, then buy when the premium goes {'above' if entry['direction'] == 'above' else 'down to'} "
+                    f"{_rs(entry['level'])} (last {_rs(ltp)}) · about {_rs(entry['level'] * quantity)}\n"
+                    f"If it is not reached, it is cancelled at the square-off time.\n")
+        else:
+            when = f"ask now {_rs(ask)} · about {_rs(ask * quantity)}\n"
         text = (f"{self._head()}: BUY {lots} lot{'s' if lots > 1 else ''} ({quantity}) {contract['tradingsymbol']}\n"
-                f"{draft['index']} {_day(draft['expiry'])} {contract['strike']:g} {draft['kind'].upper()} · ask now "
-                f"{_rs(ask)} · about {_rs(ask * quantity)}\n"
+                f"{draft['index']} {_day(draft['expiry'])} {contract['strike']:g} {draft['kind'].upper()} · "
+                f"{when}"
                 f"Stoploss {level(draft['stop'], -1)}\nTarget {level(draft['target'], 1)}\n"
                 f"Stoploss to cost: {f'when up {cost:g} pts (about {_rs(ask + cost)})' if cost else 'off'}\n"
                 f"Pro Scalper places it and will not pay more than {_rs(cap)}.")
         do = {"kind": "preset", "key": key, "type": draft["kind"], "lots": lots, "stop": draft["stop"],
-              "target": draft["target"], "cap": cap, "name": "Telegram buy", "to_cost": cost}
+              "target": draft["target"], "cap": cap, "name": "Telegram buy", "to_cost": cost, "entry": entry,
+              # kept so a Yes that meets the PIN lock can ask again after the PIN, without the steps
+              "draft": {k: v for k, v in draft.items() if k not in ("id", "until")}}
         self._draft = None
         self.send(text + "\n\nTap Yes, buy within 60 s.", self._confirm_buttons(do, "Yes, buy"))
 

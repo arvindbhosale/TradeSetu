@@ -1301,11 +1301,17 @@ class Scalper:
         lots = int(raw.get("lots") or 0)
         if lots <= 0:
             raise ScalperError("Lots must be a whole number above zero.")
-        now = self.price(spot_key)
+        # "premium": watch the option's own price (buy when the premium reaches 180) instead of the underlying.
+        watch_key = spot_key
+        if raw.get("watch") == "premium":
+            if kind not in ("ce", "pe") or not leg:
+                raise ScalperError("A premium trigger needs the exact CE or PE contract.")
+            watch_key = leg["key"]
+        now = self.price(watch_key)
         if not now:
-            raise ScalperError(f"No live price for {spot_key}, so the trigger cannot be checked.")
+            raise ScalperError(f"No live price for {watch_key}, so the trigger cannot be checked.")
         if (direction == "above" and now >= level) or (direction == "below" and now <= level):
-            raise ScalperError(f"{spot_key.split(':')[1]} is at {now:,.2f}, already {direction} {level:,.2f}. "
+            raise ScalperError(f"{watch_key.split(':')[1]} is at {now:,.2f}, already {direction} {level:,.2f}. "
                                f"Trade now, or pick a level it has not reached.")
         for name, label in (("stop", "Stoploss"), ("target", "Target")):
             if (self._level_spec(raw.get(name), label) or {}).get("unit") == "price":
@@ -1319,6 +1325,7 @@ class Scalper:
                    "stop": self._level_spec(raw.get("stop"), "Stoploss"),
                    "target": self._level_spec(raw.get("target"), "Target"),
                    "max_premium": float(cap) if cap not in (None, "", 0) else None,
+                   "watch_key": watch_key, "to_cost": self._to_cost_spec(raw.get("to_cost")),
                    "confirm": raw.get("confirm") if raw.get("confirm") in ("touch", "close1m")
                    else self.state["prefs"]["trigger_confirm"],
                    "state": "waiting", "created": self._stamp(), "note": ""}
@@ -1353,10 +1360,11 @@ class Scalper:
             trigger = next((t for t in self.state["triggers"] if t["id"] == trigger_id), None)
             if trigger is None or trigger["state"] != "waiting":
                 raise ScalperError("That trigger is not waiting any more.")
-            now = self.price(trigger["spot_key"])
+            watch = trigger.get("watch_key") or trigger["spot_key"]
+            now = self.price(watch)
             if now and ((trigger["direction"] == "above" and now >= level) or
                         (trigger["direction"] == "below" and now <= level)):
-                raise ScalperError(f"{trigger['spot_key'].split(':')[1]} is at {now:,.2f}, already "
+                raise ScalperError(f"{watch.split(':')[1]} is at {now:,.2f}, already "
                                    f"{trigger['direction']} {level:,.2f}.")
             trigger["level"] = round(level, 2)
             self._save()
@@ -1366,13 +1374,14 @@ class Scalper:
         trigger["state"], trigger["fired_at"] = "fired", self._stamp()
         raw = {"mode": trigger["mode"], "kind": trigger["kind"], "action": trigger["action"], "lots": trigger["lots"],
                "stop": trigger["stop"], "target": trigger["target"], "spot_key": trigger["spot_key"],
-               "max_premium": trigger["max_premium"], "key": trigger.get("key")}
+               "max_premium": trigger["max_premium"], "key": trigger.get("key"), "to_cost": trigger.get("to_cost")}
         try:
             if trigger["strike_mode"] == "atm" and trigger["kind"] in ("ce", "pe"):
                 contract = self.strike_for(trigger["underlying"], trigger["kind"], trigger["expiry"],
                                            trigger["offset"], spot=price)
                 raw["key"] = f"{contract['exchange']}:{contract['tradingsymbol']}"
-            self.order(raw, source_note=f"trigger {trigger['direction']} {trigger['level']:,.2f}")
+            what = "premium " if trigger.get("watch_key") not in (None, trigger["spot_key"]) else ""
+            self.order(raw, source_note=f"trigger {what}{trigger['direction']} {trigger['level']:,.2f}")
             trigger["note"] = f"Fired at {price:,.2f}: {raw['action']} {raw['key']}."
             self.desk.notifier.notify(f"Pro Scalper trigger fired: {trigger['action']} {trigger['kind'].upper()}",
                                       trigger["note"], "warn" if trigger["mode"] == "live" else "info")
@@ -1399,6 +1408,7 @@ class Scalper:
             keys.update({p["key"], p["spot_key"]})
         for t in self.state["triggers"]:
             if t["state"] == "waiting":
+                keys.add(t.get("watch_key") or t["spot_key"])
                 keys.add(t["spot_key"])
                 if t.get("key"):
                     keys.add(t["key"])
@@ -1456,14 +1466,15 @@ class Scalper:
         for trigger in self.state["triggers"]:
             if trigger["state"] != "waiting":
                 continue
-            price = self.price(trigger["spot_key"])
+            watch = trigger.get("watch_key") or trigger["spot_key"]
+            price = self.price(watch)
             if not price:
                 continue
             level, above = trigger["level"], trigger["direction"] == "above"
             if trigger["confirm"] == "close1m":
                 minute = int(self._clock() // 60)
-                seen = self._minute.get(trigger["spot_key"])
-                self._minute[trigger["spot_key"]] = (minute, price)
+                seen = self._minute.get(watch)
+                self._minute[watch] = (minute, price)
                 if not seen or seen[0] == minute:
                     continue
                 close = seen[1]                     # the last price of the minute that just ended
