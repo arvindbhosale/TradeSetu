@@ -176,7 +176,7 @@ STRUCTURES = {
     "synthetic_short": {"bias": "bear", "name": "Synthetic short futures", "legs": [(-1, "CE", "0"), (1, "PE", "0")], "markets": ("bear",),
                         "about": "Sell the ATM call, buy the ATM put: moves like short futures. Unlimited risk on a rise."},
 }
-MODES = ("intraday", "positional", "signal")
+MODES = ("intraday", "positional", "signal", "overnight")
 LEG_SCOPES = ("sold", "bought", "all")
 # When a bought leg's own exit rule is hit while it covers a sold leg: close every leg (``all``), close it with the
 # sold legs of its type it covers, sold legs first (``side``), or leave it open while it covers one (``hold``).
@@ -550,9 +550,11 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
     specs = legs_for(structure, k, w, legs)
     if mode not in MODES:
         raise ValueError(f"mode must be one of {', '.join(MODES)}")
-    intraday = mode == "intraday"
+    intraday = mode in ("intraday", "overnight")       # both run on intraday candles
+    night = mode == "overnight"                         # enter today at the entry time, exit tomorrow at the exit time
     if intraday and bars.index.normalize().nunique() == len(bars):
-        raise ValueError("Intraday mode needs 1-15 minute candles, not day candles.")
+        raise ValueError(("Enter today, exit tomorrow" if night else "Intraday mode")
+                         + " needs 1-30 minute candles, not day candles.")
     if not intraday and bars.index.normalize().nunique() != len(bars):
         raise ValueError("Positional and signal modes use day candles.")
     if mode == "signal" and signal is None:
@@ -671,7 +673,8 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
 
     def open_book(i, spot, stamp):
         nonlocal cash, total_charges, skipped, book
-        expiry = pick_expiry(stamp, stamp, min_days if not intraday else 0.0)
+        # Overnight: an expiry at least a day away, so the legs are still there at tomorrow's exit time.
+        expiry = pick_expiry(stamp, stamp, max(min_days, 1.0) if night else min_days if not intraday else 0.0)
         for _ in range(ahead):
             expiry = pick_expiry(stamp, expiry + pd.Timedelta(minutes=1), 0.0)
         far = (pick_expiry(stamp, expiry + pd.Timedelta(minutes=1), 0.0)
@@ -837,7 +840,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                              f"{g['type']}", fill)
 
     def take_adds(i, stamp) -> None:
-        if not adds.active or not addable() or (intraday and stamp.time() >= t_exit):
+        if not adds.active or not addable() or (intraday and not night and stamp.time() >= t_exit):
             return
         spot = closes[i]
         if adds.scope == "position":
@@ -1112,9 +1115,30 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
     # "Exit days before expiry" counts trading sessions to the expiry day, holidays left out, as the F&O algo does.
     busday_holidays = sorted(str(pd.Timestamp(d).date()) for d in holidays)
     tried_day, stopped_i = None, None
+    session_no = np.cumsum(np.r_[True, days_index[1:] != days_index[:-1]]) if len(bars) else np.zeros(0, int)
+    t_last = pd.Timestamp("2000-01-01 15:25").time()          # an overnight entry opens up to here
+    opened_session = None
     for i in range(len(bars)):
         stamp, spot = stamps[i], closes[i]
-        if intraday:
+        if night:
+            moment = stamp.time()
+            if book is not None and moment >= t_entry:
+                tried_day = days_index[i]           # still holding at today's entry time: no second entry today
+            if book is None and t_entry <= moment <= t_last and stamp.weekday() in weekdays and tried_day != days_index[i]:
+                tried_day = days_index[i]
+                open_book(i, opens[i], stamp)
+                if book is not None:
+                    opened_session = session_no[i]
+            if book is not None:
+                check_reentries(i, stamp)
+                reason = check_stops(i, stamp)
+                later = session_no[i] > opened_session
+                expired = stamp >= book["expiry"]
+                if reason or expired or not live(book) or (later and (moment >= t_exit or session_no[i] > opened_session + 1)):
+                    close_book(i, spot, stamp, reason or ("expiry" if expired else
+                                                          "next-day exit" if live(book) else "all legs stopped"),
+                               at_expiry=expired)
+        elif intraday:
             moment = stamp.time()
             if book is None and t_entry <= moment < t_exit and stamp.weekday() in weekdays and tried_day != days_index[i]:
                 tried_day = days_index[i]                       # one entry a day

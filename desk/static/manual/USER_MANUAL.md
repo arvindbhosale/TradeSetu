@@ -54,6 +54,7 @@ The screenshots use sample data, not real prices.
    - [Create an algo from the result](#create-an-algo-from-the-result)
    - [Reading the result](#reading-the-result) (and Download in Excel)
    - [Positional (swing) backtests](#positional-swing-backtests)
+   - [Buy today, sell tomorrow (BTST / STBT)](#buy-today-sell-tomorrow-btst--stbt)
    - [AI scan](#ai-scan-find-a-winning-strategy-across-an-index)
    - [Optimise a strategy (walk-forward)](#optimise-a-strategy-walk-forward)
    - [Pair trading: two stocks that move together](#pair-trading-two-stocks-that-move-together)
@@ -82,6 +83,10 @@ The screenshots use sample data, not real prices.
 14. [Words used in this manual](#14-words-used-in-this-manual)
 
 ---
+
+## What's new (15 December 2026)
+
+- **Buy today, sell tomorrow (BTST) and sell today, buy tomorrow (STBT)** with your own entry and exit times: stocks (delivery), index and stock futures, and any option strategy (iron condor, butterfly, straddle, your own legs) on an index or an F&O stock. Backtest, paper and live. *(tested on practice data only)* See [Buy today, sell tomorrow](#buy-today-sell-tomorrow-btst--stbt).
 
 ## What's new (11 to 14 December 2026)
 
@@ -1511,6 +1516,25 @@ Kite's prices are not always adjusted for splits and bonuses. When a day opens a
 **Prices from** (a tile above the results) names the source and the dates the candles cover. When they cover less than the dates you chose, or Kite could not serve them, **Can you trust this result?** says so first: the figures are for the shorter period only.
 
 **Stoploss and target that never fired.** If you set a stoploss or target and no trade reached it, the trust box says so, with the deepest fall and highest rise any trade had from its entry. The trade list shows both for each trade (**Lowest / highest**, in % of the entry price). An intraday trade that never moved 3% cannot hit a 15% stoploss, so the results are the same as with none. Re-entry happens only after a stoploss, so it changes nothing either until the stoploss fires. Re-entries are marked "(re-entry)" in the trade list.
+
+### Buy today, sell tomorrow (BTST / STBT)
+
+Enter at a time you choose and exit at a time you choose on the **next trading day** (weekends and exchange holidays are skipped).
+
+| What | Where | Buy today, sell tomorrow | Sell today, buy tomorrow |
+|---|---|---|---|
+| Stock (delivery, CNC) | Backtest → Stocks, Algos → Stocks: strategy **Buy today, sell tomorrow (BTST / STBT)** | Yes | No: a stock sold in the cash market cannot be held short overnight. Use its future. |
+| Index or stock future | Backtest → Futures (same strategy, **Trade** chooses the side); Algos → Options & Futures → Futures, **When to trade: Enter today, exit tomorrow** | Buy today, sell tomorrow | Sell today, buy tomorrow |
+| Option strategy (iron condor, iron butterfly, straddle, strangle, spreads, your own legs) | Backtest → Option strategy and Algos → Options & Futures, **When to trade: Enter today, exit tomorrow** | The strategy's own legs: a long straddle buys, a short straddle or iron condor sells | |
+
+- **Enter at / Exit next day at**: the stock strategy offers every 5 minutes from 09:15 to 15:25; the F&O algo takes any time, with entries until 15:25. Candles must be intraday (5 minutes is usual) and the trade type Positional.
+- **Enter: Every day, Only on an up day, Only on a down day** (stocks and futures backtests): compares the price at the entry time with the previous day's close; **Advanced → Day's move at least (%)** sets how big the move must be. The F&O algo has no such filter yet.
+- An exit time later than the entry time (buy 10:00, sell 14:00 next day) trades every other day: no new entry while the last one is still open.
+- The F&O algo never uses a contract that expires on the entry day: on expiry day it takes the next expiry (the next month's future).
+- A stoploss or target the next morning closes that trade only; that day's new entry still happens.
+- If the desk was off at the exit time, it closes the trade as soon as it runs again.
+- **Settings → Trade window** (default 09:30-15:00) applies when it is enforced: a 15:15 entry is then held back. The algo shows a note when you create it. Widen the window, turn it off, or choose an entry time inside it.
+- Option strategies in the backtest use modelled premiums (India VIX), and real ones only where the live chain recorder saved them. A stock's options and futures need the F&O list refreshed from Kite (F&O tab).
 
 ### AI scan: find a winning strategy across an index
 

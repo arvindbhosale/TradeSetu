@@ -50,6 +50,8 @@ class Strategy:
     warmup_bars: int = 0                # rule strategies: candles of their own size a live algo must load
     warmup_minutes: int = 0             # ...and minutes of candles, for rules on bigger intraday timeframes
     spec: object = field(default=None, compare=False)    # rule strategies: the saved rules (desk/custom.py)
+    overnight: bool = False             # holds from one session to the next by design: positional trades only
+    shorts_take_params: bool = False    # ``shorts`` takes the strategy's parameters too
 
     def entry_signal(self, bars: pd.DataFrame, params: dict | None = None) -> pd.Series | None:
         """Where the buy condition itself holds, or None when the strategy has no separate one (its position is
@@ -89,6 +91,8 @@ class Strategy:
         """1 while the Sell-short side holds (rule strategies with one), else all 0."""
         if self.shorts is None or self.engine is not None:
             return pd.Series(0, index=bars.index)
+        if self.shorts_take_params:
+            return self.shorts(bars, **self.resolve(params)).reindex(bars.index).fillna(0).astype(int).clip(0, 1)
         return self.shorts(bars).reindex(bars.index).fillna(0).astype(int).clip(0, 1)
 
     def direction(self, bars: pd.DataFrame, params: dict | None = None) -> pd.Series:
@@ -118,7 +122,7 @@ class Strategy:
         return {"key": self.key, "name": self.name, "description": self.description,
                 "params": [{**p.__dict__, "choices": [list(c) for c in p.choices]} for p in self.params],
                 "intraday_only": self.intraday_only, "own_levels": self.engine is not None,
-                "shorts": self.shorts is not None,
+                "shorts": self.shorts is not None, "overnight": self.overnight,
                 "source": self.source, "custom": self.key.startswith("custom:"), "style": self.style or "Other",
                 "markets": list(self.markets), "legend": self.legend, "note": self.note}
 
@@ -346,6 +350,92 @@ def opening_range_breakout(bars, minutes):
     return out
 
 
+# -- buy today, sell tomorrow (BTST) and sell today, buy tomorrow (STBT) -------------------------------------------
+# Times are whole numbers like 1515 for 15:15: a pick list in the UI, every 5 minutes of the session.
+
+CLOCK_CHOICES = tuple((h * 100 + m, f"{h:02d}:{m:02d}") for h in range(9, 16) for m in range(0, 60, 5)
+                      if 915 <= h * 100 + m <= 1525)
+WHEN_CHOICES = ((0, "Every day"), (1, "Only on an up day"), (2, "Only on a down day"))
+
+
+def overnight_holds(bars: pd.DataFrame, enter_at: int, exit_at: int, when: int = 0, move_pct: float = 0.0,
+                    side: int = 1) -> pd.Series:
+    """1 from the candle that ends at ``enter_at`` (HHMM) on one session until the candle that ends at ``exit_at``
+    on the next session in ``bars``, else 0. The engines act on a candle at the next one's open, so the trade opens
+    at ``enter_at`` and closes at ``exit_at`` the next day. A day already holding at ``enter_at`` (an exit time
+    after the entry time) does not open again: the trade still closes at its exit time and the next one opens the
+    session after. ``when`` 1 / 2 enters only when the price at the entry time is up / down on the previous
+    session's last close by at least ``move_pct`` % (for the Sell-today side, 1 still means an up day)."""
+    if bars.index.normalize().nunique() == len(bars):
+        return pd.Series(0, index=bars.index)    # day candles have no time of day (the engines refuse them first)
+    if enter_at not in dict(CLOCK_CHOICES) or exit_at not in dict(CLOCK_CHOICES):
+        raise ValueError("Entry and exit times must be between 09:15 and 15:25, in steps of 5 minutes")
+    gaps = pd.Series(bars.index).diff().dropna()
+    step = gaps[gaps < pd.Timedelta(hours=3)].min() if len(gaps) else pd.Timedelta(minutes=5)
+    step = step if isinstance(step, pd.Timedelta) and step > pd.Timedelta(0) else pd.Timedelta(minutes=5)
+    ends = bars.index + step
+    clock = ends.hour * 100 + ends.minute
+    days = bars.index.normalize()
+    closes = bars["Close"].to_numpy(float)
+    first = np.r_[True, days[1:] != days[:-1]]
+    out = np.zeros(len(bars), dtype=int)
+    holding, entered_session, session = False, -1, -1
+    prev_close = None            # the last close of the session before this one
+    day_close = None
+    entered_today = exited_today = False
+    for i in range(len(bars)):
+        if first[i]:
+            session += 1
+            prev_close, day_close = day_close, None
+            entered_today = exited_today = False
+        if holding and session > entered_session and clock[i] >= exit_at:
+            holding, exited_today = False, True
+        elif not holding and not entered_today and not (exited_today and exit_at >= enter_at) \
+                and clock[i] >= enter_at and clock[i] < 1530:
+            entered_today = True     # one try a session, whether the filter lets it through or not
+            ok = True
+            if when and prev_close:
+                change = (closes[i] / prev_close - 1) * 100
+                ok = change >= move_pct if when == 1 else change <= -move_pct
+            elif when:
+                ok = False           # no earlier session in the candles: the move cannot be measured
+            if ok:
+                holding, entered_session = True, session
+        out[i] = 1 if holding else 0
+        day_close = closes[i]
+    return pd.Series(out, index=bars.index)
+
+
+def check_overnight(strategy, params: dict | None, holds_overnight: bool, long_only: bool = False) -> None:
+    """Raise ValueError when the overnight strategy is run where it cannot work: as an intraday (same-day) trade,
+    or on its Sell-today side where only buying is possible (stocks in the cash market)."""
+    if not getattr(strategy, "overnight", False):
+        return
+    if not holds_overnight:
+        raise ValueError(f"{strategy.name} holds to the next day: choose the Positional trade type")
+    if long_only and strategy.resolve(params).get("side", 1) != 1:
+        raise ValueError("Sell today, buy tomorrow needs futures or options: a stock bought or sold in the cash "
+                         "market cannot be held short overnight. Run it on a future (Backtest → Futures, or Algos → "
+                         "F&O with a stock or index future)")
+
+
+def overnight_long(bars, side, enter_at, exit_at, when, move_pct):
+    return overnight_holds(bars, enter_at, exit_at, when, move_pct) if side == 1 else pd.Series(0, index=bars.index)
+
+
+def overnight_short(bars, side, enter_at, exit_at, when, move_pct):
+    return overnight_holds(bars, enter_at, exit_at, when, move_pct) if side == -1 else pd.Series(0, index=bars.index)
+
+
+OVERNIGHT_PARAMS = (
+    Param("side", "Trade", 1, -1, 1, choices=((1, "Buy today, sell tomorrow"), (-1, "Sell today, buy tomorrow"))),
+    Param("enter_at", "Enter at", 1515, 915, 1525, choices=CLOCK_CHOICES),
+    Param("exit_at", "Exit next day at", 930, 915, 1525, choices=CLOCK_CHOICES),
+    Param("when", "Enter", 0, 0, 2, choices=WHEN_CHOICES),
+    Param("move_pct", "Day's move at least (%)", 0.0, 0.0, 20.0, integer=False, advanced=True),
+)
+
+
 _QT = "je-suis-tm/quant-trading"
 _FT = "freqtrade/freqtrade-strategies"
 
@@ -394,6 +484,13 @@ STRATEGIES: dict[str, Strategy] = {s.key: s for s in (
              (Param("fast", "Fast EMA", 9, 2, 100), Param("slow", "Slow EMA", 21, 5, 300)), vwap_trend, intraday_only=True),
     Strategy("orb", "Opening range breakout (intraday)", "Buy a close above the high of the first minutes after 09:15; out below its low.",
              (Param("minutes", "Opening range (minutes)", 15, 5, 120),), opening_range_breakout, intraday_only=True),
+    Strategy("overnight", "Buy today, sell tomorrow (BTST / STBT)",
+             "Enter at a set time, exit at a set time on the next trading day. Buy today, sell tomorrow; or sell "
+             "today, buy tomorrow (futures and options only: a stock cannot be held short overnight).",
+             OVERNIGHT_PARAMS, overnight_long, intraday_only=True, style="Overnight", overnight=True, markets=("bull", "bear"),
+             shorts=overnight_short, shorts_take_params=True,
+             note="Needs intraday candles and a positional trade. On the entry day it buys at the entry time; the "
+                  "exit is the next session's exit time, holidays skipped."),
     Strategy("buy_hold", "Buy and hold", "Buy on the first day and hold. The baseline.", (), buy_hold,
              entries=buy_hold),     # always a buy: an intraday run buys again each morning
 )}

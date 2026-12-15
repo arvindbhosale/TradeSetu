@@ -66,6 +66,7 @@ from .strategies import (
     MAX_LATE_CANDLES,
     MAX_LATE_PCT,
     STRATEGIES,
+    check_overnight,
     late_entry_check,
     run_starts,
     signal_start,
@@ -191,6 +192,7 @@ def run_strategy(bars: pd.DataFrame, strategy, strategy_params: dict | None = No
         raise ValueError(f"only {len(bars)} candles in the range; a backtest needs at least 30")
     if strategy.intraday_only and not params.intraday:
         raise ValueError(f"{strategy.name} needs intraday candles. Choose a minute-based or 1-hour interval.")
+    check_overnight(strategy, resolved, params.holds_overnight, long_only=True)
     if getattr(strategy, "engine", None) is not None:
         return strategy.engine(bars, resolved, params, benchmark, schedule, finer=finer, trade_from=trade_from,
                                strategy=strategy, bigger=bigger)
