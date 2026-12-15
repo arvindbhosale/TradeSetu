@@ -41,8 +41,8 @@ def test_check_dte():
                                                ("2025-10-06", "Thursday")])
 def test_overnight_dte_1_to_4_never_enters_on_expiry_day(start, expiry_day):
     bars, vix = sensex(start)
-    kw = dict(structure="iron_fly", mode="overnight", lot_size=20, capital=2_000_000, entry_time="15:15",
-              exit_time="09:30", w=30)
+    kw = {"structure": "iron_fly", "mode": "overnight", "lot_size": 20, "capital": 2_000_000, "entry_time": "15:15",
+          "exit_time": "09:30", "w": 30}
     every = run_structure("SENSEX", bars, vix, **kw)
     assert expiry_day in entry_weekdays(every)              # without the filter it trades on expiry day too
     dte = run_structure("SENSEX", bars, vix, dte=[1, 2, 3, 4], **kw)
