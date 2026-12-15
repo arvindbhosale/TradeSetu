@@ -16,6 +16,7 @@ from .fyers import Fyers
 from .groww import Groww
 from .kotak import KotakNeo
 from .noren import Shoonya
+from .sahi import Sahi
 from .upstox import Upstox
 
 # "supported": every desk feature works with it (live prices, algos, GTT stoplosses, Telegram). "experimental":
@@ -49,6 +50,12 @@ BROKERS: dict[str, dict] = {
     "shoonya": {"label": "Shoonya (Finvasia)", "status": "experimental", "cls": Shoonya,
                 "notes": "Shoonya API (free). Signs in through Shoonya's page with the client ID and secret code "
                          "from trade.shoonya.com → API Key. Orders work only from the static IP saved there."},
+    "sahi": {"label": "Sahi", "status": "experimental", "cls": Sahi,
+             "notes": "Sahi trading API. Make a TOTP API key in Sahi → API keys: the desk then signs in by itself "
+                      "(one sign-in lasts until 6 AM). Live prices stream; Sahi's own margin for a basket of legs. "
+                      "No GTT at Sahi: the stoploss of a GTT rests at Sahi as an SL order, the desk watches the "
+                      "target. Orders work only from the static IP registered with Sahi. NSE/BSE cash and F&O only "
+                      "(Sahi has no MCX yet)."},
 }
 
 

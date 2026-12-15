@@ -135,7 +135,8 @@ class RestBroker:
                 self.error = f"{self.label} needs {', '.join(missing)} in Settings → Broker."
                 raise KiteError(self.error)
             self.creds, self.error = entry, None
-            tools = TOOLS + (("modify_order",) if type(self)._native_modify is not RestBroker._native_modify else ())
+            tools = TOOLS + (("modify_order",) if type(self)._native_modify is not RestBroker._native_modify else ()) \
+                + (("get_basket_margins",) if hasattr(self, "basket_margins") else ())
             self.tools = {tool: {"description": "", "schema": {}} for tool in tools}
             self._connected = True
             self._auto_login_failed = None
@@ -278,7 +279,7 @@ class RestBroker:
                 body = response.json()
             except ValueError:
                 body = {"message": response.text[:300]}
-        if status in (401, 403) or self.session_expired(status, body):
+        if status == 401 or (status == 403 and self.forbidden_means_session(body)) or self.session_expired(status, body):
             self.token = None
             if auth and retry and self.auto_login():
                 return self.request(method, path, params=params, json_body=json_body, data=data, headers=headers,
@@ -291,6 +292,10 @@ class RestBroker:
 
     def session_expired(self, status: int, body) -> bool:
         return False
+
+    def forbidden_means_session(self, body) -> bool:
+        """Whether an HTTP 403 means the session ended (most brokers) rather than a refused IP or permission."""
+        return True
 
     def failed(self, body) -> bool:
         return isinstance(body, dict) and str(body.get("status", "")).lower() in ("error", "failure", "false")
@@ -381,6 +386,8 @@ class RestBroker:
             return self.trades()
         if tool == "get_gtts":
             return self.gtts()
+        if tool == "get_basket_margins" and hasattr(self, "basket_margins"):
+            return self.basket_margins(list(args.get("orders") or []))
         if tool == "place_gtt_order":
             return self.place_gtt(args)
         if tool == "delete_gtt_order":

@@ -305,7 +305,7 @@
 
   // The broker's short name for the header ("Neo: trading"), from the broker chosen in Settings → Broker.
   const BROKER_SHORT = { kite: "Kite", kotak: "Neo", upstox: "Upstox", dhan: "Dhan", angelone: "Angel", fyers: "Fyers",
-    groww: "Groww", shoonya: "Shoonya" };
+    groww: "Groww", shoonya: "Shoonya", sahi: "Sahi" };
   // The connected broker's full name for messages ("Kite", "Kotak Neo").
   const bl = () => { const k = state.app.kite || {}; return k.broker && k.broker !== "kite" ? (k.broker_label || "the broker") : "Kite"; };
   function brokerShortName(kite) {
@@ -2930,7 +2930,7 @@
       busy(button, false);
       if (m.error) marginLine = `Margin could not be worked out now: ${m.error}`;
       else {
-        const what = m.margin_source === "kite" ? `Margin needed (Zerodha's figure): ${rupees(m.margin)}` : `Margin needed: about ${rupees(m.margin)} (desk's estimate)`;
+        const what = m.margin_source === "kite" ? `Margin needed (${bl() === "Kite" ? "Zerodha" : bl()}'s figure): ${rupees(m.margin)}` : `Margin needed: about ${rupees(m.margin)} (desk's estimate)`;
         marginLine = `${what}. ${m.mode === "live" ? `Available in ${bl()}` : "Paper cash free"}: ${rupees(m.funds)}.`
           + (m.short ? `\n\nWARNING: not enough funds. Short by ${rupees(m.margin - m.funds)}; entries will be skipped until funds are added.` : "")
           + (m.margin_note ? `\n${m.margin_note}` : "");
@@ -5551,7 +5551,7 @@
       const fundsLabel = state.mode === "live" ? `Available in ${bl()}` : "Paper cash";
       box.replaceChildren(
         h("div", { class: "tiles" },
-          tile("Margin needed", rupees(r.total), "Zerodha's figure, with hedge benefit"),
+          tile("Margin needed", rupees(r.total), `${r.owner || "Zerodha"}'s figure, with hedge benefit`),
           tile("Without hedge", rupees(r.without_hedge), "If each leg were a separate order"),
           tile("Hedge benefit", rupees(r.hedge_benefit), null, r.hedge_benefit > 0 ? "pos" : ""),
           tile(fundsLabel, rupees(r.funds), r.funds_note, r.short ? "neg" : "")),

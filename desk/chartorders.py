@@ -288,7 +288,7 @@ class ChartOrders:
         if self.desk.kite.connected and margin_module.supported(self.desk.kite):
             try:
                 got = margin_module.basket(self.desk.kite, [{**order, "price": order.get("price") or 0}], order["product"])
-                return {"amount": got.get("total"), "source": "Zerodha"}
+                return {"amount": got.get("total"), "source": got.get("owner") or "Zerodha"}
             except margin_module.MarginUnavailable as exc:
                 reason = str(exc)
             except KiteError as exc:
