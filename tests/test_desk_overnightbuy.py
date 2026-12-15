@@ -8,6 +8,7 @@ import pytest
 
 from desk import market
 from desk.broker import OrderRejected
+from desk.kite import KiteError
 from desk.overnightbuy import OvernightBuy, check_rules, trading_days_between
 
 
@@ -248,3 +249,219 @@ def test_api_routes(tmp_path, monkeypatch):
         assert saved["settings"]["lots"] == 2
         assert client.put("/api/overnight-buy", json={"mode": "live"}).status_code == 400
         assert client.post("/api/overnight-buy/exit", json={"id": "nope"}).status_code == 400
+
+
+# -- live (real money) ---------------------------------------------------------------------------------------------
+class FakeKite:
+    def __init__(self):
+        self.connected = True
+        self.tools = {t: {} for t in ("get_quotes", "place_gtt_order", "delete_gtt_order", "modify_order", "cancel_order")}
+        self.book, self.modified, self.cancelled = {}, [], []
+
+    def orders(self):
+        return list(self.book.values())
+
+    def modify_order(self, order_id, variety="regular", **changes):
+        self.modified.append((order_id, changes))
+        self.book[order_id]["price"] = changes.get("price")
+
+    def cancel_order(self, order_id, variety="regular"):
+        self.cancelled.append(order_id)
+
+    def fill(self, order_id, status="COMPLETE", filled=None, average=None):
+        order = self.book[order_id]
+        order.update(status=status, filled_quantity=order["quantity"] if filled is None else filled,
+                     average_price=order["price"] if average is None else average)
+
+
+class LiveDesk(FakeDesk):
+    def __init__(self):
+        super().__init__()
+        self.kite, self.gtts, self.live_enabled = FakeKite(), {}, True
+        self.settings = type("S", (), {"get": lambda _s, key: self.live_enabled if key == "live_enabled" else None})()
+        self.gtt_refuse = False
+
+    def auto_place(self, raw, mode, source, fill_price=None, **kw):
+        placed = super().auto_place(raw, mode, source, fill_price, **kw)
+        if mode == "live":
+            order_id = f"O{len(self.orders)}"
+            self.kite.book[order_id] = {"order_id": order_id, "status": "OPEN", "quantity": raw["quantity"],
+                                        "price": raw["price"], "filled_quantity": 0, "average_price": 0}
+            return {"ok": True, "order_id": order_id}
+        return placed
+
+    def auto_gtt(self, raw, mode, source, protective=False):
+        if self.gtt_refuse:
+            raise OrderRejected(["GTT refused"])
+        gtt_id = f"G{len(self.gtts) + 1}"
+        self.gtts[gtt_id] = {**raw, "status": "active", "protective": protective}
+        return {"ok": True, "order_id": gtt_id}
+
+    def cancel_gtt(self, mode, gtt_id):
+        if self.gtts[gtt_id]["status"] != "active":
+            raise KiteError("GTT is not active")
+        self.gtts[gtt_id]["status"] = "deleted"
+
+    def gtt_status(self, mode, gtt_id):
+        g = self.gtts.get(gtt_id)
+        if not g:
+            return None
+        return {"status": g["status"], "raw": {"orders": [{"result": {"order_result": {"order_id": g.get("order")}}}]}}
+
+
+def make_live(tmp_path, when="2026-12-03 09:20"):
+    bot, scalper, clock = make(tmp_path, when=when)
+    scalper.desk = bot.desk = LiveDesk()
+    bot.set_settings({"daily_loss_limit": 5000, "mode": "live", "phrase": "trade overnight live"})
+    bot.step(clock["now"])
+    return bot, scalper, clock
+
+
+def at_s(clock, when):
+    clock["now"] = datetime.strptime(when, "%Y-%m-%d %H:%M:%S").replace(tzinfo=market.IST)
+    return clock["now"]
+
+
+def test_switching_to_live_needs_the_phrase_a_loss_limit_live_enabled_and_kite(tmp_path):
+    bot, scalper, _ = make(tmp_path)
+    scalper.desk = bot.desk = LiveDesk()
+    with pytest.raises(ValueError, match="daily loss limit"):
+        bot.set_settings({"mode": "live", "phrase": "TRADE OVERNIGHT LIVE"})
+    with pytest.raises(ValueError, match="Type"):
+        bot.set_settings({"mode": "live", "daily_loss_limit": 3000, "phrase": "yes"})
+    bot.desk.live_enabled = False
+    with pytest.raises(ValueError, match="switched off in Settings"):
+        bot.set_settings({"mode": "live", "daily_loss_limit": 3000, "phrase": "TRADE OVERNIGHT LIVE"})
+    bot.desk.live_enabled = True
+    del bot.desk.kite.tools["place_gtt_order"]
+    with pytest.raises(ValueError, match="place gtt order"):
+        bot.set_settings({"mode": "live", "daily_loss_limit": 3000, "phrase": "TRADE OVERNIGHT LIVE"})
+    bot.desk.kite.tools["place_gtt_order"] = {}
+    assert bot.set_settings({"mode": "live", "daily_loss_limit": 3000, "phrase": "TRADE OVERNIGHT LIVE"})["mode"] == "live"
+    with pytest.raises(ValueError, match="daily loss limit"):
+        bot.set_settings({"daily_loss_limit": 0})
+    assert bot.set_settings({"mode": "paper"})["mode"] == "paper"            # back to paper needs no phrase
+
+
+def test_live_buy_is_a_limit_at_the_ask_followed_to_the_fill_then_a_gtt_stoploss(tmp_path):
+    bot, scalper, clock = make_live(tmp_path)
+    scalper.set(CE, 95.0)
+    bot.step(at_s(clock, "2026-12-03 10:00:00"))
+    buy = scalper.desk.orders[0]
+    assert buy["mode"] == "live" and buy["order_type"] == "LIMIT" and buy["price"] == 95.35 and buy["product"] == "NRML"
+    assert bot.state["day"]["sides"]["CE"]["state"] == "buying" and not bot.state["positions"]
+    bot.step(at_s(clock, "2026-12-03 10:00:03"))
+    assert not scalper.desk.kite.modified                             # waits 15 s before moving the price
+    scalper.desk.kite.fill("O1", average=95.3)
+    bot.step(at_s(clock, "2026-12-03 10:00:06"))
+    (p,) = bot.state["positions"]
+    assert p["mode"] == "live" and p["fill"] == 95.3 and p["stop"] == 47.65 and p["gtt"] == "G1"
+    gtt = scalper.desk.gtts["G1"]
+    assert gtt["side"] == "SELL" and gtt["trigger"] == 47.65 and gtt["limit"] == 45.25 and gtt["protective"]
+    assert bot.claimed(CE, "", "live") == 65 and bot.claimed(CE, "", "paper") == 0
+    # While the GTT is active the desk does not sell on the stoploss itself.
+    scalper.set(CE, 47.0)
+    bot.step(at_s(clock, "2026-12-03 11:00:00"))
+    assert bot.state["positions"] and len(scalper.desk.orders) == 1
+
+
+def test_unfilled_live_buy_is_moved_once_then_cancelled_and_a_part_fill_is_kept(tmp_path):
+    bot, scalper, clock = make_live(tmp_path)
+    scalper.set(CE, 95.0)
+    bot.step(at_s(clock, "2026-12-03 10:00:00"))
+    scalper.set(CE, 96.0)
+    bot.step(at_s(clock, "2026-12-03 10:00:16"))
+    assert scalper.desk.kite.modified == [("O1", {"order_type": "LIMIT", "quantity": 65, "price": 96.35})]
+    bot.step(at_s(clock, "2026-12-03 10:00:32"))
+    assert scalper.desk.kite.cancelled == ["O1"]
+    scalper.desk.kite.fill("O1", status="CANCELLED", filled=0)
+    bot.step(at_s(clock, "2026-12-03 10:00:35"))
+    assert bot.state["day"]["sides"]["CE"]["state"] == "not_filled" and not bot.state["positions"]
+    # The put: a part fill before the cancel is the trade.
+    scalper.set(PE, 88.0)
+    bot.step(at_s(clock, "2026-12-03 10:05:00"))
+    bot.state["settings"]["lots"] = 2                      # (already sent for 1 lot; the part fill decides the size)
+    scalper.desk.kite.book["O2"]["quantity"] = 130
+    scalper.desk.kite.fill("O2", status="CANCELLED", filled=65, average=88.3)
+    bot.step(at_s(clock, "2026-12-03 10:05:03"))
+    (p,) = bot.state["positions"]
+    assert p["side"] == "PE" and p["quantity"] == 65 and p["lots"] == 1 and p["fill"] == 88.3
+    assert scalper.desk.gtts["G1"]["quantity"] == 65
+
+
+def test_live_buy_waits_for_bid_and_ask_and_does_not_chase_past_10_percent(tmp_path):
+    bot, scalper, clock = make_live(tmp_path)
+    scalper.quotes[CE] = {"ltp": 95.0, "bid": None, "ask": None, "source": "last"}
+    bot.step(at_s(clock, "2026-12-03 10:00:00"))
+    side = bot.state["day"]["sides"]["CE"]
+    assert side["state"] == "waiting" and "no buyers" in side["note"] and not scalper.desk.orders
+    scalper.set(CE, 105.0)                                 # trigger 94.5, cap 103.95
+    bot.step(at_s(clock, "2026-12-03 10:00:05"))
+    assert "more than 10%" in bot.state["day"]["sides"]["CE"]["note"] and not scalper.desk.orders
+    scalper.set(CE, 99.0, spread=8.0)                     # bid 95, ask 103: an 8% gap
+    bot.step(at_s(clock, "2026-12-03 10:00:10"))
+    assert "gap between buyers" in bot.state["day"]["sides"]["CE"]["note"]
+    scalper.set(CE, 103.6)                                 # ask 103.85
+    bot.step(at_s(clock, "2026-12-03 10:00:15"))
+    assert scalper.desk.orders[0]["price"] == 103.95       # ask + 2 ticks, capped at 10% above the trigger
+
+
+def test_gtt_stoploss_fired_at_kite_is_followed_to_its_fill(tmp_path):
+    bot, scalper, clock = make_live(tmp_path)
+    scalper.set(CE, 95.0)
+    bot.step(at_s(clock, "2026-12-03 10:00:00"))
+    scalper.desk.kite.fill("O1")
+    bot.step(at_s(clock, "2026-12-03 10:00:03"))
+    g = scalper.desk.gtts["G1"]
+    g.update(status="triggered", order="GO1")
+    scalper.desk.kite.book["GO1"] = {"order_id": "GO1", "status": "COMPLETE", "quantity": 65, "price": 45.25,
+                                     "filled_quantity": 65, "average_price": 46.1}
+    bot.step(at_s(clock, "2026-12-03 10:00:40"))
+    assert not bot.state["positions"]
+    (c,) = bot.state["closed"]
+    assert c["mode"] == "live" and c["exit_price"] == 46.1 and c["reason"] == "Stoploss (GTT at Kite)"
+    assert bot.state["day"]["stops"] == 1 and bot.view()["live_summary"]["trades"] == 1
+    assert bot.view()["summary"]["trades"] == 0
+
+
+def test_live_next_day_exit_deletes_the_gtt_then_sells_and_moves_lower_until_filled(tmp_path):
+    bot, scalper, clock = make_live(tmp_path)
+    scalper.set(CE, 95.0)
+    bot.step(at_s(clock, "2026-12-03 10:00:00"))
+    scalper.desk.kite.fill("O1")
+    bot.step(at_s(clock, "2026-12-03 10:00:03"))
+    scalper.set(CE, 120.0)
+    bot.step(at_s(clock, "2026-12-04 09:25:00"))
+    assert scalper.desk.gtts["G1"]["status"] == "deleted"
+    sell = scalper.desk.orders[-1]
+    assert sell["side"] == "SELL" and sell["mode"] == "live" and sell["price"] == 119.65 and sell["intent"] == "close"
+    bot.step(at_s(clock, "2026-12-04 09:25:11"))
+    assert scalper.desk.kite.modified[-1][1]["price"] == 119.55             # bid − (2 + 2) ticks
+    assert len(scalper.desk.orders) == 2                                    # moved, never a second sell
+    scalper.desk.kite.fill("O2", average=119.6)
+    bot.step(at_s(clock, "2026-12-04 09:25:14"))
+    (c,) = bot.state["closed"]
+    assert c["exit_price"] == 119.6 and c["reason"] == "09:25 next-day exit" and c["mode"] == "live"
+
+
+def test_live_exit_refused_when_the_gtt_cannot_be_deleted_and_gtt_failure_is_alerted(tmp_path):
+    bot, scalper, clock = make_live(tmp_path)
+    scalper.desk.gtt_refuse = True
+    scalper.set(CE, 95.0)
+    bot.step(at_s(clock, "2026-12-03 10:00:00"))
+    scalper.desk.kite.fill("O1")
+    bot.step(at_s(clock, "2026-12-03 10:00:03"))
+    (p,) = bot.state["positions"]
+    assert p["gtt"] is None and "NO stoploss at Kite" in " ".join(scalper.desk.notes)
+    scalper.set(CE, 47.0)                                       # no GTT: the desk sells on the stoploss itself
+    bot.step(at_s(clock, "2026-12-03 11:00:00"))
+    assert scalper.desk.orders[-1]["side"] == "SELL" and bot.state["positions"][0]["exit"]
+
+
+def test_daily_loss_limit_stops_new_live_buys(tmp_path):
+    bot, scalper, clock = make_live(tmp_path)
+    bot.state["closed"].append({"mode": "live", "net": -6000.0, "sold_at": "2026-12-03 09:25:30", "side": "CE"})
+    scalper.set(CE, 95.0)
+    bot.step(at_s(clock, "2026-12-03 10:00:00"))
+    assert not scalper.desk.orders and "daily loss limit" in bot.state["day"]["sides"]["CE"]["note"]
+    assert "daily loss limit hit" in " ".join(scalper.desk.notes)

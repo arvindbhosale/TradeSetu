@@ -860,4 +860,4 @@ Seven strategies from trading videos and ideas were tested on NIFTY (some also o
 - **Small changes matter.** Real slippage, a slightly lower volatility or a different strike can turn a winning test into a losing one. Test the bad case, not only the average.
 - **Paper trade before live.** A model of option prices is not real fills. A month of paper trades with real bid and ask prices shows what the backtest could only guess.
 
-**In TradeSetu:** Previous Day Breakout and EMA Retest are in **Backtest** and in **Pro Scalper** ([manual](/manual#previous-day-breakout-nifty-option-buying)); Overnight option buying is a paper-only algo under **Algos** ([manual](/manual#overnight-option-buying-paper-only)). Each backtest shows its results by year so you can see where the profit came from.
+**In TradeSetu:** Previous Day Breakout and EMA Retest are in **Backtest** and in **Pro Scalper** ([manual](/manual#previous-day-breakout-nifty-option-buying)); Overnight option buying is an algo under **Algos**, paper or live ([manual](/manual#overnight-option-buying-paper-and-live)). Each backtest shows its results by year so you can see where the profit came from.

@@ -528,13 +528,20 @@
   </div>
   <div id="algo-overnight" hidden>
     <div class="panel">
-      <h2>Overnight Option Buying <span class="pill">Paper only</span></h2>
+      <h2>Overnight Option Buying <span class="pill" id="ob-mode-pill">Paper</span></h2>
       <p class="hint">Nifty weekly options. At <strong>9:20</strong> the desk marks the call and the put priced closest to <strong>₹62.5</strong> (a side priced outside ₹50 to ₹75 is not traded that day; on expiry day next week's expiry is used). It <strong>buys</strong> a side when its price rises <strong>50%</strong> from the 9:20 price (₹60 → ₹90), places the <strong>stoploss 50% below</strong> the buy price, and <strong>sells at 9:25 the next trading day</strong>. Each side is bought at most once a day. Paper buys fill at the best ask and sells at the best bid, so the log below shows the real slippage. The desk must be running at 9:20 and 9:25 (a carried trade is sold as soon as the desk is back). The backtest made money but leaned on modelled option prices: paper-trade it before any thought of real money.</p>
+      <p class="hint"><strong>Live (real money)</strong> sends real LIMIT orders to Kite: buy at the best ask (never more than 10% above the buy price), a <strong>GTT stoploss at Kite</strong> right after the fill so the trade is protected overnight even with the desk off, and the next-day sell at the best bid. It needs live trading on in Settings, a daily loss limit and a Kite Connect login. Details: <a href="/manual#overnight-buying-with-real-money" target="_blank">user manual</a>.</p>
       <form id="form-overnight">
         <div class="row">
           <label class="check"><input type="checkbox" name="enabled"> Switched on</label>
           <label>Lots <input name="lots" type="number" min="1" max="20" step="1" value="1"></label>
+          <label>Mode <select name="mode"><option value="paper">Paper</option><option value="live">Live · real money</option></select></label>
+          <label>Daily loss limit, live (₹) <input name="daily_loss_limit" type="number" min="0" step="500" value="0"></label>
         </div>
+        <div class="row" id="ob-live-confirm" hidden>
+          <label>To trade real money, type TRADE OVERNIGHT LIVE <input name="phrase" autocomplete="off" spellcheck="false" placeholder="TRADE OVERNIGHT LIVE"></label>
+        </div>
+        <p class="warnbox" id="ob-live-problems" hidden></p>
         <div class="row">
           <label class="check"><input type="checkbox" name="skip_vix_rise"> Skip if India VIX rose over 5% the day before</label>
           <label class="check"><input type="checkbox" name="skip_before_expiry"> Skip the day before expiry</label>
@@ -557,6 +564,11 @@
             <label>Mark the options at <input name="mark_at" type="time"></label>
             <label>Sell next day at <input name="exit_at" type="time"></label>
           </div>
+          <div class="row">
+            <label>Don't buy above the buy price by more than (%) <input name="max_above_trigger_pct" type="number" min="1" max="100" step="1"></label>
+            <label>Largest buyer-seller gap (%) <input name="max_spread_pct" type="number" min="0.5" max="50" step="0.5"></label>
+            <label>Live price buffer (ticks) <input name="buffer_ticks" type="number" min="0" max="20" step="1"></label>
+          </div>
         </details>
         <button type="submit">Save</button>
       </form>
@@ -565,7 +577,7 @@
     </div>
     <div class="panel"><h3>Today</h3><div class="scroll" id="ob-today"></div></div>
     <div class="panel"><h3>Open trades</h3><div class="scroll" id="ob-open"></div></div>
-    <div class="panel"><h3>Paper results</h3><p class="hint" id="ob-summary"></p><div class="scroll" id="ob-closed"></div></div>
+    <div class="panel"><h3>Results</h3><p class="hint" id="ob-summary"></p><p class="hint" id="ob-live-summary"></p><div class="scroll" id="ob-closed"></div></div>
   </div>
   <div id="algo-crypto" hidden>
     <div class="panel">

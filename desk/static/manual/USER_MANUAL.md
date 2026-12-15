@@ -71,7 +71,7 @@ The screenshots use sample data, not real prices.
    - [Close algo positions yourself](#close-algo-positions-yourself)
    - [Supervisor](#supervisor)
    - [Options & Futures algos](#options--futures-algos)
-   - [Overnight option buying (paper only)](#overnight-option-buying-paper-only)
+   - [Overnight option buying (paper and live)](#overnight-option-buying-paper-and-live)
    - [Crypto algos on Delta Exchange India](#crypto-algos-on-delta-exchange-india)
 9. [Trade: orders, GTT, Kite](#9-trade-orders-gtt-kite)
    - [Pro Scalper: quick option trades from the index chart](#pro-scalper-quick-option-trades-from-the-index-chart)
@@ -118,7 +118,7 @@ A short list, in plain words, of what changed in the last few weeks. Each line l
 
 **Algos**
 
-- **Overnight option buying** (paper only): buys a NIFTY option after a 50% jump and sells it at 9:25 the next morning. *(tested on practice data only)* See [Overnight option buying](#overnight-option-buying-paper-only).
+- **Overnight option buying** (paper, and since 14 December live with real money): buys a NIFTY option after a 50% jump and sells it at 9:25 the next morning. *(tested on practice data only)* See [Overnight option buying](#overnight-option-buying-paper-and-live).
 - **Crypto algos on Delta Exchange India**, with Delta charts, a Delta backtest, a **Crypto options** page and a **Crypto P&L** page. See [Crypto algos](#crypto-algos-on-delta-exchange-india).
 - **Create an algo from every backtest**, including intraday index option buying on minute candles, and algos that trade **one chosen expiry** only. See [Create an algo from the result](#create-an-algo-from-the-result).
 - **Leg builder** on the Options & Futures algo form: Buy or Sell, Call or Put, strike and lots for each leg. See [Options & Futures algos](#options--futures-algos).
@@ -2123,9 +2123,9 @@ A held entry is checked again every 20 seconds and goes ahead once prices are fi
 - Every opening leg counts towards **Max orders per day**: a four-leg condor uses four.
 - Close in-the-money legs before 15:30 on expiry day: every leg is closed at the exit time on its expiry day for this reason.
 
-### Overnight option buying (paper only)
+### Overnight option buying (paper and live)
 
-**Algos → Overnight buying.** A fixed set of rules that buys a NIFTY option in the afternoon and sells it the next morning. It trades on the **paper** account only: live is refused.
+**Algos → Overnight buying.** A fixed set of rules that buys a NIFTY option in the afternoon and sells it the next morning. It trades on the **paper** account, or with **real money** at Kite once you switch it to Live (see [Overnight buying with real money](#overnight-buying-with-real-money)). Paper trade it first.
 
 1. **At 9:20** the desk marks the weekly call (CE) and put (PE) whose price is closest to **₹62.5**. A side priced outside ₹50 to ₹75 is not traded that day. On expiry day it uses next week's expiry.
 2. **Buy** a side when its price rises **50%** from the 9:20 price (₹60 → ₹90).
@@ -2139,6 +2139,32 @@ Two skips, both on by default: no trade on a day after India VIX rose more than 
 - The position is carried overnight (NRML). The kill switch and the journal apply. Your **trade window** in Settings (09:30 to 15:00 by default) still limits its buys; the page warns when it does. Widen the window if you want buys until 15:29.
 - The desk must be running at 9:20, through the day and at 9:25 the next morning: a server always is; the desktop app must be open.
 - **What the research found.** On modelled option prices from February 2019 to December 2026 it made money every year, but the ten best trades made 44% of the profit, and a check on real 2026 option prices found a smaller profit than the model. Paper trade it for a month and compare before trusting it.
+- **Price checks (paper and live).** When the buy price is reached, the buy waits while the sellers' price is more than **10%** above the buy price (a jump straight through it is not chased; it buys if the price comes back under that), or while the gap between buyers and sellers is wider than **5%** of the price. The **Today** table says why a buy is waiting. Both are under **Advanced**.
+
+#### Overnight buying with real money
+
+Set **Mode** to **Live · real money**, enter a **Daily loss limit** in rupees, type **TRADE OVERNIGHT LIVE** in the box that appears and press **Save**. It is refused, with the reason on the page, unless:
+
+- **Live trading** is switched on in **Settings**,
+- you set a daily loss limit above ₹0,
+- you are logged in to Kite with **Kite Connect** (your own app, from your registered static IP address). It must be able to read quotes, change and cancel orders and place GTTs.
+
+From then on every new buy is a real order. Trades already open keep the mode they were bought in. Switching back to Paper needs no phrase.
+
+What it does with real money:
+
+1. **Buy.** A LIMIT order at the sellers' price plus 2 ticks (₹0.10), never above 10% over the buy price. It needs real buyers and sellers in the order book: no last-traded-price guesses. If it has not filled in 15 seconds it is moved once to the new sellers' price, then cancelled. A part fill is kept as the trade. A cancelled buy is not tried again that day for that side.
+2. **Stoploss at Kite.** As soon as the buy fills, a **GTT stoploss** is placed at Kite: it triggers at the stoploss and sends a sell 5% below it (so a fast fall still fills). The GTT stays at Kite overnight, so the trade is protected when this app is closed, the computer is off or you are not logged in. While the GTT is active the app does not sell on the stoploss itself. When the GTT fires, the app follows its sell order to the fill and records the real price. If the GTT cannot be placed you get an alert and the app watches the stoploss only while it runs: place a stoploss at Kite yourself before closing the app.
+3. **Sell at 9:25 next day** (and when you press **Exit**). The app first deletes the GTT (so there is never a second sell), then sends a LIMIT sell at the buyers' price minus 2 ticks. Not filled in 10 seconds: moved 2 ticks lower, again and again, with an alert after 5 moves. If the GTT cannot be deleted, no sell is sent and it tries again.
+4. **Daily loss limit.** Live trades closed today plus open live trades valued at the buyers' price. When that loss reaches your limit, no new live buy is made that day; open trades keep their GTT stoploss and their 9:25 sell.
+
+Things to know before using real money:
+
+- One NIFTY lot (65) of a ₹90 option is about ₹5,850, plus charges. Your **Max order value** and **Max orders per day** in Settings apply. The kill switch stops new buys, not the sells.
+- Kite must be logged in at **9:20** (to mark the options), through the day (to buy) and at **9:25** next morning (to sell). The GTT protects the stoploss without a login; the 9:25 sell does not happen without one, and is made as soon as you log in.
+- A price that opens below the stoploss is sold by the GTT near the opening price, which can be far below the stoploss. A GTT sell that does not fill at its limit stays open at Kite: check Kite's order book when you get a "GTT stoploss fired" alert.
+- Alerts and Telegram say **(LIVE)** for every real buy and sell. **Results** shows paper and live trades separately; the **Mode** column marks each trade.
+- Tested only against a simulated Kite, not yet with real orders: start with 1 lot.
 
 ### Crypto algos on Delta Exchange India
 
