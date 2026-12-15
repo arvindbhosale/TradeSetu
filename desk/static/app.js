@@ -2605,9 +2605,19 @@
     if (b.dataset.kind === "supervisor") refreshSupervisor();
   }));
 
-  // -- Overnight Option Buying (paper): desk/overnightbuy.py ---------------------------------------------------------
+  // -- Overnight Option Buying (paper or live): desk/overnightbuy.py --------------------------------------------------
   const OB_STATES = { waiting: "Waiting for the buy price", bought: "Bought", out_of_range: "Not traded: price out of range",
-    skipped: "Skipped", refused: "Refused", no_price: "No price" };
+    skipped: "Skipped", refused: "Refused", no_price: "No price", buying: "Buying (LIVE order at Kite)",
+    not_filled: "Not filled" };
+  function overnightLiveUi(d) {
+    const form = $("#form-overnight"), live = form.mode.value === "live";
+    $("#ob-live-confirm").hidden = !(live && d && d.mode !== "live");
+    const typed = Number(form.daily_loss_limit.value || 0) > 0;
+    const problems = ((d && d.live && d.live.problems) || []).filter((t) => !(typed && t.startsWith("Set a daily loss limit")));
+    $("#ob-live-problems").textContent = live && problems.length ? `Live is not possible yet: ${problems.join(" ")}` : "";
+    $("#ob-live-problems").hidden = !(live && problems.length);
+  }
+  let obLast = null;
   async function refreshOvernight(fill = true) {
     let d;
     try { d = await api("/overnight-buy"); } catch (err) { showError("#ob-error", err); return; }
@@ -2615,7 +2625,14 @@
     $("#ob-window").textContent = d.window_warning || ""; $("#ob-window").hidden = !d.window_warning;
     const rs = (v) => `${v < 0 ? "−" : ""}₹${inr.format(Math.abs(v))}`;
     const form = $("#form-overnight"), s = d.settings, r = s.rules;
+    obLast = d;
+    const pill = $("#ob-mode-pill");
+    pill.textContent = d.mode === "live" ? "LIVE · real money" : "Paper";
+    pill.classList.toggle("bad", d.mode === "live");
+    if (d.live && d.live.error) showError("#ob-error", new Error(`Live orders: ${d.live.error}. Retrying.`));
     if (fill) {
+      form.mode.value = d.mode; form.phrase.value = ""; form.daily_loss_limit.value = s.daily_loss_limit;
+      ["max_above_trigger_pct", "max_spread_pct", "buffer_ticks"].forEach((k) => { form[k].value = s[k]; });
       form.enabled.checked = s.enabled; form.lots.value = s.lots; form.skip_vix_rise.checked = s.skip_vix_rise;
       form.skip_before_expiry.checked = s.skip_before_expiry; form.one_stop_a_day.checked = s.one_stop_a_day;
       ["target_price", "low", "high", "rise_pct", "stop_pct", "vix_rise_pct", "mark_at", "exit_at"].forEach((k) => { form[k].value = r[k]; });
@@ -2633,20 +2650,29 @@
         { label: "Buy at", num: true, get: (x) => (x.trigger != null ? inr2.format(x.trigger) : null) },
         { label: "State", get: (x) => x.note || OB_STATES[x.state] || x.state }], sides, "No options marked."));
     }
+    overnightLiveUi(d);
     $("#ob-open").replaceChildren(table([
+      { label: "Mode", get: (p) => (p.mode === "live" ? "LIVE" : "Paper") },
       { label: "Option", get: (p) => p.tradingsymbol },
       { label: "Bought", get: (p) => p.bought_at },
       { label: "Buy price", num: true, get: (p) => inr2.format(p.fill) },
       { label: "Stoploss", num: true, get: (p) => inr2.format(p.stop) },
+      { label: "At Kite", get: (p) => (p.mode !== "live" ? "" : p.selling ? "Selling…" : p.gtt ? `GTT ${p.gtt}` : (p.gtt_note || "No GTT: the desk watches the stoploss")) },
       { label: "Now", num: true, get: (p) => (p.ltp != null ? inr2.format(p.ltp) : null) },
       { label: "P&L ₹", num: true, get: (p) => (p.pnl != null ? inr.format(p.pnl) : null), tone: (p) => tone(p.pnl) },
-      { label: "", get: (p) => h("button", { type: "button", class: "small", text: "Exit", onclick: async (e) => {
+      { label: "", get: (p) => (p.selling ? null : h("button", { type: "button", class: "small", text: "Exit", onclick: async (e) => {
+        if (p.mode === "live" && !confirm(`Sell ${p.quantity} ${p.tradingsymbol} now at Kite (real money)?`)) return;
         busy(e.target, true, "Selling…");
         try { await api("/overnight-buy/exit", { method: "POST", body: { id: p.id } }); await refreshOvernight(false); }
-        catch (err) { showError("#ob-error", err); busy(e.target, false); } } }) }], d.positions, "No open trades."));
+        catch (err) { showError("#ob-error", err); busy(e.target, false); } } })) }], d.positions, "No open trades."));
     const m = d.summary;
     $("#ob-summary").textContent = m.trades ? `${m.trades} paper trades · net ${rs(m.net)} after charges · ${m.win_rate}% won · calls ${rs(m.calls_net)}, puts ${rs(m.puts_net)} · bought on average ₹${inr2.format(m.avg_slippage)} above the buy price set` : "No paper trades yet.";
+    const lm = d.live_summary || {};
+    const today = d.live && d.live.day_pnl != null ? ` · today ${rs(d.live.day_pnl)} (limit ${rs(-s.daily_loss_limit)})` : "";
+    $("#ob-live-summary").textContent = lm.trades ? `${lm.trades} LIVE trades · net ${rs(lm.net)} after charges · ${lm.win_rate}% won · bought on average ₹${inr2.format(lm.avg_slippage)} above the buy price set${today}` : (today ? `No live trades closed yet${today}` : "");
+    $("#ob-live-summary").hidden = !$("#ob-live-summary").textContent;
     $("#ob-closed").replaceChildren(table([
+      { label: "Mode", get: (c) => (c.mode === "live" ? "LIVE" : "Paper") },
       { label: "Bought", get: (c) => c.bought_at },
       { label: "Option", get: (c) => c.tradingsymbol },
       { label: "Buy price set", num: true, get: (c) => inr2.format(c.trigger) },
@@ -2667,11 +2693,16 @@
       rules.mark_at = form.mark_at.value; rules.exit_at = form.exit_at.value;
       await api("/overnight-buy", { method: "PUT", body: { enabled: form.enabled.checked, lots: Number(form.lots.value),
         skip_vix_rise: form.skip_vix_rise.checked, skip_before_expiry: form.skip_before_expiry.checked,
-        one_stop_a_day: form.one_stop_a_day.checked, rules } });
+        one_stop_a_day: form.one_stop_a_day.checked, rules, mode: form.mode.value, phrase: form.phrase.value,
+        daily_loss_limit: Number(form.daily_loss_limit.value || 0),
+        max_above_trigger_pct: Number(form.max_above_trigger_pct.value), max_spread_pct: Number(form.max_spread_pct.value),
+        buffer_ticks: Number(form.buffer_ticks.value) } });
       await refreshOvernight();
     } catch (err) { showError("#ob-error", err); }
     busy(button, false);
   });
+  $("#form-overnight").mode.addEventListener("change", () => overnightLiveUi(obLast));
+  $("#form-overnight").daily_loss_limit.addEventListener("input", () => overnightLiveUi(obLast));
   setInterval(() => { if (!$("#algo-overnight").hidden && !$("#tab-algos").hidden && !document.hidden) refreshOvernight(false); }, 10000);
 
   let fnoLegs = null;                                  // the F&O algo form's leg editor, made in startFnoAlgos
