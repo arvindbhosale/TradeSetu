@@ -789,6 +789,12 @@
     sync();
   }
 
+  // Days to expiry ticked on a form: [] when every box is ticked (any day), else the ticked numbers (7 = 7 or more).
+  function dteOf(form, name) {
+    const boxes = $$("input[name=" + name + "]", form), on = boxes.filter((c) => c.checked).map((c) => Number(c.value));
+    return on.length === boxes.length ? [] : on;
+  }
+
   function legExitsOf(form, id) {
     return form.elements.leg_rules.value === "on" ? $("#" + id).read() : { unit: "pct" };
   }
@@ -1039,7 +1045,7 @@
       } else if (kind === "structure") {
         await api("/fno-algos", { method: "POST", body: { name, kind: "structure", structure: body.structure, underlying: body.underlying,
           expiry_kind: body.expiry_kind, ...readExpiryPick($("#bt-deploy-expiry")), schedule: body.mode, entry_time: body.entry_time, exit_time: body.exit_time,
-          exit_days_before: body.exit_days_before, min_days: body.min_days, strategy: body.strategy, weekdays: body.weekdays, k: body.k, w: body.w,
+          exit_days_before: body.exit_days_before, min_days: body.min_days, strategy: body.strategy, weekdays: body.weekdays, dte: body.dte || [], k: body.k, w: body.w,
           legs: body.legs, lots: body.lots, leg_exits: body.leg_exits, leg_scope: body.leg_scope, hedge_exit: body.hedge_exit || "all", max_loss: maxLoss, target: Number(body.target_rs || 0),
           stop_pct: Number(body.stop_pct || 0), target_pct: Number(body.target_pct || 0), rr: Number(body.rr || 0), margin_pct: body.margin_pct, mode, steps: body.steps, adds: body.adds } });
         made.push(name); await refreshFnoAlgos();
@@ -1961,6 +1967,7 @@
     form.elements.rr.value = a.rr || 0;
     form.elements.hedge_exit.value = a.hedge_exit || "all";
     $$("input[name=fwd]", form).forEach((c) => { c.checked = (a.weekdays || []).includes(Number(c.value)); });
+    $$("input[name=fdte]", form).forEach((c) => { c.checked = !(a.dte || []).length || a.dte.includes(Number(c.value)); });
     $("#fno-exits").load(a.leg_exits || { unit: "pct", stop_loss: a.leg_sl_pct || 0 });
     form.legRulesSync(a.leg_exits || { stop_loss: a.leg_sl_pct || 0 });
     $("#fno-steps").load(a.steps);
@@ -2763,6 +2770,7 @@
       ...(form.kind.value === "structure" && form.schedule.value === "signal" ? { trade_type: form.trade_type.value } : {}), entry_time: form.entry_time.value, exit_time: form.exit_time.value,
       exit_days_before: num("exit_days_before"), min_days: num("min_days"), strategy: form.strategy.value, strategy_params: params,
       weekdays: $$("input[name=fwd]", form).filter((c) => c.checked).map((c) => Number(c.value)),
+      dte: form.kind.value === "structure" ? dteOf(form, "fdte") : [],
       k: num("k"), w: num("w"), lots: num("lots"), leg_exits: legExitsOf(form, "fno-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, max_loss: num("max_loss"), target: num("target"),
       stop_pct: num("stop_pct"), target_pct: num("target_pct"), ...rrFields(form, ["target", "target_pct"]), limit_buffer_pct: num("limit_buffer_pct"), margin_pct: num("margin_pct"), max_spread_pct: num("max_spread_pct"), spread_cost_pct: num("spread_cost_pct"), mode: form.mode.value, steps: $("#fno-steps").read(), adds: $("#fno-adds").read(),
       ...(form.kind.value === "structure" && fnoLegs ? { legs: fnoLegs.own() || null } : {}),
@@ -2831,6 +2839,7 @@
           : "Day candles: it checks the strategy once a day, at the entry time, and holds overnight (NRML) while the strategy says so.";
       $$(".fno-positional", form).forEach((el) => { el.hidden = schedule !== "positional"; });
       $$(".fno-days", form).forEach((el) => { el.hidden = schedule === "signal"; });
+      $$(".fno-dte", form).forEach((el) => { el.hidden = futures || schedule === "signal"; });
       $("#fno-params").hidden = schedule !== "signal";
       $$(".fno-k", form).forEach((el) => { el.hidden = futures || !x.uses_k || edited || x.custom; });
       $$(".fno-w", form).forEach((el) => { el.hidden = futures || !x.uses_w || edited || x.custom; });
@@ -5071,10 +5080,11 @@
       event.preventDefault();
       const button = $("button[type=submit]", form); showError("#sbt-error", null); syncSharedDates(); busy(button, true, "Running…");
       const weekdays = $$("input[name=wd]", form).filter((c) => c.checked).map((c) => Number(c.value));
+      const dte = dteOf(form, "dte");
       const num = (name) => Number(form[name].value || 0);
       const body = { structure: form.structure.value, underlying: form.underlying.value, mode: form.mode.value, start: form.start.value, end: form.end.value,
         expiry_kind: form.expiry_kind.value, expiry_ahead: Number(form.expiry_ahead.value || 0), interval: form.interval.value, entry_time: form.entry_time.value, exit_time: form.exit_time.value,
-        min_days: num("min_days"), exit_days_before: num("exit_days_before"), strategy: form.strategy.value, weekdays,
+        min_days: num("min_days"), exit_days_before: num("exit_days_before"), strategy: form.strategy.value, weekdays, dte,
         k: num("k"), w: num("w"), legs: ownLegs(), leg_exits: legExitsOf(form, "sbt-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, stop_pct: num("stop_pct"), target_pct: num("target_pct"),
         stop_rs: num("stop_rs"), target_rs: num("target_rs"), ...rrFields(form, ["target_pct", "target_rs"]), lots: num("lots"),
         margin_pct: num("margin_pct"), iv_scale: num("iv_scale"), skew: num("skew"), slippage_pct: num("slippage_pct"), slippage_pts: num("slippage_pts"), capital: num("capital"),

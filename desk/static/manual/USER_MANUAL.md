@@ -87,6 +87,7 @@ The screenshots use sample data, not real prices.
 ## What's new (15 December 2026)
 
 - **Buy today, sell tomorrow (BTST) and sell today, buy tomorrow (STBT)** with your own entry and exit times: stocks (delivery), index and stock futures, and any option strategy (iron condor, butterfly, straddle, your own legs) on an index or an F&O stock. Backtest, paper and live. *(tested on practice data only)* See [Buy today, sell tomorrow](#buy-today-sell-tomorrow-btst--stbt).
+- **Days to expiry at entry** for option strategy backtests and F&O algos: tick 1 2 3 4 to skip expiry day whichever weekday the expiry falls on (SENSEX weeklies moved from Friday to Tuesday to Thursday; ticking weekdays alone gets old years wrong). The Excel **Settings** sheet now lists the entry and exit times, weekdays and days to expiry the option backtest ran with. SENSEX and other BSE option backtests always use modelled prices: real prices are stored for NSE only. *(tested on practice data only)* See [Run (backtest)](#run-backtest).
 
 ## What's new (11 to 14 December 2026)
 
@@ -1755,6 +1756,10 @@ The model prices every leg with Black-Scholes at one volatility. For figures on 
 |---|---|
 | **Intraday** | On the ticked weekdays, open at the **entry time** on 1, 2, 3, 4, 5, 15 or 30-minute candles and close at the **exit time** (or at expiry on expiry day). |
 | **Positional** | Day candles: open on the ticked weekdays at the open, close **N trading days before expiry** (holidays in Settings left out, as the algo counts them) or settle at expiry (intrinsic value). |
+**Days to expiry at entry** (intraday, enter today exit tomorrow, positional): trading days left to the nearest expiry, holidays left out; **0** is expiry day and **7+** is 7 or more. All ticked means any day. It works together with the weekdays: both must allow the day. Example: a SENSEX "DTE 1-4" strategy ticks 1, 2, 3 and 4, so it never opens on expiry day, whether that was Friday (until 2024), Tuesday (January to August 2025) or Thursday (from September 2025). The F&O algo form has the same boxes, counted to the nearest listed expiry; when the contract list cannot be read, the algo does not open that day.
+
+**Model prices.** Without stored real prices, every premium comes from Black-Scholes on India VIX, with the same volatility at entry and exit. Real option prices usually sit above the moves that follow, and that gap is what option selling earns, so the model shows short-option strategies (especially overnight) worse than real prices would. Use a model run to compare settings, not to forecast. SENSEX and BANKEX are always modelled: the stored real prices are NSE's.
+
 | **On a strategy's signal** | For directional strategies only (spreads, back spreads, diagonals, protective put, covered call, collar, synthetics). Bullish ones open while the chosen strategy is long and bearish ones while it is out. Rolled at expiry. |
 
 **Exit rules for each leg** uses the [exit rules box](#exit-rules-stoploss-target-trailing-re-entry) on each leg's premium. **Apply to** chooses *Sold legs*, *Bought legs* or *Every leg*.

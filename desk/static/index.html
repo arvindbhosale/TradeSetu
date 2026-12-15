@@ -456,6 +456,10 @@
         <fieldset class="days fno-days"><legend>Enter on</legend>
           <label class="check"><input type="checkbox" name="fwd" value="0" checked> Mon</label><label class="check"><input type="checkbox" name="fwd" value="1" checked> Tue</label><label class="check"><input type="checkbox" name="fwd" value="2" checked> Wed</label><label class="check"><input type="checkbox" name="fwd" value="3" checked> Thu</label><label class="check"><input type="checkbox" name="fwd" value="4" checked> Fri</label>
         </fieldset>
+        <fieldset class="days fno-days fno-dte"><legend>Days to expiry at entry (0 = expiry day)</legend>
+          <label class="check"><input type="checkbox" name="fdte" value="0" checked> 0</label><label class="check"><input type="checkbox" name="fdte" value="1" checked> 1</label><label class="check"><input type="checkbox" name="fdte" value="2" checked> 2</label><label class="check"><input type="checkbox" name="fdte" value="3" checked> 3</label><label class="check"><input type="checkbox" name="fdte" value="4" checked> 4</label><label class="check"><input type="checkbox" name="fdte" value="5" checked> 5</label><label class="check"><input type="checkbox" name="fdte" value="6" checked> 6</label><label class="check"><input type="checkbox" name="fdte" value="7" checked> 7+</label>
+          <span class="hint">Trading days left to the nearest expiry. "1 2 3 4" skips expiry day, whichever weekday the expiry falls on.</span>
+        </fieldset>
         <div class="row">
           <label class="fno-k">Strikes away from ATM (sold legs) <input name="k" type="number" min="0" max="40" value="2"></label>
           <label class="fno-w">Hedge strikes further out (bought legs) <input name="w" type="number" min="1" max="60" value="4"></label>
@@ -956,6 +960,10 @@
         </div>
         <fieldset class="days sbt-days"><legend>Enter on</legend>
           <label class="check"><input type="checkbox" name="wd" value="0" checked> Mon</label><label class="check"><input type="checkbox" name="wd" value="1" checked> Tue</label><label class="check"><input type="checkbox" name="wd" value="2" checked> Wed</label><label class="check"><input type="checkbox" name="wd" value="3" checked> Thu</label><label class="check"><input type="checkbox" name="wd" value="4" checked> Fri</label>
+        </fieldset>
+        <fieldset class="days sbt-days"><legend>Days to expiry at entry (0 = expiry day)</legend>
+          <label class="check"><input type="checkbox" name="dte" value="0" checked> 0</label><label class="check"><input type="checkbox" name="dte" value="1" checked> 1</label><label class="check"><input type="checkbox" name="dte" value="2" checked> 2</label><label class="check"><input type="checkbox" name="dte" value="3" checked> 3</label><label class="check"><input type="checkbox" name="dte" value="4" checked> 4</label><label class="check"><input type="checkbox" name="dte" value="5" checked> 5</label><label class="check"><input type="checkbox" name="dte" value="6" checked> 6</label><label class="check"><input type="checkbox" name="dte" value="7" checked> 7+</label>
+          <span class="hint">Trading days left to the nearest expiry. "1 2 3 4" skips expiry day, whichever weekday the expiry falls on.</span>
         </fieldset>
         <div class="row">
           <label>Strikes away from ATM (sold legs) <input name="k" type="number" min="0" max="40" value="2"></label>
