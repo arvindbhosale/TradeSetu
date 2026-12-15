@@ -124,7 +124,7 @@ def test_every_strategy_is_tagged_and_runs():
         assert info["style"] and set(info["markets"]) <= {"bull", "bear", "sideways"} and info["markets"], key
         legends += bool(info["legend"])
         bars = intraday if strategy.intraday_only else daily
-        result = run_strategy(bars, key, None, BacktestParams(intraday=strategy.intraday_only))
+        result = run_strategy(bars, key, None, BacktestParams(intraday=strategy.intraday_only, positional=strategy.overnight))
         if strategy.engine is None:
             assert set(strategy.positions(bars).unique()) <= {0, 1}
         assert result["metrics"]["total_charges"] >= 0

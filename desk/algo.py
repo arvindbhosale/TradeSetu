@@ -76,7 +76,14 @@ from . import data, market, risk, scalein, scaleout
 from .broker import MIS_MARGIN_PCT, Desk, OrderRejected
 from .kite import KiteError
 from .settings import home
-from .strategies import MAX_LATE_CANDLES, MAX_LATE_PCT, late_entry_check, run_starts, signal_start
+from .strategies import (
+    MAX_LATE_CANDLES,
+    MAX_LATE_PCT,
+    check_overnight,
+    late_entry_check,
+    run_starts,
+    signal_start,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -206,6 +213,10 @@ class AlgoEngine:
             raise AlgoError("Sell after (days held) must be a whole number of days from 0 (no limit) to 2000.")
         if hold and kind == "intraday":
             raise AlgoError("A holding limit in days needs a positional algo: intraday algos sell the same day.")
+        try:
+            check_overnight(strategy, params, kind == "positional", long_only=True)
+        except ValueError as exc:
+            raise AlgoError(f"{exc}.") from None
         mode = raw.get("mode", "paper")
         if mode not in ("paper", "live"):
             raise AlgoError("Mode must be paper or live.")

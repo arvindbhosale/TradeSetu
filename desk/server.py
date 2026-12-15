@@ -3949,6 +3949,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         if interval not in data.INTERVALS:
             raise ValueError(f"interval must be one of {', '.join(data.INTERVALS)}")
         strategy = library.strategy(str(payload.get("strategy", "")))
+        from .strategies import check_overnight
+        check_overnight(strategy, payload.get("strategy_params"), trade_type_of(payload, interval) == "positional")
         bars, source = None, ""
         if kite.connected:
             with contextlib.suppress(KiteError, data.NoData):
@@ -4089,17 +4091,28 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         import pandas as pd
 
         from . import futures as fut, options as opt
+        from .strategies import check_overnight
         payload = body_of(payload)
-        underlying = str(payload.get("underlying", "NIFTY")).upper()
-        if underlying not in opt.SPOT:
-            raise ValueError(f"underlying must be one of {', '.join(opt.SPOT)}")
+        underlying = " ".join(str(payload.get("underlying", "NIFTY")).split()).upper()
+        stock = underlying not in opt.SPOT
+        if stock and underlying not in derivatives.stock_names():
+            raise ValueError(f"underlying must be one of {', '.join(opt.SPOT)}, or an F&O stock (refresh the F&O "
+                             f"list from Kite to load the stocks)")
         start, end = date_of(payload.get("start"), "Start date"), date_of(payload.get("end"), "End date")
         interval = str(payload.get("interval", "1d"))
         if interval not in data.INTERVALS:
             raise ValueError(f"interval must be one of {', '.join(data.INTERVALS)}")
         strategy = library.strategy(str(payload.get("strategy", "")))
+        check_overnight(strategy, payload.get("strategy_params"), trade_type_of(payload, interval) == "positional")
         exchange = exchange_of(underlying)
-        front = next((c for c in derivatives.futures() if c["underlying"] == underlying), None)
+        if stock:
+            front = None
+            with contextlib.suppress(KiteError):
+                front = next((c for c in derivatives.chain(underlying) if c["type"] == "FUT"), None)
+        else:
+            front = next((c for c in derivatives.futures() if c["underlying"] == underlying), None)
+        spot_name = opt.SPOT.get(underlying) or f"NSE:{underlying}"
+        yahoo_name = opt.YAHOO_SPOT.get(underlying) or (f"{underlying}.NS" if stock else None)
         bars, source, continuous = None, "", False
         if kite.connected and front:
             instrument = f"{front['exchange']}:{front['tradingsymbol']}"
@@ -4113,22 +4126,28 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                         bars, source = own, f"Kite, the {front['tradingsymbol']} contract's own candles"
         if (bars is None or bars.empty) and kite.connected:
             with contextlib.suppress(KiteError, data.NoData):
-                bars = _kite_range_raw(kite, opt.SPOT[underlying], interval, start, end)
+                bars = _kite_range_raw(kite, spot_name, interval, start, end)
                 source = ("Kite index candles as a proxy (Kite keeps intraday candles only for the live contract; "
                           "the basis is ignored)" if interval != "1d" else "Kite index candles as a proxy (basis and rolls ignored)")
-        if (bars is None or bars.empty) and underlying in opt.YAHOO_SPOT:
-            bars = data.bars_for(opt.YAHOO_SPOT[underlying], interval, start, end, fetch=fetch)
+        if (bars is None or bars.empty) and yahoo_name:
+            bars = data.bars_for(yahoo_name, interval, start, end, fetch=fetch)
             source = "Yahoo index candles as a proxy (basis and rolls ignored). Log in to Kite for real futures prices"
         if bars is None or bars.empty:
             raise ValueError("No candles for this index. Log in to Kite (it has every index and its futures).")
+        if stock:
+            source = source.replace("index candles", "stock candles")
         bars = bars[(bars.index >= pd_ts(start) - pd.Timedelta(days=1)) & (bars.index <= pd_ts(end))]
         signal = strategy.signal(bars, strategy.resolve(payload.get("strategy_params")))
         cfg = settings.all()
-        lot = int(_number(payload, "lot_size", (front or {}).get("lot_size") or opt.LOT_DEFAULT.get(underlying, 50)))
+        listed_lot = (front or {}).get("lot_size") or next(
+            (r["lot_size"] for r in derivatives.margin_underlyings() if r["name"] == underlying and r["lot_size"]), None)
+        lot = int(_number(payload, "lot_size", listed_lot or opt.LOT_DEFAULT.get(underlying, 50)))
         lots = int(_number(payload, "lots", 1))
+        # Buy today, sell tomorrow says its own side (Buy or Sell today): the futures follow it either way.
+        direction = "both" if strategy.overnight else str(payload.get("direction", "long"))
         result = scalein.run_all(lambda s, a: fut.run_futures(
             bars, signal, underlying=underlying, lot_size=lot, lots=lots, steps=s, adds=a,
-            capital=_number(payload, "capital", cfg["paper_capital"]), direction=str(payload.get("direction", "long")),
+            capital=_number(payload, "capital", cfg["paper_capital"]), direction=direction,
             margin_pct=_number(payload, "margin_pct", 12.0), stop_pct=_number(payload, "stop_pct", 0),
             target_pct=_number(payload, "target_pct", 0), slippage_pct=_number(payload, "slippage_pct", 0.02),
             stop_rs=_number(payload, "stop_rs", 0), target_rs=_number(payload, "target_rs", 0),
@@ -4162,10 +4181,12 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             raise ValueError(f"underlying must be one of {', '.join(opt.SPOT)}")
         start, end = date_of(payload.get("start"), "Start date"), date_of(payload.get("end"), "End date")
         mode = str(payload.get("mode", "positional"))
-        interval = str(payload.get("interval", "5m" if mode == "intraday" else "1d"))
-        if mode == "intraday" and interval not in ("1m", "2m", "3m", "4m", "5m", "15m", "30m"):
-            raise ValueError("Intraday structures use 1, 2, 3, 4, 5, 15 or 30-minute candles.")
-        if mode != "intraday":
+        minutes = mode in ("intraday", "overnight")            # enter today, exit tomorrow runs on intraday candles too
+        interval = str(payload.get("interval", "5m" if minutes else "1d"))
+        if minutes and interval not in ("1m", "2m", "3m", "4m", "5m", "15m", "30m"):
+            raise ValueError("Intraday and enter-today-exit-tomorrow structures use 1, 2, 3, 4, 5, 15 or 30-minute "
+                             "candles.")
+        if not minutes:
             interval = "1d"
         bars, source = None, ""
         if kite.connected:
@@ -4202,7 +4223,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             history=chain_history if stored_days else None, steps=s, adds=a,
             lots=lots, capital=_number(payload, "capital", cfg["paper_capital"]),
             k=int(_number(payload, "k", 2)), w=int(_number(payload, "w", 4)), expiry_kind=str(payload.get("expiry_kind", "weekly")),
-            min_days=_number(payload, "min_days", 0 if mode == "intraday" else 1), weekdays=tuple(weekdays),
+            min_days=_number(payload, "min_days", 0 if minutes else 1), weekdays=tuple(weekdays),
             entry_time=times[0], exit_time=times[1], exit_days_before=int(_number(payload, "exit_days_before", 0)),
             leg_sl_pct=_number(payload, "leg_sl_pct", 0), stop_pct=_number(payload, "stop_pct", 0),
             target_pct=_number(payload, "target_pct", 0), signal=signal, margin_pct=_number(payload, "margin_pct", 12),
@@ -4235,7 +4256,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         if premiums == "model":
             return f"Every premium is modelled ({model}), as you chose."
         if not used:
-            where = ("no live chain recorded for these days" if mode == "intraday"
+            where = ("no live chain recorded for these days" if mode in ("intraday", "overnight")
                      else "no NSE history imported for this period")
             return (f"Every premium is modelled ({model}): {where} for {underlying}. "
                     "Import NSE history under Real option prices to use traded prices.")
@@ -4252,7 +4273,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         text = f"Premiums of {fills} fills: " + "; ".join(parts) + "."
         if used["expiry"]:
             text += f" {used['expiry']} legs settled at expiry against the index close."
-        if mode == "intraday" and used["recorded"] == 0:
+        if mode in ("intraday", "overnight") and used["recorded"] == 0:
             text += " The NSE bhavcopy has one price a day, so intraday entries need the live chain recorder."
         return text
 

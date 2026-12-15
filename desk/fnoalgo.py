@@ -91,7 +91,8 @@ ENTRY_UNFILLED_AFTER = timedelta(seconds=15)   # a live entry leg: cancelled at 
                                                # new bid or ask, then the entry is given up and unwound
 MAX_SLICES = 10                          # SEBI's algo rules: an order split at the freeze quantity, at most 10 slices
 ENTRY_TRIES = 2                          # unfilled attempts on one entry leg before the entry is given up and unwound
-SCHEDULES = ("intraday", "positional", "signal")
+SCHEDULES = ("intraday", "positional", "signal", "overnight")
+OVERNIGHT_LAST_ENTRY = "15:25"            # an overnight algo opens up to here, then waits for the next day
 DIRECTIONS = ("long", "short", "both")
 WEEKLY = ("NIFTY", "SENSEX")             # the only index weeklies left after SEBI's November 2024 rules
 _TIME = re.compile(r"([01]?\d|2[0-3]):[0-5]\d")
@@ -113,6 +114,16 @@ def expiry_text(algo: dict) -> str:
         return f"{_day(algo['expiry'])} expiry only"
     ahead = int(algo.get("expiry_ahead") or 0)
     return f"{_ORDINAL[ahead]} {algo['expiry_kind']}" if ahead else algo["expiry_kind"]
+
+
+def overnight(algo: dict) -> bool:
+    """Whether the algo enters today and exits at its exit time on the next trading day (BTST / STBT)."""
+    return algo.get("schedule") == "overnight"
+
+
+def spot_name(underlying: str) -> str:
+    """The Kite instrument of an underlying's own price: the index, or the stock in the cash market."""
+    return SPOT.get(underlying) or f"NSE:{underlying}"
 
 
 def intraday_candles(algo: dict) -> bool:
@@ -218,22 +229,27 @@ class FnoAlgoEngine:
         kind = str(raw.get("kind", "structure"))
         if kind not in ("structure", "futures"):
             raise AlgoError("Kind must be structure (an option strategy) or futures.")
-        underlying = str(raw.get("underlying", "NIFTY")).upper()
+        underlying = " ".join(str(raw.get("underlying", "NIFTY")).split()).upper()
         metal = underlying in mcx.METALS
-        if underlying not in INDICES and not metal:
-            raise AlgoError(f"Index must be one of {', '.join(INDICES)}, or an MCX metal: {', '.join(mcx.METALS)}.")
-        expiry_kind = str(raw.get("expiry_kind", "monthly" if metal else "weekly"))
+        stock = underlying not in INDICES and not metal
+        if stock and not re.fullmatch(r"[A-Z0-9&\-]{1,20}", underlying):
+            raise AlgoError("Choose an index, an MCX metal or an F&O stock.")
+        if stock and underlying not in self._stock_names():
+            raise AlgoError(f"Index must be one of {', '.join(INDICES)}, an MCX metal ({', '.join(mcx.METALS)}) or an "
+                            f"F&O stock. {underlying} is not in the F&O stock list: open F&O and refresh the contract "
+                            f"list from Kite (stocks need it), or check the name.")
+        expiry_kind = str(raw.get("expiry_kind", "monthly" if metal or stock else "weekly"))
         if expiry_kind not in ("weekly", "monthly"):
             raise AlgoError("Expiry must be weekly or monthly.")
-        if metal:
-            expiry_kind = "monthly"                     # MCX metal options and futures have one expiry a month
+        if metal or stock:
+            expiry_kind = "monthly"                     # MCX metals and stocks have one expiry a month
         elif expiry_kind == "weekly" and underlying not in WEEKLY:
             raise AlgoError(f"{underlying} has had only monthly options since November 2024. Choose monthly expiry.")
         mode = str(raw.get("mode", "paper"))
         if mode not in ("paper", "live"):
             raise AlgoError("Mode must be paper or live.")
         out = {"name": name, "kind": kind, "underlying": underlying,
-               "exchange": mcx.EXCHANGE if metal else INDICES[underlying],
+               "exchange": mcx.EXCHANGE if metal else INDICES.get(underlying, "NFO"),
                "expiry_kind": expiry_kind, "mode": mode,
                "lots": number("lots", 1, 1, 50, "Lots", True),
                "max_loss": number("max_loss", 0, 0, 1e8, "Maximum loss (₹)"),
@@ -241,7 +257,7 @@ class FnoAlgoEngine:
                "limit_buffer_pct": number("limit_buffer_pct", 2.0, 0.1, 10, "Limit buffer %"),
                "max_spread_pct": number("max_spread_pct", 5.0, 0.5, 50, "Largest gap between buyers and sellers %"),
                "spread_cost_pct": number("spread_cost_pct", 25.0, 0, 100, "Largest starting loss, % of maximum loss"),
-               "margin_pct": number("margin_pct", 12.0, 5, 50, "Margin %")}
+               "margin_pct": number("margin_pct", 20.0 if stock else 12.0, 5, 50, "Margin %")}
         if mode == "live" and not out["max_loss"]:
             raise AlgoError("A live F&O algo needs a maximum loss in rupees: it is what closes the position on a bad day.")
         times = [str(raw.get("entry_time", "09:20")).strip(), str(raw.get("exit_time", "15:15")).strip()]
@@ -250,7 +266,14 @@ class FnoAlgoEngine:
             if not _TIME.fullmatch(t):
                 raise AlgoError(f"Entry and exit times must be between {first} and {last}, like 09:20.")
         times = [t.zfill(5) for t in times]
-        if not first <= times[0] < times[1] <= last:
+        night = str(raw.get("schedule") or "") == "overnight"
+        if night and metal:
+            raise AlgoError("Enter today, exit tomorrow is for index and stock F&O. MCX metals trade into the night.")
+        if night:
+            if not (first <= times[0] <= OVERNIGHT_LAST_ENTRY and first <= times[1] <= last):
+                raise AlgoError(f"The entry time must be between {first} and {OVERNIGHT_LAST_ENTRY}, and the next "
+                                f"day's exit time between {first} and {last}.")
+        elif not first <= times[0] < times[1] <= last:
             raise AlgoError(f"The entry time must be after {first} and before the exit time, which is at most {last}"
                             + (" (MCX closes at 23:30 while the US is on summer time)." if metal else "."))
         out["entry_time"], out["exit_time"] = times
@@ -282,6 +305,9 @@ class FnoAlgoEngine:
             schedule = str(raw.get("schedule", "intraday"))
             if schedule not in SCHEDULES:
                 raise AlgoError(f"Schedule must be one of {', '.join(SCHEDULES)}.")
+            if schedule == "signal" and stock:
+                raise AlgoError("A stock's F&O algo runs on a schedule: intraday, positional, or enter today and "
+                                "exit tomorrow. Signals are for index algos.")
             if schedule == "signal" and not bias:
                 raise AlgoError("Signal mode is for directional structures (spreads, protective put, covered call). "
                                 "Run straddles, strangles, condors and flies on a schedule (intraday or positional).")
@@ -313,7 +339,15 @@ class FnoAlgoEngine:
                 raise AlgoError("Direction must be long, short or both.")
             if raw.get("expiry") or raw.get("expiry_ahead"):
                 raise AlgoError("A futures algo always holds the near-month future. Choosing an expiry is for option strategies.")
-            out.update(structure=None, structure_name=f"{underlying} futures, {direction}", schedule="signal",
+            # A futures algo follows signals unless it enters today and exits tomorrow (another schedule sent with
+            # it, left over from the option form, means signals, as before that schedule existed).
+            schedule = "overnight" if raw.get("schedule") == "overnight" else "signal"
+            if stock and schedule != "overnight":
+                raise AlgoError("A stock futures algo enters today and exits tomorrow: choose that schedule.")
+            if schedule == "overnight" and direction == "both":
+                raise AlgoError("Enter today, exit tomorrow needs one side: Buy (long) or Sell (short).")
+            ahead = 0
+            out.update(structure=None, structure_name=f"{underlying} futures, {direction}", schedule=schedule,
                        direction=direction, bias=None, k=0, w=0, leg_sl_pct=0.0, naked=False, legs=None,
                        leg_exits=risk.NONE.as_dict(), leg_scope="sold", hedge_exit="all")
         weekdays = raw.get("weekdays", [0, 1, 2, 3, 4])
@@ -376,6 +410,9 @@ class FnoAlgoEngine:
                 raise AlgoError("Unknown strategy.") from None
             if strategy.key == "buy_hold":
                 raise AlgoError("Buy and hold never changes position; there is nothing to automate.")
+            if strategy.overnight:
+                raise AlgoError("For buy today, sell tomorrow choose the schedule Enter today, exit tomorrow, with "
+                                "its entry and exit times.")
             interval = str(raw.get("interval") or "1d")
             if interval not in data.INTERVALS:
                 raise AlgoError(f"Candle size must be one of {', '.join(data.INTERVALS)}.")
@@ -408,6 +445,9 @@ class FnoAlgoEngine:
             algo = {**_copy(_BLANK), **config, "id": uuid.uuid4().hex[:10],
                     "created": self._now().strftime("%Y-%m-%d %H:%M:%S")}
             self._log(algo, f"Created: {self._describe(algo)}, {algo['lots']} lot(s), {algo['mode']}.")
+            window = self.window_warning(algo)
+            if window:
+                self._log(algo, window)
             self._algos[algo["id"]] = algo
             self._save()
             return _copy(algo)
@@ -469,6 +509,8 @@ class FnoAlgoEngine:
         what = algo["structure_name"] if algo["kind"] == "structure" else f"{algo['underlying']} futures {algo['direction']}"
         how = {"intraday": f"intraday {algo['entry_time']}-{algo['exit_time']}",
                "positional": f"positional, out {algo['exit_days_before']} day(s) before expiry",
+               "overnight": f"{'sell' if algo.get('direction') == 'short' else 'enter'} today at {algo['entry_time']}, "
+                            f"exit next trading day at {algo['exit_time']}",
                "signal": f"on {algo.get('strategy_name')} signals"
                          + (f" ({data.INTERVALS[algo['interval']]['label']} candles, intraday: out by "
                             f"{algo['exit_time']})" if same_day(algo) else
@@ -631,9 +673,27 @@ class FnoAlgoEngine:
     def _metal(algo: dict) -> bool:
         return algo["underlying"] in mcx.METALS
 
+    def _stock_names(self) -> set[str]:
+        names = getattr(self.derivatives, "stock_names", None)
+        return names() if names else set()
+
+    @staticmethod
+    def _stock(algo: dict) -> bool:
+        return algo["underlying"] not in INDICES and algo["underlying"] not in mcx.METALS
+
+    def _stock_chain(self, algo: dict) -> list[dict]:
+        """A stock's live futures and options, read from Kite once a day; empty when Kite cannot be asked."""
+        try:
+            return self.derivatives.chain(algo["underlying"])
+        except KiteError as exc:
+            self._price_error = str(exc)
+            return []
+
     def _options(self, algo: dict) -> list[dict]:
         if self._metal(algo):
             return [c for c in self.derivatives.metal_contracts(algo["underlying"]) if c["type"] != "FUT"]
+        if self._stock(algo):
+            return [c for c in self._stock_chain(algo) if c["type"] != "FUT"]
         return self.derivatives.contracts(algo["underlying"])
 
     def _session_open(self, algo: dict) -> bool:
@@ -664,6 +724,16 @@ class FnoAlgoEngine:
         days = self.sessions_to(expiry, now)
         before = algo["exit_days_before"] if algo["schedule"] == "positional" else 0
         return days < before or (days <= before and now.strftime("%H:%M") >= algo["exit_time"])
+
+    @staticmethod
+    def sessions_between(first: str, last: str) -> int:
+        """Trading sessions after ``first`` up to and including ``last`` (dates as YYYY-MM-DD): 1 for the next
+        trading day, holidays and weekends left out."""
+        day, end, count = datetime.strptime(first, "%Y-%m-%d"), datetime.strptime(last, "%Y-%m-%d"), 0
+        while day < end and count < 400:
+            day += timedelta(days=1)
+            count += market.is_trading_day(day.replace(hour=12, tzinfo=market.IST))
+        return count
 
     @staticmethod
     def sessions_to(expiry: str, now) -> int:
@@ -717,8 +787,8 @@ class FnoAlgoEngine:
         """The option expiries in the contract list from today on, for the expiry pickers (monthly: the last of each
         month), leaving out those less than ``min_days`` away. Empty when the contract list is not loaded."""
         underlying = str(underlying).upper()
-        if underlying not in INDICES and underlying not in mcx.METALS:
-            raise AlgoError("Unknown index.")
+        if underlying not in INDICES and underlying not in mcx.METALS and underlying not in self._stock_names():
+            raise AlgoError("Unknown index or F&O stock.")
         dates = self._expiries({"underlying": underlying, "expiry_kind": "monthly" if expiry_kind == "monthly" else "weekly"})
         return [d for d in dates if self._days_left(d, underlying in mcx.METALS) >= max(0.0, float(min_days))]
 
@@ -737,8 +807,12 @@ class FnoAlgoEngine:
                 if c["expiry"] >= (after or today) and not self._exit_due(algo, c["expiry"]):
                     return c
             return None
-        for c in self.derivatives.futures():
-            if c["underlying"] == algo["underlying"] and c["expiry"] >= today and not self._exit_due(algo, c["expiry"]):
+        rows = ([c for c in self._stock_chain(algo) if c["type"] == "FUT"] if self._stock(algo)
+                else self.derivatives.futures())
+        for c in rows:
+            # Enter today, exit tomorrow: never a contract that expires today, which would not be there tomorrow.
+            if c["underlying"] == algo["underlying"] and (c["expiry"] > today if overnight(algo) else c["expiry"] >= today) \
+                    and not self._exit_due(algo, c["expiry"]):
                 return c
         return None
 
@@ -753,10 +827,10 @@ class FnoAlgoEngine:
             specs = optstrat.legs_for(algo["structure"], algo["k"], algo["w"], algo.get("legs"))
         metal = self._metal(algo)
         if not metal:
-            spot = self._prices([SPOT[u]]).get(SPOT[u])
+            spot = self._prices([spot_name(u)]).get(spot_name(u))
             if not spot:
-                raise AlgoError(f"No live price for {u}. Log in to Kite: F&O algos take index and option prices from "
-                                f"Kite, in paper mode too.")
+                raise AlgoError(f"No live price for {u}. Log in to Kite: F&O algos take index, stock and option "
+                                f"prices from Kite, in paper mode too.")
         near = far = None
         if any(s["type"] != "FUT" for s in specs):
             expiries = self._expiries(algo)
@@ -771,7 +845,8 @@ class FnoAlgoEngine:
                     raise AlgoError(self._expiry_over_text(algo))
                 near = fixed
             else:
-                usable = [d for d in expiries if self._days_left(d, metal) >= algo["min_days"] and not self._exit_due(algo, d)]
+                usable = [d for d in expiries if self._days_left(d, metal) >= algo["min_days"] and not self._exit_due(algo, d)
+                          and not (overnight(algo) and d <= self._now().strftime("%Y-%m-%d"))]
                 if len(usable) <= ahead:
                     raise AlgoError(f"No {algo['expiry_kind']} {u} expiry is at least {algo['min_days']:g} days away and "
                                     f"outside the exit rule." if not usable else
@@ -1039,12 +1114,31 @@ class FnoAlgoEngine:
             return "Running: flat", True
         return self._enter(algo, direction)
 
+    def window_warning(self, algo: dict) -> str | None:
+        """For enter today, exit tomorrow: a warning when Settings' trade window would hold the entry back."""
+        cfg = self.desk.settings.all()
+        if not overnight(algo) or self._metal(algo) or not cfg.get("enforce_trade_window"):
+            return None
+        if cfg["trade_start"] <= algo["entry_time"] < cfg["trade_end"]:
+            return None
+        return (f"Note: Settings → Trade window ({cfg['trade_start']}-{cfg['trade_end']}) is enforced, so no entry is "
+                f"made at {algo['entry_time']}. Widen the window, turn it off, or choose an entry time inside it.")
+
+    @staticmethod
+    def entry_until(algo: dict) -> str:
+        """The time new entries stop: the exit time, or for enter today, exit tomorrow the last entry time."""
+        return OVERNIGHT_LAST_ENTRY if overnight(algo) else algo["exit_time"]
+
     def _wanted(self, algo: dict, force: bool) -> int:
         """+1 (or -1 for a short future) when the algo should open now, else 0."""
         now = self._now()
         today, clock = now.strftime("%Y-%m-%d"), now.strftime("%H:%M")
-        if not algo["entry_time"] <= clock < algo["exit_time"] and not force:
+        if not algo["entry_time"] <= clock < self.entry_until(algo) and not force:
             return 0
+        if overnight(algo):
+            if algo["last_entry_day"] == today or now.weekday() not in algo["weekdays"]:
+                return 0
+            return -1 if algo["kind"] == "futures" and algo.get("direction") == "short" else 1
         if algo["schedule"] in ("intraday", "positional"):
             if algo["last_entry_day"] == today or now.weekday() not in algo["weekdays"]:
                 return 0
@@ -1259,7 +1353,7 @@ class FnoAlgoEngine:
     def _work_open(self, algo: dict) -> tuple[str, bool]:
         book = algo["book"]
         adding = book.get("adding")
-        if self._now().strftime("%H:%M") >= algo["exit_time"]:
+        if self._now().strftime("%H:%M") >= self.entry_until(algo):
             if adding:
                 return self._give_up_add(algo, "not filled by the exit time")
             return self._begin_close(algo, "entry not complete by the exit time", block=True)
@@ -1393,6 +1487,13 @@ class FnoAlgoEngine:
         if same_day(algo) and now.strftime("%H:%M") >= algo["exit_time"]:
             # Before the prices: an intraday position is closed at its exit time even when Kite gives no price now.
             return self._begin_close(algo, f"exit time {algo['exit_time']}", block=False, ready=True)
+        if overnight(algo) and book["day"] < today:
+            late = self.sessions_between(book["day"], today) > 1
+            if late or now.strftime("%H:%M") >= algo["exit_time"]:
+                # The next trading day's exit time; or at once when the desk missed it (held more than one night).
+                why = (f"next-day exit at {algo['exit_time']}" if not late else
+                       f"held since {book['day']}: the desk was not running at the next day's exit time")
+                return self._begin_close(algo, why, block=False)
         open_legs = [g for g in book["legs"] if g["open_qty"]]
         prices = self._marks([g["instrument"] for g in open_legs])
         for g in open_legs:
@@ -1580,7 +1681,9 @@ class FnoAlgoEngine:
             return "new entries are held"
         if self.desk.flattening(algo["mode"], now.strftime("%Y-%m-%d")):
             return "the daily loss limit was hit"
-        if not algo["entry_time"] <= now.strftime("%H:%M") < algo["exit_time"]:
+        if overnight(algo) and book["day"] != now.strftime("%Y-%m-%d"):
+            return "the position is from an earlier day and closes at its exit time"
+        if not algo["entry_time"] <= now.strftime("%H:%M") < self.entry_until(algo):
             return "outside the entry and exit times"
         window = self._window(algo)
         if self.desk.settings.get("enforce_trade_window") and not window["entries"]:
@@ -1780,7 +1883,8 @@ class FnoAlgoEngine:
         for g in book["legs"]:
             g["closing"], g["tries"] = True, 0
             g.pop("close_to", None)
-        if block:
+        if block and not (overnight(algo) and book.get("day") != self._now().strftime("%Y-%m-%d")):
+            # (Enter today, exit tomorrow: a stoploss on the morning after does not stop that evening's new entry.)
             algo["blocked_day"] = self._now().strftime("%Y-%m-%d")
         if algo["schedule"] == "signal":
             # A signal algo on intraday candles (intraday or positional) stays ready after any close: it opens again on

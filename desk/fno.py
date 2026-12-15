@@ -213,6 +213,11 @@ class Derivatives:
         return next((c for c in self.futures() if c["exchange"] == exchange.upper()
                      and c["tradingsymbol"] == tradingsymbol.upper()), None)
 
+    def stock_names(self) -> set[str]:
+        """Every stock with futures and options on NSE, from the stored list."""
+        with self._lock:
+            return {i["name"] for i in self._data.get("stocks", [])}
+
     def contracts(self, underlying: str) -> list[dict]:
         return list(self._data.get("contracts", {}).get(underlying, []))
 
