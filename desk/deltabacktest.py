@@ -12,6 +12,7 @@ import math
 
 import pandas as pd
 
+from . import montecarlo
 from .deltaalgo import GST, _sign, _wanted
 
 WARMUP_BARS = 300
@@ -96,4 +97,5 @@ def _report(trades: list[dict], equity: list, cfg: dict, rate: float, skipped: i
             "worst_inr": min((t["pnl_inr"] for t in trades), default=0.0),
             "equity": [{"time": int(pd.Timestamp(t).value // 1_000_000_000), "value": round(float(v), 2)}
                        for t, v in curve.iloc[::step].items()],
-            "skipped_small": skipped, "rate": rate}
+            "skipped_small": skipped, "rate": rate,
+            "monte_carlo": montecarlo.simulate([t["pnl_inr"] for t in trades], cfg["budget"])}

@@ -1466,11 +1466,16 @@ Every algo made here is created stopped, and the mode is **Paper** unless you ch
 
 The chart compares your strategy (blue) with simply holding the stock (orange) and the Nifty 50 (green). If blue is not clearly better than orange, the strategy added work, not money.
 
-**Can you trust this result?** Under the tiles the desk checks three things:
+**Can you trust this result?** Under the tiles the desk checks these things:
 
 - **Enough trades.** Fewer than 30 closed trades and the result can be luck.
 - **Better than a safe rate.** What the capital would have grown to at the risk-free rate in Settings (6.5% a year by default). A strategy that ends below it took risk for nothing.
 - **The same trades in random orders.** The closed trades are drawn again at random, with repeats, 1,000 times. It shows the fall from a peak you should be ready for (typical, and 1 run in 20), the range of final values and how often the same trades lost money. A strategy whose result depends on the lucky order of a few trades shows a wide range.
+- **Monte Carlo with losing runs kept.** The trades are also drawn in runs of consecutive trades (about the cube root of the trade count, at least 3 at a time), so a bad week stays together. Option selling and option buying lose in clusters; when this fall is much deeper than the random-order one, the line says so and that is the fall to plan for.
+- **Longest run of losing trades** in the test, in a typical run and in 1 run in 20, and the **chance of falling a quarter or half** from a peak (and of losing all the money). Size your lots so you can sit through them.
+- A **range chart** under the lines: the middle half and 9 in 10 of the 1,000 runs as shaded bands, the typical run dashed, and this test's own path in orange.
+
+These show up on every backtest with these tiles: stocks, buying index options, option strategies (selling and hedged), index futures, BTST/STBT and the rest. The crypto (Delta) backtest has the same Monte Carlo under its curve. Monte Carlo reuses the trades the test had, so it never makes a loss bigger than the worst trade in the test: a strategy that never met a crash still looks safe here.
 
 The **Trades** table lists every trade with its entry, exit, profit and the reason it closed: *signal*, *stoploss*, *trailing stoploss*, *stoploss at cost*, *target*, *square-off* (intraday) or *held N days* (the holding limit). The **Re-entries** tile counts the buys made again after a stoploss.
 

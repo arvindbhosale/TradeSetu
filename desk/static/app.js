@@ -2394,6 +2394,8 @@
         tile("Best / worst trade", `${rupees(out.best_inr)} / ${rupees(out.worst_inr)}`)),
       out.skipped_small ? h("p", { class: "hint warn", text: `${out.skipped_small} signal(s) skipped: the budget was below one contract's margin.` }) : null,
       equitySvg(out.equity),
+      out.monte_carlo ? h("div", { class: "panel" }, h("h3", { text: "Monte Carlo: the same trades in other orders" }),
+        h("ul", { class: "checklist" }, mcItems(out.monte_carlo, false)), mcFan(out.monte_carlo), h("p", { class: "hint", text: MC_HINT })) : null,
       h("div", { class: "row" }, h("button", { type: "button", class: "primary", text: "Create crypto algo from this", onclick: () => {
         selectTab("algos"); $("#algo-kind button[data-kind=crypto]").click();
         const form = $("#form-dalgo");
@@ -6880,6 +6882,64 @@
   new MutationObserver(() => { if (!xpQueued) { xpQueued = true; requestAnimationFrame(() => { xpQueued = false; addExplainers(); }); } })
     .observe(document.body, { childList: true, subtree: true });
 
+  // -- Monte Carlo: the same closed trades drawn again (desk/montecarlo.py) ------------------------------------------
+
+  const MC_HINT = "Monte Carlo: the closed trades are drawn again at random, with repeats, keeping each trade's rupee result. "
+    + "Random order draws them one by one. Losing runs kept draws runs of trades that came together, so a bad week stays a bad week (option selling and buying both lose in clusters). "
+    + "It shows how much of the result is the order the trades came in. It never makes a loss bigger than the worst trade in the test, so it cannot show a crash this period did not have.";
+  const fall = (v) => Math.abs(v).toFixed(1) + "%";
+
+  function mcItems(mc, withSafe) {
+    const item = (cls, text) => h("li", { class: cls, text });
+    const st = mc.streaks || {}, out = [];
+    out.push(item(mc.loss_chance_pct >= 20 ? "warn" : "",
+      `Monte Carlo, the same ${inr.format(mc.trades)} trades in ${inr.format(mc.runs)} random orders: the worst fall was ${fall(mc.drawdown_pct.median)} in a typical run and ${fall(mc.drawdown_pct.bad)} or deeper in 1 run in 20 (this test: ${fall(mc.actual.drawdown_pct)}). `
+      + `The final value ranged from ${rupees(mc.final.low)} to ${rupees(mc.final.high)} (9 runs in 10). ${mc.loss_chance_pct}% of runs lost money` + (withSafe ? `; ${mc.below_safe_pct}% ended below the safe rate.` : ".")));
+    if (st.drawdown_pct) {
+      const clustered = Math.abs(st.drawdown_pct.bad) > Math.abs(mc.drawdown_pct.bad) * 1.2;
+      out.push(item(clustered || st.loss_chance_pct >= 20 ? "warn" : "",
+        `With losing runs kept together (${mc.block} trades at a time): worst fall ${fall(st.drawdown_pct.median)} typical, ${fall(st.drawdown_pct.bad)} in 1 run in 20 (${rupees(Math.abs(st.drawdown_rs.bad))}); ${st.loss_chance_pct}% of runs lost money.`
+        + (clustered ? " Losses in this test come in clusters: plan for this deeper fall, not the random-order one." : "")));
+    }
+    const worst = st.drawdown_pct ? st : mc;
+    out.push(item("", `Longest run of losing trades: ${mc.actual.losing_streak} in this test, ${worst.losing_streak.median} in a typical run and ${worst.losing_streak.bad} or more in 1 run in 20. Size each trade so that many losses in a row do not stop you.`));
+    const risky = worst.fall_half_pct >= 5 || worst.wiped_pct > 0;
+    out.push(item(risky ? "warn" : "ok", `Chance of falling a quarter from a peak: ${worst.fall_quarter_pct}%; half: ${worst.fall_half_pct}%`
+      + (worst.wiped_pct > 0 ? `; ${worst.wiped_pct}% of runs lost all the money.` : ".")
+      + (risky ? " Trade fewer lots or keep more money aside." : "")));
+    return out;
+  }
+
+  function mcFan(mc) {
+    const f = mc.fan;
+    if (!f || f.trade.length < 2) return null;
+    const NS = "http://www.w3.org/2000/svg", W = 1000, H = 260, pad = { l: 70, r: 16, t: 10, b: 26 };
+    const el = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
+    const all = [...f.p5, ...f.p95, ...f.actual];
+    let lo = Math.min(...all), hi = Math.max(...all);
+    const span = hi - lo || Math.abs(hi) * 0.1 || 1; lo -= span * 0.05; hi += span * 0.05;
+    const last = f.trade[f.trade.length - 1];
+    const x = (t) => pad.l + (t / last) * (W - pad.l - pad.r), y = (v) => pad.t + (1 - (v - lo) / (hi - lo)) * (H - pad.t - pad.b);
+    const line = (vals) => vals.map((v, i) => `${i ? "L" : "M"}${x(f.trade[i]).toFixed(1)},${y(v).toFixed(1)}`).join("");
+    const band = (a, b) => line(a) + b.slice().reverse().map((v, i) => `L${x(f.trade[b.length - 1 - i]).toFixed(1)},${y(v).toFixed(1)}`).join("") + "Z";
+    const compact = (v) => { const a = Math.abs(v), s = v < 0 ? "-" : ""; return s + "₹" + (a >= 1e7 ? (a / 1e7).toFixed(2) + " Cr" : a >= 1e5 ? (a / 1e5).toFixed(2) + " L" : inr.format(a)); };
+    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, class: "mc-fan", role: "img",
+      "aria-label": `Range of ${mc.runs} Monte Carlo paths over ${last} trades: 9 in 10 ended between ${rupees(mc.final.low)} and ${rupees(mc.final.high)}` });
+    for (let i = 0; i <= 4; i++) {
+      const v = lo + ((hi - lo) * i) / 4;
+      svg.append(el("line", { class: "grid", x1: pad.l, x2: W - pad.r, y1: y(v), y2: y(v) }));
+      const t = el("text", { x: pad.l - 8, y: y(v) + 4, "text-anchor": "end" }); t.textContent = compact(v); svg.append(t);
+    }
+    [0, Math.round(last / 2), last].forEach((t, i) => { const lbl = el("text", { x: x(t), y: H - 6, "text-anchor": ["start", "middle", "end"][i] }); lbl.textContent = i ? `trade ${t}` : "start"; svg.append(lbl); });
+    svg.append(el("path", { d: band(f.p95, f.p5), fill: "var(--s1)", "fill-opacity": 0.12, stroke: "none" }),
+      el("path", { d: band(f.p75, f.p25), fill: "var(--s1)", "fill-opacity": 0.22, stroke: "none" }),
+      el("path", { d: line(f.p50), fill: "none", stroke: "var(--s1)", "stroke-width": 1.5, "stroke-dasharray": "5 4" }),
+      el("path", { d: line(f.actual), fill: "none", stroke: "var(--s2)", "stroke-width": 2 }));
+    const key = (color, text, op) => h("span", { class: "mc-key" }, h("i", { style: `background:${color};opacity:${op}` }), text);
+    return h("figure", { class: "mc-box" }, h("figcaption", { text: `Range of ${inr.format(mc.runs)} random orders of the same trades` }), svg,
+      h("div", { class: "mc-legend" }, key("var(--s2)", "This test", 1), key("var(--s1)", "Typical run", 1), key("var(--s1)", "Half the runs", 0.45), key("var(--s1)", "9 runs in 10", 0.2)));
+  }
+
   // -- backtest: can you trust it? -------------------------------------------------------------
 
   const hasTrades = (r) => (r.trades || []).length > 0;
@@ -6907,12 +6967,7 @@
       c.beats_safe
         ? item("ok", `Beat a safe ${c.safe_rate_pct}% a year (the risk-free rate in Settings). ${rupees(capital)} at that rate would be ${rupees(c.safe_final)}; this ended at ${rupees(final)}.`)
         : item("warn", `Did not beat a safe ${c.safe_rate_pct}% a year (the risk-free rate in Settings). ${rupees(capital)} at that rate would be ${rupees(c.safe_final)}; this ended at ${rupees(final)}. The risk bought nothing.`));
-    const mc = c.monte_carlo;
-    if (mc) {
-      items.push(item(mc.loss_chance_pct >= 20 ? "warn" : "",
-        `The same trades in ${inr.format(mc.runs)} random orders: the worst fall was ${Math.abs(mc.drawdown_pct.median).toFixed(1)}% in a typical run and ${Math.abs(mc.drawdown_pct.bad).toFixed(1)}% or deeper in 1 run in 20. `
-        + `The final value ranged from ${rupees(mc.final.low)} to ${rupees(mc.final.high)} (9 runs in 10). ${mc.loss_chance_pct}% of runs lost money; ${mc.below_safe_pct}% ended below the safe rate.`));
-    }
+    if (c.monte_carlo) items.push(...mcItems(c.monte_carlo, true));
     const rnd = c.random_entries;
     if (rnd) {
       items.push(item(rnd.beat_pct >= 90 ? "ok" : "warn", rnd.beat_pct >= 90
@@ -6931,7 +6986,7 @@
     }
     items.push(item("", "Survivorship: a list of stocks chosen today leaves out companies that dropped out of the index or were delisted, so a test on today's index members looks better than trading through those years would have been."));
     box.replaceChildren(h("h3", { text: "Can you trust this result?" }), h("ul", { class: "checklist" }, items),
-      h("p", { class: "hint", text: "Random orders: the closed trades are drawn again at random, with repeats, keeping each trade's rupee result. It shows how much of the result depends on the order the trades happened to come in. It cannot show what the strategy would do in a market unlike this period." }));
+      c.monte_carlo ? mcFan(c.monte_carlo) : null, h("p", { class: "hint", text: MC_HINT }));
   }
 
   // -- index strip along the top of every page ----------------------------------------------------------------

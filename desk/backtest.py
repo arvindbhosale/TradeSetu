@@ -58,6 +58,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from . import montecarlo
 from .charges import DEFAULT_SCHEDULE, ChargeSchedule, order_charges
 from .risk import ExitRules
 from .scalein import Adds, needs_stop, stop_price
@@ -609,13 +610,15 @@ MONTE_CARLO_RUNS = 1000
 def checks(pnls: list[float], capital: float, final: float, years: float, safe_rate_pct: float,
            runs: int = MONTE_CARLO_RUNS, seed: int = 7) -> dict:
     """How far to trust a backtest: enough trades, better than a safe deposit, and what other orders of the
-    same trades would have done (Monte Carlo: the trades drawn again at random, with replacement, ``runs``
-    times). The draws keep each trade's rupee result, so they ignore that a strategy sizes from its capital."""
+    same trades would have done (Monte Carlo, see ``montecarlo.simulate``: the trades drawn again at random ``runs``
+    times, one by one and in runs of consecutive trades)."""
     safe_final = capital * (1 + safe_rate_pct / 100) ** years
     out = {"trades": len(pnls), "min_trades": MIN_TRADES, "few_trades": len(pnls) < MIN_TRADES,
            "safe_rate_pct": safe_rate_pct, "safe_final": round(safe_final, 2), "beats_safe": final > safe_final}
-    if len(pnls) < 5 or capital <= 0:
-        return out
+    mc = montecarlo.simulate(pnls, capital, safe_final, runs=runs, seed=seed)
+    if mc:
+        out["monte_carlo"] = mc
+    return out
     rng = np.random.default_rng(seed)
     draws = rng.choice(np.asarray(pnls, dtype=float), size=(runs, len(pnls)), replace=True)
     equity = capital + np.cumsum(draws, axis=1)
