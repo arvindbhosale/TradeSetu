@@ -6,6 +6,7 @@
 
 import { mergeTrade } from "/static/chartdesk/feeds.js";
 import { currentStatus, onStatus, subscribe } from "/static/livefeed.js";
+import { estimator, istMinutes, mark, strikeAt } from "/static/premium.js";
 
 const LWC = /** @type {any} */ (window).LightweightCharts;
 const TOKEN = /** @type {HTMLMetaElement|null} */ (document.querySelector('meta[name="desk-token"]'))?.content || "";
@@ -84,7 +85,7 @@ const S = {
   lines: /** @type {any[]} */ ([]), drag: /** @type {any} */ (null), pickLevel: false,
   pdb: /** @type {any} */ (null), pdbSeen: "", pdbBusy: false,
   er: /** @type {any} */ (null), erSeen: "", erBusy: false, emaSeries: /** @type {any} */ (null),
-  timers: /** @type {any[]} */ ([]), dirty: false, paintedAtm: /** @type {number|null} */ (null), lastX: 0, busy: false, chainAt: 0,
+  timers: /** @type {any[]} */ ([]), est: /** @type {any} */ (null), dirty: false, paintedAtm: /** @type {number|null} */ (null), lastX: 0, busy: false, chainAt: 0,
 };
 
 // -- building the screen -------------------------------------------------------------------------------------------
@@ -164,6 +165,7 @@ function build(host) {
         h("label", {}, "Confirm on", h("select", { id: "ps-t-confirm" }, h("option", { value: "", text: "As in Settings" }),
           h("option", { value: "touch", text: "First touch" }), h("option", { value: "close1m", text: "1-minute close" }))),
         h("label", {}, h("span", {}, " "), h("button", { type: "button", id: "ps-t-add", class: "primary", text: "Add" }))),
+      h("div", { class: "hint num", id: "ps-t-est", style: "margin:6px 0 0" }),
       h("div", { class: "hint", id: "ps-t-note", style: "margin:6px 0 0" }),
       h("div", { id: "ps-triggers" })),
     h("section", { class: "ps-box" },
@@ -223,6 +225,7 @@ function wire() {
   stop.addEventListener("input", () => { S.stop = stop.value; store("stop", S.stop); ticket(); });
   target.addEventListener("input", () => { S.target = target.value; store("target", S.target); ticket(); });
   $("#ps-t-add", host).addEventListener("click", addTrigger);
+  ["#ps-t-level", "#ps-t-what", "#ps-t-strike"].forEach((id) => $(id, host).addEventListener("input", paintTriggerEstimate));
   $("#ps-t-pick", host).addEventListener("click", () => { S.pickLevel = !S.pickLevel; paintPick(); });
   document.addEventListener("keydown", onKey, true);
 }
@@ -356,8 +359,18 @@ function makeChart() {
     if (!S.pickLevel || !param.point) return;
     const price = S.series.coordinateToPrice(param.point.y);
     if (price) { /** @type {HTMLInputElement} */ ($("#ps-t-level")).value = String(Math.round(price * 20) / 20); }
-    S.pickLevel = false; paintPick();
+    S.pickLevel = false; paintPick(); paintTriggerEstimate();
   });
+  box.append(h("div", { class: "ps-est num", id: "ps-est", hidden: true }));
+  S.chart.subscribeCrosshairMove((param) => {
+    const y = param.point && param.point.y;
+    const level = y != null && y >= 0 ? S.series.coordinateToPrice(y) : null;
+    paintEstimate(level);
+    // Keep the box off the cursor: top-left, or top-right when the cursor is on the left.
+    const est = $("#ps-est");
+    if (est && param.point) est.classList.toggle("right", param.point.x < est.offsetWidth + 40);
+  });
+  box.addEventListener("pointerleave", () => paintEstimate(null));
   box.addEventListener("pointerdown", dragStart);
   box.addEventListener("pointermove", dragMove);
   window.addEventListener("pointerup", dragEnd);
@@ -659,6 +672,67 @@ async function addTrigger() {
     note.textContent = `Waiting: ${action === "buy" ? "buy" : "sell"} ${kind.toUpperCase()} when ${S.chain.spot_key.split(":")[1]} goes ${direction} ${f2(level)}.`;
   } catch (err) { note.textContent = err.message; }
   loadView();
+}
+
+// -- likely premium at a price (estimate: premium.js) ------------------------------------------------------------
+
+/** The estimator for the shown chain and expiry, rebuilt from live prices at most every 2 seconds. ``onSpot``: read
+ * levels as spot prices (index triggers watch the spot), else as prices of the instrument on the chart. */
+function premiumModel(onSpot = false) {
+  if (!S.chain || S.chain.sessions_left == null) return null;
+  const key = onSpot ? S.chain.spot_key : chartKey();
+  if (S.est && Date.now() - S.est.at < 2000 && S.est.chain === S.chain && S.est.key === key) return S.est.model;
+  const q = quoteOf(key);
+  const chartNow = (q && q.ltp) || (key === S.chain.spot_key ? S.spot || S.chain.spot : null);
+  const rows = S.chain.rows.map((r) => ({ strike: r.strike, ce: r.ce ? mark(quoteOf(r.ce.key) || r.ce) : null,
+    pe: r.pe ? mark(quoteOf(r.pe.key) || r.pe) : null }));
+  const model = estimator({ rows, chartNow, sessionsLeft: S.chain.sessions_left, todayTrading: S.chain.today_trading,
+    minutes: istMinutes(new Date()) });
+  S.est = { at: Date.now(), chain: S.chain, key, model };
+  return model;
+}
+
+/** One line: "25,900 CE ≈ ₹112 (₹104–121) · in 1 hr ₹105". */
+function estimateLine(model, kind, strike, level) {
+  const e = strike != null ? model.at(kind, strike, level) : null;
+  if (!e) return null;
+  return h("div", {}, h("b", { text: `${nf0.format(strike)} ${kind.toUpperCase()}` }), ` ≈ ${rs(e.mid, 2)} `,
+    h("span", { class: "muted", text: `(${rs(e.low, 2)}–${f2(e.high)})` }),
+    e.later != null ? h("span", { class: "muted", text: ` · in 1 hr ${rs(e.later, 2)}` }) : "");
+}
+
+/** The box at the chart cursor: the picked CE and PE strikes' likely premium if the chart reaches that price. */
+function paintEstimate(level) {
+  const box = $("#ps-est");
+  if (!box) return;
+  const model = level && !S.drag ? premiumModel() : null;
+  if (!level || !model) { box.hidden = true; return; }
+  const key = chartKey(), q = quoteOf(key), now = (q && q.ltp) || S.spot || S.chain.spot;
+  const at = (kind) => strikeAt(level, S.chain.step, S.legs[kind].follow, S.legs[kind].otm, legStrike(kind), kind);
+  const move = now ? level - now : null;
+  box.replaceChildren(
+    h("div", { class: "ps-est-h" }, `If ${key.split(":")[1]} is ${f2(level)}`,
+      move != null ? h("span", { class: "muted", text: ` (${move >= 0 ? "+" : "−"}${nf0.format(Math.abs(move))})` }) : ""),
+    ...["ce", "pe"].map((k) => estimateLine(model, k, at(k), level)).filter(Boolean),
+    h("div", { class: "muted ps-est-f", text: "Estimate from today's option prices, not a quote" }));
+  box.hidden = false;
+}
+
+/** Under the trigger form: the likely premium of what it will buy or sell when the index crosses the level. */
+function paintTriggerEstimate() {
+  const el = $("#ps-t-est");
+  if (!el) return;
+  const [kind] = /** @type {HTMLSelectElement} */ ($("#ps-t-what")).value.split(":");
+  const level = parseFloat(/** @type {HTMLInputElement} */ ($("#ps-t-level")).value);
+  // The trigger watches the index: the level is read against the spot even when the chart shows the future.
+  const model = kind !== "fut" && level > 0 ? premiumModel(true) : null;
+  if (!model) { el.replaceChildren(); return; }
+  const fixed = /** @type {HTMLSelectElement} */ ($("#ps-t-strike")).value === "fixed";
+  const leg = S.legs[kind];
+  const strike = fixed ? legStrike(kind) : strikeAt(level, S.chain.step, true, leg.follow ? leg.otm : 0, null, kind);
+  const line = estimateLine(model, kind, strike, level);
+  el.replaceChildren(...(line ? [h("span", { text: "Likely premium then: " }), ...line.childNodes,
+    h("span", { class: "muted", text: " · an estimate: keep a price cap in Most I'll pay" })] : []));
 }
 
 // -- arming and settings ------------------------------------------------------------------------------------------------

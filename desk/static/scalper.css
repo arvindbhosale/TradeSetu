@@ -136,3 +136,12 @@
 .ps-top .lbl { margin-right: -2px; }
 .ps-pdb-levels td:first-child { width: 48%; }
 .ps-plan { margin-top: 4px; }
+/* Likely premium at the chart cursor (an estimate: premium.js). Sits top-left over the chart, ignores the pointer. */
+.ps-est { position: absolute; left: 8px; top: 8px; z-index: 3; pointer-events: none; font-size: 12px; line-height: 1.45;
+  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 92%, transparent); border: 1px solid var(--line); border-radius: 8px;
+  padding: 6px 9px; box-shadow: 0 2px 8px rgb(0 0 0 / 12%); max-width: calc(100% - 90px); }
+.ps-est[hidden] { display: none; }
+.ps-est-h { font-weight: 600; margin-bottom: 2px; }
+.ps-est-f { font-size: 10.5px; margin-top: 2px; }
+.ps-est.right { left: auto; right: 72px; }

@@ -4235,7 +4235,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             leg_scope=str(payload.get("leg_scope") or "sold"), legs=payload.get("legs") or None,
             stop_rs=_number(payload, "stop_rs", 0), target_rs=_number(payload, "target_rs", 0),
             expiry_ahead=_number(payload, "expiry_ahead", 0), rr=_number(payload, "rr", 0),
-            hedge_exit=str(payload.get("hedge_exit") or "all")),
+            hedge_exit=str(payload.get("hedge_exit") or "all"), dte=payload.get("dte") or ()),
             scaleout.from_payload(payload.get("steps"), "structure", lots), scalein.from_payload(payload.get("adds"), "structure", lots))
         m = result["metrics"]
         notes = [f"Index candles from {source}.", _premium_note(result.get("pricing"), premiums, mode, underlying,
@@ -4256,6 +4256,13 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         if premiums == "model":
             return f"Every premium is modelled ({model}), as you chose."
         if not used:
+            from .fno import exchange_of
+
+            if exchange_of(underlying) == "BFO":
+                return (f"Every premium is modelled ({model}): real option prices are stored for NSE indices only, "
+                        f"so {underlying} (BSE) is always modelled. The model uses one volatility for entry and exit, so "
+                        "it misses how far option prices usually sit above the moves that follow; treat short-option "
+                        "results as a comparison of settings, not a forecast.")
             where = ("no live chain recorded for these days" if mode in ("intraday", "overnight")
                      else "no NSE history imported for this period")
             return (f"Every premium is modelled ({model}): {where} for {underlying}. "
