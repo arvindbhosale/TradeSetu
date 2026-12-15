@@ -2959,7 +2959,7 @@
     host.replaceChildren(...notes, ...data.algos.map((a) => {
       const act = (label, action, cls) => h("button", { class: cls || null, type: "button", text: label, onclick: (e) => fnoAction(a, action, e.target) });
       const blocked = /^Blocked/.test(a.status), book = a.book;
-      const how = { overnight: `${a.kind === "futures" && a.direction === "short" ? "sell" : "enter"} today at ${a.entry_time}, exit next trading day at ${a.exit_time}`, intraday: `intraday ${a.entry_time}–${a.exit_time}`, positional: `positional from ${a.entry_time}, out ${a.exit_days_before} day(s) before expiry at ${a.exit_time}`, signal: `on ${a.strategy_name} (day candles), read at ${a.entry_time}` }[a.schedule];
+      const how = { overnight: `${a.kind === "futures" && a.direction === "short" ? "sell" : "enter"} today at ${a.entry_time}, exit next trading day at ${a.exit_time}`, intraday: `intraday ${a.entry_time}–${a.exit_time}`, positional: `positional from ${a.entry_time}, out ${a.exit_days_before} trading day(s) before expiry at ${a.exit_time}`, signal: `on ${a.strategy_name} (day candles), read at ${a.entry_time}` }[a.schedule];
       const risk = [a.max_loss ? `maximum loss ${rupees(a.max_loss)}` : "no maximum loss", a.target ? `target ${rupees(a.target)}` : null,
         a.leg_exits_text ? `each ${a.leg_scope === "all" ? "" : a.leg_scope + " "}leg: ${a.leg_exits_text}` : null].filter(Boolean).join(" · ");
       return h("div", { class: "algo" },

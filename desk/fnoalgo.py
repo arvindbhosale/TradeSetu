@@ -86,7 +86,8 @@ from .settings import home
 logger = logging.getLogger(__name__)
 
 MAX_ALGOS = 20
-UNFILLED_AFTER = timedelta(minutes=2)    # a live closing leg still open after this is cancelled and sent again
+UNFILLED_AFTER = timedelta(seconds=30)   # a live closing leg still open after this is cancelled and sent again at
+#                                          the new bid/ask: an exit chases the price rather than wait minutes
 ENTRY_UNFILLED_AFTER = timedelta(seconds=15)   # a live entry leg: cancelled at the next check, sent once more at the
                                                # new bid or ask, then the entry is given up and unwound
 MAX_SLICES = 10                          # SEBI's algo rules: an order split at the freeze quantity, at most 10 slices
@@ -508,7 +509,7 @@ class FnoAlgoEngine:
     def _describe(self, algo: dict) -> str:
         what = algo["structure_name"] if algo["kind"] == "structure" else f"{algo['underlying']} futures {algo['direction']}"
         how = {"intraday": f"intraday {algo['entry_time']}-{algo['exit_time']}",
-               "positional": f"positional, out {algo['exit_days_before']} day(s) before expiry",
+               "positional": f"positional, out {algo['exit_days_before']} trading day(s) before expiry",
                "overnight": f"{'sell' if algo.get('direction') == 'short' else 'enter'} today at {algo['entry_time']}, "
                             f"exit next trading day at {algo['exit_time']}",
                "signal": f"on {algo.get('strategy_name')} signals"
