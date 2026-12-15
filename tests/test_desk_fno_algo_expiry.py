@@ -146,3 +146,23 @@ def test_legs_all_on_the_far_expiry_trade_one_expiry_further_out(tmp_path):
     assert {g["expiry"] for g in book["legs"]} == {NEXT}
     with pytest.raises(AlgoError, match="one expiry fewer"):
         engine.create({**CONDOR, "name": "Too far own", "structure": "custom", "legs": legs, "expiry_ahead": 3})
+
+
+def test_second_expiry_counts_the_expiry_the_exit_rule_already_closes(tmp_path):
+    # 9 Dec 2026: "second weekly, out 8 days before expiry" skipped 15 Dec (inside the exit rule) before counting,
+    # so it traded 29 Dec instead of 22 Dec. Counted as the backtest counts: the second listed expiry.
+    clock = Clock("2026-11-18 09:35")                                # Wed: 4 sessions to 24 Nov, 9 to 1 Dec
+    engine, _, _ = setup(tmp_path, clock)
+    algo = engine.create({**CONDOR, "schedule": "positional", "weekdays": [2], "expiry_ahead": 1,
+                          "exit_days_before": 5})
+    engine.set_enabled(algo["id"], True)
+    assert engine.evaluate(algo["id"])["algo"]["book"]["near"] == NEXT        # not 29 Dec
+    # When that expiry is already inside the exit rule, nothing is opened that day, and it says why once.
+    strict = engine.create({**CONDOR, "name": "Too close", "schedule": "positional", "weekdays": [2],
+                            "expiry_ahead": 1, "exit_days_before": 10})
+    engine.set_enabled(strict["id"], True)
+    out = engine.evaluate(strict["id"])
+    assert out["algo"]["book"] is None and out["status"].startswith("Running: no entry today")
+    assert "1 Dec 2026, is already inside the exit rule" in out["algo"]["log"][-1]["message"]
+    engine.evaluate(strict["id"])
+    assert sum("inside the exit rule" in e["message"] for e in engine.get(strict["id"])["log"]) == 1
