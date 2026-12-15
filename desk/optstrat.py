@@ -634,7 +634,10 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
     stamps = bars.index
     opens, highs, lows, closes = (bars[c].to_numpy(float) for c in ("Open", "High", "Low", "Close"))
     want = (signal.reindex(stamps).fillna(0).astype(int).to_numpy() if signal is not None else np.zeros(len(bars), int))
-    if mode == "signal" and bias == "bear":
+    if mode == "signal" and signal is not None and signal.attrs.get("two_sided"):
+        # The strategy's own rules: a bullish structure on its Buy side, a bearish one on its Sell-short side.
+        want = np.where(want < 0, 1, 0) if bias == "bear" else np.where(want > 0, 1, 0)
+    elif mode == "signal" and bias == "bear":
         # Bearish structures are on while the strategy is flat (after its first signal, not while it warms up).
         started = np.maximum.accumulate(want > 0)
         want = np.where((want == 0) & started, 1, 0)

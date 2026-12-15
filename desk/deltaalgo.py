@@ -405,14 +405,15 @@ class DeltaAlgos:
             return self._running(algo)
         strategy = self.library.strategy(algo["strategy"])
         try:
-            held = strategy.positions(bars, algo["params"])
+            held = strategy.signal(bars, algo["params"])
         except ValueError as exc:
             raise DeltaAlgoError(f"Strategy error: {exc}") from None
+        two_sided = bool(held.attrs.get("two_sided"))
         now_target, before = int(held.iloc[-1]), int(held.iloc[-2])
         first = algo["last_bar"] is None
         algo["last_bar"] = bar
         close = float(bars["Close"].iloc[-1])
-        want = _wanted(algo["direction"], now_target)
+        want = _wanted(algo["direction"], now_target, two_sided)
         algo["last_signal"] = {"bar": bar, "target": now_target, "want": want, "close": close}
         side = _sign(algo["position"])
 
@@ -736,7 +737,9 @@ def _held_side(algo: dict) -> int:
     return 1 if algo.get("held") else _sign(algo["position"])
 
 
-def _wanted(direction: str, target: int) -> int:
+def _wanted(direction: str, target: int, two_sided: bool = False) -> int:
+    if two_sided:          # +1 / -1 / 0 from the strategy's own Buy and Sell-short rules
+        return target if (direction == "both" or (direction == "long") == (target > 0)) else 0
     if direction == "long":
         return 1 if target == 1 else 0
     if direction == "short":

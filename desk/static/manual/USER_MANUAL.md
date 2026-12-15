@@ -6,6 +6,7 @@ The screenshots use sample data, not real prices.
 
 ## Contents
 
+- [What's new (11 to 14 December 2026)](#whats-new-11-to-14-december-2026)
 - [What's new (20 November to 10 December 2026)](#whats-new-20-november-to-10-december-2026)
 1. [Read this first](#1-read-this-first)
 2. [Sign in and find your way around](#2-sign-in-and-find-your-way-around)
@@ -41,6 +42,7 @@ The screenshots use sample data, not real prices.
    - [Candle patterns](#candle-patterns-what-followed-them-and-a-range-of-likely-prices)
    - [Market structure](#market-structure-break-of-structure-and-change-of-character)
 5. [Strategies: combine indicators](#5-strategies-combine-indicators)
+   - [Strategy builder: timeframes, levels, price action, stoploss and target](#strategy-builder-timeframes-levels-price-action-stoploss-and-target)
    - [Mother candle breakout](#mother-candle-breakout)
    - [Strategies of market legends](#strategies-of-market-legends)
 6. [Backtest](#6-backtest)
@@ -80,6 +82,11 @@ The screenshots use sample data, not real prices.
 14. [Words used in this manual](#14-words-used-in-this-manual)
 
 ---
+
+## What's new (11 to 14 December 2026)
+
+- **Strategy builder for any strategy**: templates, bigger candle sizes, candles ago and maths, support/resistance zones, swing and previous-day levels, opening range, price action rules (bounce, break, retest), groups, Sell short, and an entry at a level with stoploss, target and daily limits. The backtest adds random-entry, two-halves and settings checks. See [Strategy builder](#strategy-builder-timeframes-levels-price-action-stoploss-and-target).
+- **My strategy in Pro Scalper**: trade your own built strategy on index options, paper or live. *(tested on practice data only)* See [Pro Scalper](#pro-scalper-quick-option-trades-from-the-index-chart).
 
 ## What's new (20 November to 10 December 2026)
 
@@ -1158,11 +1165,79 @@ Good to know:
 - The strategy holds one position at a time: buy, then sell, then it can buy again.
 - A strategy that uses VWAP works on intraday candles only.
 
+### Strategy builder: timeframes, levels, price action, stoploss and target
+
+The builder can also make price-action, support/resistance, multi-timeframe and scalping strategies, with no code. Every part below runs the same way in Backtest and in algos, so a result you see in Backtest is what the algo would have done on the same candles.
+
+**Start from a template.** **Start from** at the top loads a ready strategy you can change and save under your own name:
+
+| Template | What it does |
+|---|---|
+| Breakout and retest | Buy when the price comes back to a 20-candle high it broke within 10 candles and closes above it. Stoploss at the last swing low, target 2 × the risk. |
+| Support bounce with the 1-hour trend | Buy when a candle dips into the nearest support zone and closes above it while the price is above the 50 EMA on 1-hour candles. |
+| Opening range breakout | Intraday. Buy above the first 15 minutes' high, Sell short below its low, before 14:30, one trade a day. |
+| Inside bar breakout | Order above the mother candle's high (Sell short below its low) for 3 candles. Stoploss 1 ATR, target 2 × the risk. |
+| Previous day high / low break | Buy on a close above yesterday's high, Sell short below yesterday's low. Stoploss to cost after 1 × the risk. |
+| EMA pullback in an uptrend | Buy when a candle dips to the 20 EMA and closes above it while the 20 EMA is above the 50 EMA on 1-hour candles. |
+
+Templates are starting points, not proven strategies. Backtest each one on your own stock or index first.
+
+**More (on each side of a rule).** Press **More** next to an indicator to:
+
+- read it on a **bigger candle size** (5, 15, 30 minutes, 1 hour, 1 day, 1 week). Only the last *finished* bigger candle counts, so a 1-hour EMA at 10:40 is the one from the 9:15-10:15 candle. The backtest never peeks at a candle that has not closed yet.
+- read it some **candles ago** (1 = the candle before).
+- add simple maths: **×** a number, **+** a number, **+ ATR ×** a number. Example: "Close is above Previous day high + ATR × 0.25".
+
+**Price levels.** Pick these on either side of a rule (they are under *Levels* in the list):
+
+- **Swing high / Swing low (last)**: the last turning point with N lower highs (higher lows) on each side. It is known only N candles after it forms, as on a live chart.
+- **Resistance zone (nearest above)** and **Support zone (nearest below)**: price areas where at least 2 swings (you choose) ended within a band of ATR. Nearest to the last close.
+- **Previous day / week / month high, low** and **Previous day close**.
+- **Today's high / low so far** and **Opening range high / low** (first 15 minutes, or what you set). Intraday candles.
+- **Round number above / below** (for example every 100 points).
+- **Structure trend**: +1 when the swings make higher highs and higher lows, −1 when lower ones (see [Market structure](#market-structure-break-of-structure-and-change-of-character)).
+
+**Price action rules.** Choose **Price (this candle)** on the left, then one of: *touches*, *bounces up from* (low reaches the level, close above it), *turns down from*, *closes above (breaks)*, *closes below (breaks)*, *retests from above after breaking up through* and *retests from below after breaking down through* (the break must be within the last N candles). Put a level on the right.
+
+**When.** At the end of each rule: **on this candle**, **on any of the last N candles** (for example "RSI crossed above 30 in the last 5 candles") or **on each of the last N candles** ("Close above the 20 EMA for 3 candles in a row").
+
+**Groups.** **+ Add group** puts an ANY or ALL list inside the main list. Example: Buy when ALL of (Close above 50 EMA) and ANY of (bounce from support zone, bounce from 20 EMA). Up to 12 rules in all.
+
+**Sell short.** Tick **Also Sell short** to add *Sell short when* and *Buy back when* lists. Shorts are used in intraday stock backtests, futures, index options (the put is bought) and crypto. Delivery (CNC) stock trades and stock algos stay Buy only.
+
+**Entry, stoploss and target** (optional, under the rules):
+
+- **Entry**: at the next candle's open (the default), or an **order at a level**: a Buy order *above* a level (breakout) or *at or under* it (pullback), kept out for N candles. Example: Buy above the signal candle's high.
+- **Stoploss**: % or points from the entry, × ATR, or at a price level (for example the last swing low).
+- **Target**: % or points, × the risk (R), or at a price level (for example the resistance zone).
+- **Stoploss to cost after** × the risk, **Trades a day at most**, **Stop for the day after this many losses**.
+
+With a stoploss or target set, the Sell rules become optional. One trade at a time. When a single candle reaches both the stoploss and the target, the backtest counts the stoploss (the worse case); it does not look at smaller candles for these strategies.
+
+**Where each kind runs**
+
+| | Backtest | Stock algos | Futures, options, F&O, crypto | Pro Scalper |
+|---|---|---|---|---|
+| Rules only (no entry/stoploss/target part) | Yes, Buy and Sell short | Yes, Buy only | Yes, Buy and Sell short | Yes |
+| With entry, stoploss or target set | Stock and index backtest | Yes, Buy only | Not listed | Yes |
+
+**Checks on the result.** A backtest of your strategy also shows, under *Checks*:
+
+- **Random entries**: the same number of trades, held as long, at random times, 500 times. If your result is not better than most random runs, the rules add little.
+- **Both halves**: the first and second half of the period on their own. A strategy that made all its money in one half may not last.
+- **Settings tried**: how many rules and numbers you set. Many settings and few trades usually means the result fits the past and not the future.
+
+Good to know:
+
+- Price action and levels are judged on finished candles only, the same in Backtest, paper and live.
+- A bigger candle size needs enough history: the backtest loads extra days before your start date by itself.
+- Test on Paper before live money. A rule set that looked good on one stock for one year is often luck.
+
 ### Your saved strategies
 
 ![Saved strategies](img/09-my-strategies.png)
 
-**Backtest** opens it in the Backtest section. **Edit** loads it back into the builder. **Delete** removes it (not allowed while an algo uses it).
+**Backtest** opens it in the Backtest section. **Edit** loads it back into the builder. **Copy** makes a copy you can change. **Delete** removes it (not allowed while an algo uses it).
 
 Saved strategies appear under **My strategies** in the Backtest and Algos strategy lists.
 
@@ -2270,6 +2345,14 @@ The kill switch, trade window, maximum order value and orders a day in Settings 
 | Esc | Cancel waiting orders |
 
 **Strategies.** **Strategy** at the top can show a set-up on the chart: **Previous Day Breakout** (NIFTY) or **EMA Retest** (NIFTY or BANKNIFTY). See [Previous Day Breakout](#previous-day-breakout-nifty-option-buying) and [EMA Retest](#ema-retest-nifty-or-banknifty-option-buying).
+
+**My strategy.** **Strategy → My strategy** runs a strategy you built in [Strategies](#strategy-builder-timeframes-levels-price-action-stoploss-and-target) on NIFTY, BANKNIFTY or SENSEX candles (1, 3, 5 or 15 minutes). A Buy signal buys the call (CE), a Sell-short signal buys the put (PE), at the strike you choose (ATM, or up to 5 steps away), with your lots.
+
+- It reads finished index candles and uses the same steps as Backtest: the same signal, the same order level, one trade at a time.
+- The stoploss and target come from the strategy's *Entry, stoploss and target* part and are held on the index. The strategy's Sell rules close the trade too.
+- **When the entry is due**: **Only show** (a mark on the chart), **Ask me** (press **Take it** or **Skip**), or **Place by itself**. Place by itself works on paper. For live money it needs Pro Scalper armed for live and **Place live trades by itself** switched on (it asks you to confirm); **Switch off** stops it.
+- **Advanced**: first entry time (09:20), last entry time (15:00) and square-off time (15:15).
+- Pro Scalper's own limits (armed for the day, daily loss limit, most lots) apply to every trade.
 
 **From Telegram.** Option buys and presets sent from Telegram are placed by Pro Scalper, so arm it for that account first. See [Control from Telegram](#control-from-telegram).
 

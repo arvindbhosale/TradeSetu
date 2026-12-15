@@ -177,14 +177,14 @@ def test_a_custom_strategy_combines_indicators_exactly_as_written(tmp_path):
 
 
 @pytest.mark.parametrize("change,fragment", [
-    ({"name": ""}, "name"), ({"entry": {"match": "all", "rules": []}}, "at least one entry"),
+    ({"name": ""}, "name"), ({"entry": {"match": "all", "rules": []}}, "at least one Buy rule"),
     ({"exit": {"match": "sometimes", "rules": RULES["exit"]["rules"]}}, "match"),
     ({"entry": {"match": "all", "rules": [{"left": {"indicator": "moon"}, "op": ">", "right": {"value": 1}}]}}, "choose an indicator"),
     ({"entry": {"match": "all", "rules": [{"left": {"indicator": "rsi"}, "op": "~", "right": {"value": 1}}]}}, "comparison"),
     ({"entry": {"match": "all", "rules": [{"left": {"value": 5}, "op": ">", "right": {"value": 1}}]}}, "left side"),
     ({"entry": {"match": "all", "rules": [{"left": {"indicator": "rsi", "params": {"period": 9999}}, "op": ">", "right": {"value": 1}}]}}, "between"),
     ({"entry": {"match": "all", "rules": [{"left": {"indicator": "rsi"}, "op": ">", "right": {"value": "high"}}]}}, "number"),
-    ({"entry": {"match": "all", "rules": RULES["entry"]["rules"] * 5}}, "at most"),
+    ({"entry": {"match": "all", "rules": RULES["entry"]["rules"] * 13}}, "at most"),
 ])
 def test_bad_custom_strategies_are_rejected(change, fragment):
     with pytest.raises(ValueError, match=fragment):

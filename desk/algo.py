@@ -125,6 +125,7 @@ class AlgoEngine:
         self._algos: dict[str, dict] = {}
         self._retry_at: dict[str, datetime] = {}
         self._trend_days: dict[str, tuple[str, pd.DataFrame | None, str]] = {}   # symbol -> (date, day candles, source)
+        self._rule_readings: dict[str, dict] = {}     # algo id -> the rule plan's walk over its finished candles
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self.extra_ticks: list = []          # other engines driven by the same clock (the scanner)
@@ -240,7 +241,14 @@ class AlgoEngine:
             scalein.needs_stop(adds, bool(exits.stop_loss))
         except ValueError as exc:
             raise AlgoError(f"{str(exc).rstrip('.')}.") from None
-        if strategy.engine is not None:
+        if strategy.engine is not None and getattr(strategy, "spec", None):
+            if exits.active or levels["trail_pct"] or steps.active or adds.active:
+                raise AlgoError(f"{strategy.name} has its own stoploss and target in its plan. Clear the stoploss, "
+                                f"target, trailing stoploss, profit steps and adds.")
+            if not strategy.spec["entry"]["rules"]:
+                raise AlgoError(f"{strategy.name} has only Sell-short rules. A stock algo buys only: run it in Pro "
+                                f"Scalper (index options), futures or crypto algos instead.")
+        elif strategy.engine is not None:
             if exits.active or levels["trail_pct"] or steps.active or adds.active:
                 raise AlgoError(f"{strategy.name} sets its own stoploss and target from the mother candle. Clear the "
                                 f"stoploss, target, trailing stoploss, profit steps and adds.")
@@ -497,6 +505,10 @@ class AlgoEngine:
                 return self._result(algo, "Waiting for a pending order", False)
         if algo.get("exit_requested"):
             return self._exit(algo)
+        strategy = self._strategy(algo)
+        algo["rule_plan"] = bool(getattr(strategy, "spec", None) and strategy.engine is not None)
+        if algo["rule_plan"]:
+            return self._rules(algo, strategy, force)
         if own_levels(algo):
             return self._mother(algo, force)
         return self._daily(algo, force) if algo["interval"] == "1d" else self._intraday(algo, force)
@@ -1084,6 +1096,147 @@ class AlgoEngine:
             state["trade"] = None                  # not sent (refused, or the budget is too small)
         return outcome
 
+    def _rules(self, algo: dict, strategy, force: bool) -> dict:
+        """A rule strategy with a plan (desk/ruleplan.py), live. The backtest's own walk over the finished candles says
+        whether an entry is due (at the open after a signal, or an order at a level for a few candles) and with what
+        stoploss and target; the live price fills the order and is watched for the stoploss and target. The exit rules
+        are read on each finished candle. Buys only (a stock algo does not sell short). One trade at a time: while the
+        backtest's walk is inside a trade the algo took no part in, it waits, as the backtest would."""
+        from . import ruleplan
+
+        cfg, window, now = self.desk.settings.all(), self.desk.window_status(), self._now()
+        carry = positional(algo)
+        state = algo["rp"] = algo.get("rp") or {}
+        spec = strategy.spec
+        if not window["market"] and carry:
+            return self._result(algo, f"Running: market closed, {self._holding(algo)}", True)
+        if not window["market"]:
+            if algo["position"] and algo["mode"] == "paper":
+                return self._result(algo, "Blocked: position left open", False,
+                                    f"Holding {algo['position']} after the close. Paper positions are not carried "
+                                    f"overnight; stop the algo and clear the position.")
+            return self._result(algo, "Running: market closed", True)
+        instrument = "{}:{}".format(*kite_instrument(algo["symbol"]))
+        price, _ = self.desk.last_price(instrument)
+        if carry and algo["protect"]:
+            self._check_protection(algo)
+        if state.get("trade") and not algo["position"] and not algo["pending"]:
+            state["trade"] = None
+        trade = state.get("trade")
+        limit = algo.get("max_hold_days") or 0
+        if carry and algo["position"] and limit and self._days_held(algo) >= limit:
+            return self._send(algo, "SELL", f"held {limit} day{'s' if limit > 1 else ''}", fallback_price=price)
+        if not carry and window["square_off"]:
+            if algo["position"]:
+                return self._send(algo, "SELL", f"square-off at {cfg['square_off']}", fallback_price=price)
+            return self._result(algo, "Running: done for the day", True)
+        if not carry and algo["position"] and self.desk.flattening(algo["mode"], now.strftime("%Y-%m-%d")):
+            return self._send(algo, "SELL", "daily loss limit", fallback_price=price)
+        if algo["position"] and price and trade:
+            plan = spec.get("plan") or {}
+            if plan.get("to_cost_r") and trade.get("risk") and not trade.get("to_cost") \
+                    and price - trade["entry"] >= plan["to_cost_r"] * trade["risk"]:
+                trade.update(stop=trade["entry"], to_cost=True)
+                self._log(algo, f"Stoploss moved to cost ₹{trade['entry']:,.2f}.")
+            hit = None
+            if trade.get("stop") is not None and price <= trade["stop"]:
+                hit = ("stoploss to cost" if trade.get("to_cost") else "stoploss", trade["stop"])
+            elif trade.get("target") is not None and price >= trade["target"]:
+                hit = ("target", trade["target"])
+            if hit:
+                return self._send(algo, "SELL", f"{hit[0]} ₹{hit[1]:,.2f}, price ₹{price:,.2f}")
+        reading = self._rules_reading(algo, strategy, instrument, now, force, carry, cfg)
+        if "status" in reading:
+            return reading
+        if algo["position"] and trade and reading.get("exit_long") and reading["bar"] > trade.get("since", ""):
+            return self._send(algo, "SELL", f"exit rule on the {reading['bar']} candle", fallback_price=price)
+        if algo["position"] or algo["pending"]:
+            return self._result(algo, f"Running: {self._holding(algo)}", True)
+        pending = reading.get("pending")
+        if reading.get("sim_open"):
+            return self._result(algo, "Running: waiting (the backtest would still be in a trade)", True)
+        if not pending or pending["side"] != 1:
+            return self._result(algo, "Running: waiting for a signal", True)
+        if pending["signal"] == state.get("used"):
+            return self._result(algo, "Running: waiting for the next signal", True)
+        entries_open = (window["entries"] if cfg["enforce_trade_window"] else window["market"]) if carry else window["entries"]
+        if not entries_open:
+            return self._result(algo, "Running: outside the entry window", True)
+        if pending["kind"] == "stop" and not (price and price >= pending["level"]):
+            return self._result(algo, f"Running: buy above ₹{pending['level']:,.2f}", True)
+        if pending["kind"] == "limit" and not (price and price <= pending["level"]):
+            return self._result(algo, f"Running: buy at or under ₹{pending['level']:,.2f}", True)
+        if cfg["kill_switch"]:
+            return self._result(algo, "Blocked: kill switch is on", False, "Buy not taken: the kill switch is on.")
+        if self._held(algo):
+            return self._result(algo, "Running: new buys held", True,
+                                f"Buy not taken: new buys are held until the end of {algo['hold_until']}.")
+        state["used"] = pending["signal"]
+        if not price:
+            return self._result(algo, "Blocked: no price", False, "Buy not taken: no live price.")
+        stop, target, why = ruleplan.levels_for(spec, reading["_live"], price)
+        if why:
+            return self._result(algo, "Running: waiting for the next signal", True,
+                                f"Signal {pending['signal']}: not bought, {why} (price ₹{price:,.2f}).")
+        state["trade"] = {"entry": price, "stop": stop, "target": target, "signal": pending["signal"],
+                          "risk": abs(price - stop) if stop is not None else None, "since": reading["bar"]}
+        self._mark_entry(algo, reentry=False)
+        how = {"next_open": "at the open after the signal", "stop": f"price crossed ₹{pending['level']:,.2f}",
+               "limit": f"price came back to ₹{pending['level']:,.2f}"}[pending["kind"]]
+        outcome = self._send(algo, "BUY", f"signal {pending['signal']}: {how}"
+                             + (f"; stoploss ₹{stop:,.2f}" if stop is not None else "")
+                             + (f", target ₹{target:,.2f}" if target is not None else ""), fallback_price=price)
+        if not algo["position"] and not algo["pending"]:
+            state["trade"] = None
+        return outcome
+
+    def _rules_reading(self, algo: dict, strategy, instrument: str, now, force: bool, carry: bool, cfg: dict) -> dict:
+        """The walk over the finished candles, read once per candle; or an outcome (``status``) on missing data."""
+        from . import ruleplan
+
+        naive_now = now.replace(tzinfo=None)
+        daily = algo["interval"] == "1d"
+        cached = self._rule_readings.get(algo["id"])
+        if cached and not force and cached["valid_until"] > naive_now.isoformat(timespec="seconds") \
+                and cached["strategy"] is strategy.spec:
+            return cached
+        try:
+            bars, source = self._mother_bars(algo, instrument, naive_now)
+        except (data.NoData, KiteError) as exc:
+            self._retry_at[algo["id"]] = now + timedelta(minutes=1)
+            return self._result(algo, "Blocked: no candle data", False, f"No candles: {exc}")
+        minutes = data.INTERVALS[algo["interval"]]["minutes"]
+        if daily:
+            today = pd.Timestamp(naive_now.date())
+            bars = bars[bars.index.normalize() < today]
+            valid_until = (today + pd.Timedelta(days=1)).isoformat()
+        else:
+            bars = bars[bars.index + pd.Timedelta(minutes=minutes) <= naive_now]
+            if bars.empty:
+                return self._result(algo, "Running: waiting for candles", True)
+            age = (naive_now - (bars.index[-1] + pd.Timedelta(minutes=minutes))).total_seconds() / 60
+            if age > max(2 * minutes, 10) and naive_now.time() < clock_time(15, 30):
+                self._retry_at[algo["id"]] = now + timedelta(minutes=1)
+                return self._result(algo, "Blocked: candles are delayed", False,
+                                    f"The newest finished candle is {age:.0f} minutes old. Not trading on stale data.")
+            valid_until = (bars.index[-1] + pd.Timedelta(minutes=2 * minutes)).isoformat()
+        if len(bars) < 30:
+            return self._result(algo, "Blocked: too few candles", False, f"Only {len(bars)} candles from {source}.")
+        window = None if carry else (cfg["trade_start"], cfg["trade_end"], cfg["square_off"])
+        try:
+            live = ruleplan.live_state(strategy.spec, bars, may_long=True, may_short=False,
+                                       intraday=not daily and not carry, window=window)
+        except ValueError as exc:
+            return self._result(algo, "Blocked: strategy error", False, f"Strategy error: {exc}")
+        bar = bars.index[-1].strftime("%Y-%m-%d %H:%M")
+        reading = {"pending": live["pending"], "sim_open": live["sim_open"], "exit_long": live["exit_long"], "bar": bar,
+                   "valid_until": valid_until, "source": source, "_live": live, "strategy": strategy.spec}
+        self._rule_readings[algo["id"]] = reading
+        algo["last_bar"] = bar
+        algo["last_signal"] = {"bar": bar, "target": 1 if live["pending"] else 0,
+                               "close": round(float(bars["Close"].iloc[-1]), 2)}
+        return reading
+
     def _mother_plan(self, algo: dict, instrument: str, now, force: bool) -> dict:
         """The setup from the latest finished candles, read once per candle (the broker first, Yahoo when it cannot
         serve them). Returns the plan, or an outcome (with ``status``) when the candles cannot be read."""
@@ -1202,10 +1355,12 @@ class AlgoEngine:
         kite_problem = ""
         if self.fetch is None and kite.connected and "get_historical_data" in kite.tools:
             # Enough days for the strategy's averages to settle; weekly or monthly pivots need the whole period before.
-            need = 0
+            need, extra = 0, 0
             with contextlib.suppress(AlgoError):
-                need = self._strategy(algo).history_days
-            bars = data.live_bars_needed(algo.get("params"))
+                strategy = self._strategy(algo)
+                need = strategy.history_days
+                extra = strategy.live_bars(data.INTERVALS[algo["interval"]]["minutes"])
+            bars = max(data.live_bars_needed(algo.get("params")), min(extra, 5000))
             days = data.live_kite_days(algo["interval"], bars, need)
             try:
                 frame = data.kite_frame(kite.candles(instrument, algo["interval"], naive_now - timedelta(days=days),
@@ -1602,7 +1757,7 @@ _BLANK = {
     "entry_at": None, "steps": None, "steps_done": 0, "entry_qty": 0,
     "adds": None, "adds_done": 0, "add_stop": None, "first_price": None, "first_qty": 0, "risk0": 0.0, "adds_made": [],
     "late_candles": 0, "late_max_pct": 1.0, "stale_from": None,
-    "mc": None,
+    "mc": None, "rp": None, "rule_plan": False,
 }
 
 
@@ -1610,6 +1765,8 @@ def own_levels(algo: dict) -> bool:
     """Whether the algo's strategy trades at its own price levels (the mother candle breakout)."""
     from .strategies import STRATEGIES
 
+    if algo.get("rule_plan"):
+        return True
     strategy = STRATEGIES.get(algo.get("strategy") or "")
     return strategy is not None and strategy.engine is not None
 

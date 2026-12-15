@@ -8,7 +8,7 @@ Long-only: delivery (CNC) holdings cannot be shorted overnight.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -45,6 +45,11 @@ class Strategy:
     entries: object = None              # the raw buy condition (bars, **params) -> bool Series, for latched rules
     engine: object = None               # its own backtest (bars, resolved, params, benchmark, schedule, **kw) -> result:
                                         # a strategy that trades at its own price levels, not on a position per candle
+    shorts: object = None               # (bars) -> 1/0 Series: the Sell-short side of a rule strategy, when it has one
+    short_entries: object = None        # (bars) -> bool Series: its raw sell-short condition
+    warmup_bars: int = 0                # rule strategies: candles of their own size a live algo must load
+    warmup_minutes: int = 0             # ...and minutes of candles, for rules on bigger intraday timeframes
+    spec: object = field(default=None, compare=False)    # rule strategies: the saved rules (desk/custom.py)
 
     def entry_signal(self, bars: pd.DataFrame, params: dict | None = None) -> pd.Series | None:
         """Where the buy condition itself holds, or None when the strategy has no separate one (its position is
@@ -80,10 +85,40 @@ class Strategy:
         target = self.fn(bars, **resolved)
         return target.reindex(bars.index).fillna(0).astype(int).clip(0, 1)
 
+    def short_positions(self, bars: pd.DataFrame, params: dict | None = None) -> pd.Series:
+        """1 while the Sell-short side holds (rule strategies with one), else all 0."""
+        if self.shorts is None or self.engine is not None:
+            return pd.Series(0, index=bars.index)
+        return self.shorts(bars).reindex(bars.index).fillna(0).astype(int).clip(0, 1)
+
+    def direction(self, bars: pd.DataFrame, params: dict | None = None) -> pd.Series:
+        """+1 long, -1 short, 0 flat: the Buy side minus the Sell-short side (both at once: flat)."""
+        return self.positions(bars, params) - self.short_positions(bars, params)
+
+    def signal(self, bars: pd.DataFrame, params: dict | None = None) -> pd.Series:
+        """What the futures, option, F&O and crypto engines follow. A strategy without Sell-short rules: 1 while it
+        is long, else 0 (those engines may short while it is flat). One with them: +1 / -1 / 0 from its own rules,
+        marked ``attrs["two_sided"]`` so the engines short only when the Sell-short rules say so."""
+        if self.shorts is None or self.engine is not None:
+            return self.positions(bars, params)
+        out = self.direction(bars, params)
+        out.attrs["two_sided"] = True
+        return out
+
+    def short_signal(self, bars: pd.DataFrame) -> pd.Series | None:
+        if self.short_entries is None:
+            return None
+        return self.short_entries(bars).reindex(bars.index).fillna(False).astype(bool)
+
+    def live_bars(self, interval_minutes: int) -> int:
+        """Candles of ``interval_minutes`` a live algo should load so the rules on bigger timeframes settle."""
+        return max(self.warmup_bars, -(-self.warmup_minutes // max(1, interval_minutes)))
+
     def describe(self) -> dict:
         return {"key": self.key, "name": self.name, "description": self.description,
                 "params": [{**p.__dict__, "choices": [list(c) for c in p.choices]} for p in self.params],
                 "intraday_only": self.intraday_only, "own_levels": self.engine is not None,
+                "shorts": self.shorts is not None,
                 "source": self.source, "custom": self.key.startswith("custom:"), "style": self.style or "Other",
                 "markets": list(self.markets), "legend": self.legend, "note": self.note}
 

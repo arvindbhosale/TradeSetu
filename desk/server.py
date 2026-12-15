@@ -59,6 +59,7 @@ from . import (
     replay as replay_module,
     results,
     risk,
+    ruleplan as ruleplan_module,
     scalein,
     scaleout,
 )
@@ -124,6 +125,7 @@ from .orderwins import OrderWins
 from .overnightbuy import OvernightBuy
 from .passkeys import PasskeyError, Passkeys, relying_party
 from .prevday import PrevDayWatch
+from .rulewatch import RulesWatch
 from .scalper import Scalper
 from .scanner import Scanner
 from .scripthost import EXAMPLE as SCRIPT_EXAMPLE, ScriptError, ScriptHost
@@ -292,6 +294,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
 
     emaretest_watch = EmaRetestWatch(scalper, index_candles, path=desk.ledger.path.parent / "emaretest.json")
     algos.extra_ticks.append(emaretest_watch.tick)
+    rules_watch = RulesWatch(scalper, index_candles, library, path=desk.ledger.path.parent / "rulewatch.json")
+    algos.extra_ticks.append(rules_watch.tick)
 
     def vix_closes():
         """India VIX daily closes (date, close), oldest first: Kite first, else Yahoo."""
@@ -869,6 +873,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             "structures": _structures(), "screens": _screens(), "portfolios": _portfolios(),
             "strategies": [s.describe() for s in library.all()],
             "indicators": indicators.describe(), "candle_patterns": _candle_patterns(), "rule_ops": RULE_OPS, "rule_time_ops": RULE_TIME_OPS,
+            "rule_pa_ops": custom_module.PA_OPS, "rule_when": custom_module.WHEN, "rule_timeframes": custom_module.TIMEFRAMES,
+            "plan_choices": {"entries": ruleplan_module.ENTRIES, "stops": ruleplan_module.STOPS, "targets": ruleplan_module.TARGETS},
             "chart_overlays": charts.OVERLAYS, "chart_panels": charts.PANELS,
             "intervals": {key: spec["label"] for key, spec in data.INTERVALS.items()},
         }
@@ -1287,13 +1293,19 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             square_off=str(payload.get("square_off") or cfg["square_off"]),
         )
         own_levels = getattr(strategy, "engine", None) is not None
+        rule_plan = own_levels and getattr(strategy, "spec", None) is not None     # a rule strategy with a plan
         warm_from = None
         if own_levels:
             import pandas as pd
 
             from . import mothercandle
 
-            days = mothercandle.warmup_days(interval, strategy.resolve(payload.get("strategy_params")))
+            if rule_plan:
+                per_day = max(1, 375 // data.INTERVALS[interval]["minutes"])
+                days = max(strategy.history_days, -(-strategy.live_bars(data.INTERVALS[interval]["minutes"]) // per_day)
+                           * 7 // 5 + 3)
+            else:
+                days = mothercandle.warmup_days(interval, strategy.resolve(payload.get("strategy_params")))
             warm_from = (pd.Timestamp(start) - pd.Timedelta(days=days)).strftime("%Y-%m-%d")
         bars, source = stock_bars(canonical, interval, start, end, warmup_from=warm_from)
         index_symbol = "^BSESN" if canonical.endswith(".BO") else "^NSEI"
@@ -1305,7 +1317,11 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                 benchmark_note = f"Benchmark unavailable: {exc}"
         steps = scaleout.from_payload(payload.get("steps"), "stock")
         adds = scalein.from_payload(payload.get("adds"), "stock")
-        if own_levels:
+        if rule_plan:
+            result = run_strategy(bars, strategy, payload.get("strategy_params"),
+                                  replace(params, steps=steps if steps.active else None, adds=adds if adds.active else None),
+                                  benchmark, trade_from=start)
+        elif own_levels:
             bigger, bigger_note = own_level_bigger(canonical, interval, strategy, payload.get("strategy_params"),
                                                    warm_from or start)
             result = own_level_run(canonical, interval, bars, strategy, payload.get("strategy_params"),
@@ -1318,6 +1334,10 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                 bars, strategy, payload.get("strategy_params"),
                 replace(params, steps=s if s.active else None, adds=a if a.active else None), benchmark), steps, adds)
         result["symbol"], result["interval"] = canonical, interval
+        checks = result.get("metrics", {}).get("checks")
+        if isinstance(checks, dict):
+            from . import reliability
+            checks.update(reliability.check(bars, result, getattr(strategy, "spec", None)))
         result["benchmark_name"] = {"^NSEI": "Nifty 50", "^BSESN": "Sensex"}[index_symbol] if result["benchmark"] else None
         result["benchmark_note"] = benchmark_note
         result["data_note"], result["data_source"] = source["note"], source
@@ -1787,6 +1807,25 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         lots = payload.get("lots")
         return emaretest_watch.take(scalp_mode(str(payload.get("mode"))), str(payload.get("id") or ""),
                                     int(lots) if lots else None)
+
+    @app.get("/api/scalper/rules")
+    def scalper_rules(mode: str = "paper"):
+        return rules_watch.view(scalp_mode(mode))
+
+    @app.put("/api/scalper/rules")
+    def scalper_rules_settings(payload: dict):
+        return {"settings": rules_watch.set_settings(body_of(payload))}
+
+    @app.post("/api/scalper/rules/take")
+    def scalper_rules_take(payload: dict):
+        payload = body_of(payload)
+        lots = payload.get("lots")
+        return rules_watch.take(scalp_mode(str(payload.get("mode"))), str(payload.get("signal") or ""),
+                                int(lots) if lots else None)
+
+    @app.post("/api/scalper/rules/skip")
+    def scalper_rules_skip(payload: dict | None = None):
+        return rules_watch.skip(str((body_of(payload) if payload else {}).get("signal") or ""))
 
     @app.post("/api/scalper/emaretest/skip")
     def scalper_emaretest_skip(payload: dict | None = None):
@@ -2489,7 +2528,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         if len(bars) < 50:
             raise ValueError(f"Delta has only {len(bars)} {cfg['interval']} candles for {cfg['symbol']} in that period.")
         strategy = library.strategy(cfg["strategy"])
-        held = strategy.positions(bars, cfg["params"])
+        held = strategy.signal(bars, cfg["params"])
         out = deltabacktest.run(bars, held, cfg, product, delta_algos.rate(), start)
         shown = bars[bars.index >= start]
         return {**out, "config": cfg, "candles": len(shown),
@@ -3925,7 +3964,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         if bars is None or bars.empty:
             raise ValueError("No candles for this index. Log in to Kite (it has every index).")
         vix = data.history("^INDIAVIX", fetch=fetch)["Close"]
-        positions = strategy.positions(bars, strategy.resolve(payload.get("strategy_params")))
+        positions = strategy.signal(bars, strategy.resolve(payload.get("strategy_params")))
         cfg = settings.all()
         contracts = derivatives.contracts(underlying)
         lot = int(_number(payload, "lot_size", contracts[0]["lot_size"] if contracts else opt.LOT_DEFAULT.get(underlying, 50)))
@@ -4083,7 +4122,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         if bars is None or bars.empty:
             raise ValueError("No candles for this index. Log in to Kite (it has every index and its futures).")
         bars = bars[(bars.index >= pd_ts(start) - pd.Timedelta(days=1)) & (bars.index <= pd_ts(end))]
-        signal = strategy.positions(bars, strategy.resolve(payload.get("strategy_params")))
+        signal = strategy.signal(bars, strategy.resolve(payload.get("strategy_params")))
         cfg = settings.all()
         lot = int(_number(payload, "lot_size", (front or {}).get("lot_size") or opt.LOT_DEFAULT.get(underlying, 50)))
         lots = int(_number(payload, "lots", 1))
@@ -4142,7 +4181,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         signal = None
         if mode == "signal":
             strategy = library.strategy(str(payload.get("strategy", "")))
-            signal = strategy.positions(bars, strategy.resolve(payload.get("strategy_params")))
+            signal = strategy.signal(bars, strategy.resolve(payload.get("strategy_params")))
         weekdays = payload.get("weekdays") or [0, 1, 2, 3, 4]
         if not isinstance(weekdays, list) or not all(isinstance(d, int) and 0 <= d <= 4 for d in weekdays):
             raise ValueError("weekdays must be a list of 0 (Mon) to 4 (Fri)")
