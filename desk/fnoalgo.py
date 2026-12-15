@@ -943,7 +943,8 @@ class FnoAlgoEngine:
                                          "price": g["ltp"]} for g in legs], product=product)
         except MarginUnavailable as exc:
             return {"margin_note": f"{exc} The desk's estimate is used."}
-        return {"margin": round(got["total"], 0), "margin_source": "kite", "hedge_benefit": round(got["hedge_benefit"], 0)}
+        return {"margin": round(got["total"], 0), "margin_source": "kite", "hedge_benefit": round(got["hedge_benefit"], 0),
+                "margin_owner": got.get("owner") or "Zerodha"}
 
     def _funds(self, algo: dict) -> float | None:
         if algo["mode"] == "live":
@@ -972,7 +973,7 @@ class FnoAlgoEngine:
                 "warnings": [f"Entry would be held now: {p}." for p in self.entry_problems(algo, plan)]
                 + self.exit_checks(algo, [{**g, "price": g["ltp"]} for g in plan["legs"] if g.get("ltp")]),
                 "notes": ["Bought legs are sent first; sold legs only after every bought leg has filled.",
-                          ("Margin is Zerodha's figure for these legs now, with the hedge benefit. "
+                          (f"Margin is {plan.get('margin_owner') or 'Zerodha'}'s figure for these legs now, with the hedge benefit. "
                            if plan["margin_source"] == "kite" else "Margin is the desk's estimate. ")
                           + "Zerodha's check at order time decides; a rejected leg unwinds the entry."]}
 
@@ -1291,7 +1292,7 @@ class FnoAlgoEngine:
             raise AlgoError("Could not read your available funds from Kite")
         if plan["margin"] > funds:
             algo["last_entry_day"] = self._now().strftime("%Y-%m-%d")
-            what = "Zerodha's margin of" if plan["margin_source"] == "kite" else "Margin of about"
+            what = f"{plan.get('margin_owner') or 'Zerodha'}'s margin of" if plan["margin_source"] == "kite" else "Margin of about"
             raise AlgoError(f"{what} ₹{plan['margin']:,.0f} is more than the ₹{funds:,.0f} available. Entry skipped today")
         today = self._now().strftime("%Y-%m-%d")
         algo["last_entry_day"] = today
@@ -1302,7 +1303,7 @@ class FnoAlgoEngine:
                         "floor": None}
         legs = ", ".join(f"{'+' if g['action'] > 0 else '−'}{g['quantity']} {g['tradingsymbol']} @ "
                          f"{(g['ask'] if g['action'] > 0 else g['bid']) or g['ltp']:,.2f}" for g in plan["legs"])
-        margin = (f"Zerodha's margin ₹{plan['margin']:,.0f}" if plan["margin_source"] == "kite"
+        margin = (f"{plan.get('margin_owner') or 'Zerodha'}'s margin ₹{plan['margin']:,.0f}" if plan["margin_source"] == "kite"
                   else f"Margin about ₹{plan['margin']:,.0f} (estimate)")
         self._log(algo, f"Entering at {algo['underlying']} {plan['spot']:,.2f}: {legs}. {margin}.")
         return self._work_open(algo)
@@ -1699,7 +1700,7 @@ class FnoAlgoEngine:
                 got = zerodha_basket(kite, [{"exchange": g["exchange"], "tradingsymbol": g["tradingsymbol"],
                                              "side": "BUY" if g["action"] > 0 else "SELL", "quantity": q,
                                              "price": prices[g["instrument"]]} for g, q in legs], product=product)
-                return float(got["total"]), "Zerodha's margin"
+                return float(got["total"]), f"{got.get('owner') or 'Zerodha'}'s margin"
         book = algo["book"]
         if all(g["action"] > 0 and g["type"] != "FUT" for g, _ in legs):          # bought options: the premium
             return sum(prices[g["instrument"]] * q * g.get("mult", 1) for g, q in legs), "premium"

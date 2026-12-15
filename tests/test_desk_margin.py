@@ -217,7 +217,20 @@ def test_the_calculator_end_to_end_through_the_kite_server(client):  # noqa: F81
     assert stock.status_code == 502 and "no live RELIANCE contracts" in stock.json()["error"]   # the fake lists none
 
 
-def test_another_broker_is_told_the_calculator_is_zerodhas():
+def test_another_broker_without_a_calculator_is_told_so():
     other = type("Switch", (), {"name": "upstox", "connected": True, "tools": {"get_ltp": {}}})()
-    with pytest.raises(margin.MarginUnavailable, match="only with Zerodha .*Upstox is selected"):
+    with pytest.raises(margin.MarginUnavailable, match="Upstox has no margin calculator"):
         margin.basket(other, LEGS)
+
+
+def test_a_broker_with_a_basket_margin_api_gives_its_own_figure():
+    calls = []
+
+    class Other:
+        name, connected, tools = "sahi", True, {"get_basket_margins": {}}
+
+        def call(self, tool, args, timeout=30.0):
+            calls.append(args)
+            return {"final": {"total": 90000.0}, "initial": {"total": 150000.0}, "orders": [{"total": 75000.0}] * 2}
+    got = margin.basket(Other(), LEGS)
+    assert (got["owner"], got["total"], got["hedge_benefit"]) == ("Sahi", 90000.0, 60000.0)

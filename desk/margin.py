@@ -27,15 +27,27 @@ def supported(kite) -> bool:
     return bool(getattr(kite, "connected", False) and TOOL in (getattr(kite, "tools", None) or {}))
 
 
+def owner(kite) -> str:
+    """Whose margin figure it is: "Zerodha", or the chosen broker that has a basket margin API (Sahi)."""
+    broker = getattr(kite, "name", "kite")
+    if broker == "kite":
+        return "Zerodha"
+    from .brokers import BROKERS
+
+    return (BROKERS.get(broker) or {}).get("label") or broker
+
+
 def why_not(kite) -> str | None:
-    """Why Zerodha's margin is not available, or None when it is."""
+    """Why the broker's margin is not available, or None when it is."""
     broker = getattr(kite, "name", "kite")
     if broker != "kite":
-        from .brokers import BROKERS
-
-        label = (BROKERS.get(broker) or {}).get("label") or broker
-        return (f"Zerodha's margin calculator works only with Zerodha (Kite); {label} is selected. "
-                "Choose Zerodha on the Trade tab to use it.")
+        label = owner(kite)
+        if not getattr(kite, "connected", False):
+            return f"Connect {label} on the Trade tab to get its margin."
+        if TOOL in (getattr(kite, "tools", None) or {}):
+            return None
+        return (f"{label} has no margin calculator for a set of legs in its API; the desk's estimate is used. "
+                "Zerodha (Kite) and Sahi give their own figure.")
     if not getattr(kite, "connected", False):
         return "Log in to Kite on the Trade tab to get Zerodha's margin. It needs a Kite login in paper mode too."
     if TOOL not in (getattr(kite, "tools", None) or {}):
@@ -84,12 +96,13 @@ def basket(kite, legs: list[dict], product: str = "NRML") -> dict:
         answer = kite.call(TOOL, {"orders": orders, "consider_positions": False}, timeout=30.0)
     except KiteError as exc:
         text = str(exc)
+        who = owner(kite)
         if exc.needs_login:
-            raise MarginUnavailable("Log in to Kite on the Trade tab to get Zerodha's margin (the Kite session has "
-                                    "ended or not started).", needs_login=True) from None
-        raise MarginUnavailable(f"Zerodha did not work out the margin: {text}") from None
+            raise MarginUnavailable(f"Log in to {'Kite' if who == 'Zerodha' else who} on the Trade tab to get "
+                                    f"{who}'s margin (the session has ended or not started).", needs_login=True) from None
+        raise MarginUnavailable(f"{who} did not work out the margin: {text}") from None
     if not isinstance(answer, dict) or not isinstance(answer.get("final"), dict):
-        raise MarginUnavailable("Zerodha's margin calculator gave an answer the desk does not understand.")
+        raise MarginUnavailable(f"{owner(kite)}'s margin calculator gave an answer the desk does not understand.")
     final, initial = _part(answer["final"]), _part(answer.get("initial"))
     per_order = [o for o in answer.get("orders") or [] if isinstance(o, dict)]
     rows = []
@@ -98,6 +111,6 @@ def basket(kite, legs: list[dict], product: str = "NRML") -> dict:
         rows.append({"exchange": g["exchange"], "tradingsymbol": g["tradingsymbol"], "side": g["transaction_type"],
                      "quantity": g["quantity"], **_part(match)})
     without = max(initial["total"], final["total"])
-    return {"source": "kite", "product": product, "total": final["total"], "span": final["span"],
+    return {"source": "kite", "owner": owner(kite), "product": product, "total": final["total"], "span": final["span"],
             "exposure": final["exposure"], "premium": final["premium"], "additional": final["additional"],
             "without_hedge": round(without, 2), "hedge_benefit": round(without - final["total"], 2), "legs": rows}

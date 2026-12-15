@@ -735,8 +735,12 @@ class TelegramControl(BuyBuilder):
     def cmd_status(self) -> None:
         cfg = self.settings.all()
         kite = self.desk.kite
+        rest = getattr(kite, "active", None)
         if getattr(kite, "is_direct", False):
             login = "logged in" if kite.direct.signed_in else "NOT logged in"
+        elif getattr(rest, "login_kind", None) and getattr(rest, "label", None):
+            login = (f"{rest.label}, signed in" if rest.connected and rest.token else
+                     f"{rest.label}, NOT signed in" if rest.connected else f"{rest.label}, NOT connected")
         else:
             login = "connected" if kite.connected else "NOT connected"
         lines = [f"Account controlled: {self._head()}", f"Broker: {login}",

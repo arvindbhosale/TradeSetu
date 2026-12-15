@@ -365,7 +365,7 @@ def test_call_answers_the_kite_tools_the_desk_uses(tmp_path):
     broker, _ = adapter(groww.Groww, list(groww.contracts(groww_csv())), {}, {"access_token": "t"}, tmp_path)
     rows = broker.call("search_instruments", {"query": "NFO:NIFTY", "filter_on": "underlying"})
     assert {r["tradingsymbol"] for r in rows} == {"NIFTY25NOVFUT", "NIFTY25NOV24000CE", "NIFTY25N1824000PE"}
-    assert "place_gtt_order" not in broker.tools and broker.can_trade
+    assert "place_gtt_order" in broker.tools and broker.can_trade      # GTTs kept by the desk itself
     with pytest.raises(KiteError):
         broker.call("place_gtt_order", {})
 
