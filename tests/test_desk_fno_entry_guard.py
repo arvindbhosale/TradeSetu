@@ -199,3 +199,40 @@ def test_a_live_entry_leg_is_repriced_once_then_the_entry_is_unwound(tmp_path):
     assert "did not fill after 2 tries" in " ".join(e["message"] for e in out["algo"]["log"])
     assert kite.placed[-1]["transaction_type"] == "SELL" and kite.placed[-1]["tradingsymbol"] == wing["tradingsymbol"]
     assert not any(p["transaction_type"] == "SELL" for p in kite.placed[:-1])      # no option was ever sold short
+
+
+def test_a_hedge_worth_a_few_paise_is_still_closed(tmp_path):
+    # 15 Dec 2026: an iron fly's bought put at 0.15 (bid 0.10) could not be sold. The algo priced its sell at 0.10,
+    # 33% under the last price, and the desk's 25% band refused it on every try: the exit was stuck.
+    clock = Clock("2026-11-17 09:35")
+    kite = QuoteKite(Market(), clock)
+    engine, desk, prices = setup(tmp_path, clock, kite=kite)
+    kite.prices = prices
+    algo = engine.create({**CONDOR, "max_loss": 50000})
+    engine.set_enabled(algo["id"], True)
+    book = engine.evaluate(algo["id"])["algo"]["book"]
+    assert book["phase"] == "open"
+    clock.set("2026-11-17 14:00")
+    for g in book["legs"]:
+        if g["action"] > 0:
+            prices.override[g["instrument"]] = 0.15
+            kite.quote[g["instrument"]] = (0.10, 0.20)
+    out = engine.request_exit(algo["id"])
+    assert out["book"] is None and not out["enabled"], out["log"][-3:]
+    sold = {r["tradingsymbol"]: r["fill_price"] for r in journal(desk) if r["side"] == "SELL" and r["fill_price"] < 1}
+    assert len(sold) == 2 and all(p == pytest.approx(0.10) for p in sold.values())
+
+
+def test_the_price_band_still_stops_a_typed_close_far_from_the_price(tmp_path):
+    clock = Clock("2026-11-17 09:35")
+    engine, desk, prices = setup(tmp_path, clock)
+    name = symbol(NEAR, 24600, "PE")
+    prices.override[f"NFO:{name}"] = 40.0
+    order = {"exchange": "NFO", "tradingsymbol": name, "side": "SELL", "quantity": 65, "product": "NRML",
+             "order_type": "LIMIT", "price": 20.0, "variety": "regular", "intent": "close"}
+    errors = desk.preview(order, "paper", source="manual")["errors"]
+    assert any("below the last price" in e for e in errors)
+    # Within 4 ticks of the last price is never "too far", whatever the percentage.
+    prices.override[f"NFO:{name}"] = 0.15
+    errors = desk.preview({**order, "price": 0.05}, "paper", source="manual")["errors"]
+    assert not any("below the last price" in e for e in errors)

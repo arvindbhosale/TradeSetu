@@ -390,7 +390,9 @@ def test_a_paper_goldm_spread_trades_in_the_evening_and_closes_at_the_cut_off(tm
     assert desk.pnl("paper")["realized"] == pytest.approx(out["algo"]["history"][-1]["pnl"], abs=0.05)
     clock.set("2026-11-18 19:00")                                     # the only option expiry is inside the cut-off
     out = engine.evaluate(algo["id"])
-    assert out["algo"]["book"] is None and out["status"].startswith("Blocked"), out["status"]
+    # (counted as the backtest counts expiries: the one expiry is the one chosen, and it is inside the exit rule)
+    assert out["algo"]["book"] is None and out["status"].startswith("Running: no entry today"), out["status"]
+    assert "inside the exit rule" in out["algo"]["log"][-1]["message"]
 
 
 def test_mcx_algos_wait_for_the_mcx_session(tmp_path):
