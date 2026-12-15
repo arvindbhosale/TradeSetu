@@ -220,6 +220,11 @@ class ChartOrders:
     def _kind(self, item: dict) -> str:
         return self.kind_of(item["mode"], item["product"], item.get("side", "long"), item["exchange"])
 
+    def _desk_keeps_gtts(self) -> str:
+        """The broker's name when the desk keeps GTTs itself for it (brokers without GTTs), else ""."""
+        active = getattr(self.desk.kite, "active", None)
+        return getattr(active, "label", "") if getattr(active, "local_gtt", None) is not None else ""
+
     @staticmethod
     def entry_kind_of(mode: str, product: str, side: str, exchange: str) -> str:
         """How a "when the price reaches" entry waits: ``gtt`` (a single-trigger GTT at Zerodha: live delivery buys
@@ -283,7 +288,7 @@ class ChartOrders:
         if self.desk.kite.connected and margin_module.supported(self.desk.kite):
             try:
                 got = margin_module.basket(self.desk.kite, [{**order, "price": order.get("price") or 0}], order["product"])
-                return {"amount": got.get("total"), "source": "Zerodha"}
+                return {"amount": got.get("total"), "source": got.get("owner") or "Zerodha"}
             except margin_module.MarginUnavailable as exc:
                 reason = str(exc)
             except KiteError as exc:
@@ -415,6 +420,17 @@ class ChartOrders:
                 if not uses_gtt and stop and target and "modify_order" not in self.desk.kite.tools:
                     errors.append("The connected Kite server cannot change orders, which an intraday stoploss with a "
                                   "target needs. Use the desk's own kite-mcp-server, or set only a stoploss.")
+            local = self._desk_keeps_gtts()
+            if mode == "live" and local and (uses_gtt and (stop or target) or entry_kind == "gtt"):
+                resting = getattr(self.desk.kite.active, "resting_stops", False)
+                warnings.append(f"{local} has no GTT of its own: TradeSetu keeps these GTTs itself and sends the order "
+                                "when the price gets there. " + (
+                                    f"The stoploss rests at {local} as an SL order, so it works with the desk down "
+                                    "during the day; the target, an entry that waits for a price, and placing the SL "
+                                    "order again each morning need the desk running." if resting else
+                                    f"Unlike Zerodha's, they work ONLY while this desk is running and signed in to "
+                                    f"{local}.") + " Where this screen says a GTT works with the desk closed, that is "
+                                "true for Zerodha only.")
             if split:
                 first = split["target"]
                 if not (stop and target):
