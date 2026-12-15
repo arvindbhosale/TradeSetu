@@ -422,10 +422,15 @@ class ChartOrders:
                                   "target needs. Use the desk's own kite-mcp-server, or set only a stoploss.")
             local = self._desk_keeps_gtts()
             if mode == "live" and local and (uses_gtt and (stop or target) or entry_kind == "gtt"):
+                resting = getattr(self.desk.kite.active, "resting_stops", False)
                 warnings.append(f"{local} has no GTT of its own: TradeSetu keeps these GTTs itself and sends the order "
-                                "when the price gets there. Unlike Zerodha's, they work ONLY while this desk is running "
-                                f"and signed in to {local}. Where this screen says a GTT works with the desk closed, "
-                                f"that is true for Zerodha only.")
+                                "when the price gets there. " + (
+                                    f"The stoploss rests at {local} as an SL order, so it works with the desk down "
+                                    "during the day; the target, an entry that waits for a price, and placing the SL "
+                                    "order again each morning need the desk running." if resting else
+                                    f"Unlike Zerodha's, they work ONLY while this desk is running and signed in to "
+                                    f"{local}.") + " Where this screen says a GTT works with the desk closed, that is "
+                                "true for Zerodha only.")
             if split:
                 first = split["target"]
                 if not (stop and target):

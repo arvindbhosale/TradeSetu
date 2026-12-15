@@ -69,6 +69,7 @@ class RestBroker:
     login_kind = "token"      # "oauth" (browser redirect), "totp" (desk signs in itself) or "token" (pasted)
     session_note = "until the next morning"   # how long one sign-in lasts, for the morning reminder
     minutes = (1,)            # intraday candle sizes the broker serves natively, in minutes
+    resting_stops = False     # a GTT's stoploss leg rests at the broker as an SL order (localgtt.py)
     candle_days = 30          # most days of intraday candles per request
     day_candle_days = 365     # most days of day candles per request
 

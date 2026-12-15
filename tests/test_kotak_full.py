@@ -166,6 +166,7 @@ def test_desk_kept_gtt_fires_a_limit_order_like_kite(tmp_path, monkeypatch):
     prices = {"value": 118.0}
     answers = {("POST", "/quick/order/rule/ms/place"): (200, {"stat": "Ok", "nOrdNo": "2511250009"})}
     broker, http = kotak_broker(tmp_path, answers)
+    broker.resting_stops = False                      # the desk alone watches both legs (other REST brokers)
     monkeypatch.setattr(broker, "ltp", lambda names: dict.fromkeys(names, prices["value"]))
     broker.local_gtt._clock = lambda: datetime(2025, 11, 20, 10, 0)
     broker.local_gtt.start = lambda: None            # the test runs the checks itself
@@ -202,6 +203,7 @@ def test_desk_kept_gtt_fires_a_limit_order_like_kite(tmp_path, monkeypatch):
 
 def test_desk_kept_gtt_waits_for_market_hours_and_gives_up_after_refusals(tmp_path, monkeypatch):
     broker, _ = kotak_broker(tmp_path, {("POST", "/quick/order/rule/ms/place"): (200, {"stat": "Not_Ok", "emsg": "RMS"})})
+    broker.resting_stops = False
     monkeypatch.setattr(broker, "ltp", lambda names: dict.fromkeys(names, 90.0))
     broker.local_gtt.start = lambda: None
     clock = {"now": datetime(2025, 11, 20, 8, 0)}
@@ -215,6 +217,123 @@ def test_desk_kept_gtt_waits_for_market_hours_and_gives_up_after_refusals(tmp_pa
         broker.local_gtt.check()
     [row] = [r for r in broker.gtts() if r["id"] == gid]
     assert row["status"] == "rejected" and "RMS" in row["orders"][0]["result"]["order_result"]["rejection_reason"]
+
+
+# -- OCO with the stoploss resting at Kotak -------------------------------------------------------------------
+
+def book(*orders):
+    return (200, {"stat": "Ok", "data": [
+        {"nOrdNo": no, "ordSt": st, "exSeg": "nse_fo", "tok": "52176", "trdSym": "NIFTY25NOV24000CE", "trnsTp": "S",
+         "qty": "75", "fldQty": str(filled), "prc": "99", "avgPrc": "0", "trgPrc": "100", "prcTp": "SL", "prod": "NRML"}
+        for no, st, filled in orders]})
+
+
+def oco_broker(tmp_path, monkeypatch, prices):
+    placed = iter(["SL1", "SL2", "TGT1", "TGT2"])
+    answers = {("POST", "/quick/order/cancel"): (200, {"stat": "Ok"}), ("GET", "/quick/user/orders"): book()}
+    broker, http = kotak_broker(tmp_path, answers)
+    http.answers[("POST", "/quick/order/rule/ms/place")] = None
+    real = http.__call__
+
+    def routed(method, url, **kw):
+        if url.endswith("/quick/order/rule/ms/place"):
+            http.sent.append((method, url, kw))
+            return 200, {"stat": "Ok", "nOrdNo": next(placed)}
+        return real(method, url, **kw)
+    broker._http = routed
+    monkeypatch.setattr(broker, "ltp", lambda names: dict.fromkeys(names, prices["value"]))
+    clock = {"now": datetime(2025, 11, 20, 10, 0)}
+    broker.local_gtt._clock = lambda: clock["now"]
+    broker.local_gtt.start = lambda: None
+    gid = broker.place_gtt({
+        "exchange": "NFO", "tradingsymbol": "NIFTY25NOV24000CE", "transaction_type": "SELL", "product": "NRML",
+        "trigger_type": "two-leg", "last_price": 118.0, "lower_trigger_value": 100, "lower_quantity": 75,
+        "lower_limit_price": 99, "upper_trigger_value": 140, "upper_quantity": 75, "upper_limit_price": 140})["trigger_id"]
+    return broker, http, answers, gid, clock
+
+
+def placed_bodies(http):
+    return [json.loads(kw["data"]["jData"]) for _, url, kw in http.sent if url.endswith("/rule/ms/place")]
+
+
+def test_oco_stoploss_rests_at_kotak_and_fills_there(tmp_path, monkeypatch):
+    prices = {"value": 118.0}
+    broker, http, answers, gid, _ = oco_broker(tmp_path, monkeypatch, prices)
+    [sl] = placed_bodies(http)                      # placed at once, in market hours
+    assert (sl["pt"], sl["tp"], sl["pr"], sl["qt"], sl["tt"]) == ("SL", "100.0", "99.0", "75", "S")
+    assert broker.gtts()[0]["resting"]["order_id"] == "SL1"
+    answers[("GET", "/quick/user/orders")] = book(("SL1", "trigger pending", 0))
+    prices["value"] = 99.0                          # the price falls through the stoploss: Kotak, not the desk, sells
+    assert broker.local_gtt.check() == [] and len(placed_bodies(http)) == 1
+    answers[("GET", "/quick/user/orders")] = book(("SL1", "complete", 75))
+    assert broker.local_gtt.check() == [gid]
+    [row] = broker.gtts()
+    assert row["status"] == "triggered" and row["leg"] == "stop"
+    assert row["orders"][0]["result"]["order_result"]["order_id"] == "SL1"
+
+
+def test_oco_target_cancels_the_stoploss_and_sells_what_is_left(tmp_path, monkeypatch):
+    prices = {"value": 118.0}
+    broker, http, answers, gid, _ = oco_broker(tmp_path, monkeypatch, prices)
+    answers[("GET", "/quick/user/orders")] = book(("SL1", "trigger pending", 0))
+    prices["value"] = 141.0
+    # The stoploss order part-filled 25 before it was cancelled: the target sells the other 50.
+    answers[("GET", "/quick/user/orders")] = book(("SL1", "cancelled", 25))
+    real = broker._http
+    seen = {"open": True}
+
+    def first_open(method, url, **kw):
+        if url.endswith("/quick/user/orders") and seen["open"]:
+            seen["open"] = False
+            http.sent.append((method, url, kw))
+            return book(("SL1", "open", 25))
+        return real(method, url, **kw)
+    broker._http = first_open
+    assert broker.local_gtt.check() == [gid]
+    assert any(url.endswith("/quick/order/cancel") for _, url, _ in http.sent)
+    target = placed_bodies(http)[-1]
+    assert (target["pt"], target["pr"], target["qt"]) == ("L", "140.0", "50")
+    [row] = broker.gtts()
+    assert row["status"] == "triggered" and row["leg"] == "target" and row["stop_filled"] == 25
+    assert row["orders"][1]["result"]["order_result"]["order_id"] == "SL2"
+
+
+def test_oco_delete_and_change_move_the_stoploss_order(tmp_path, monkeypatch):
+    prices = {"value": 118.0}
+    broker, http, answers, gid, clock = oco_broker(tmp_path, monkeypatch, prices)
+    answers[("GET", "/quick/user/orders")] = book(("SL1", "trigger pending", 0))
+    broker.modify_gtt(gid, {"exchange": "NFO", "tradingsymbol": "NIFTY25NOV24000CE", "transaction_type": "SELL",
+                            "product": "NRML", "trigger_type": "two-leg", "lower_trigger_value": 110,
+                            "lower_quantity": 75, "lower_limit_price": 109, "upper_trigger_value": 140,
+                            "upper_quantity": 75, "upper_limit_price": 140})
+    cancels = [json.loads(kw["data"]["jData"])["on"] for _, url, kw in http.sent if url.endswith("/order/cancel")]
+    assert cancels == ["SL1"] and broker.gtts()[0]["resting"] is None
+    broker.local_gtt.check()                        # placed again at the new stoploss
+    assert placed_bodies(http)[-1]["tp"] == "110.0" and broker.gtts()[0]["resting"]["order_id"] == "SL2"
+    # Next trading day the day order is gone: the desk places it again.
+    clock["now"] = datetime(2025, 11, 21, 9, 15, 5)
+    answers[("GET", "/quick/user/orders")] = book()
+    broker.local_gtt.check()
+    assert broker.gtts()[0]["resting"]["order_id"] == "TGT1"
+    answers[("GET", "/quick/user/orders")] = book(("TGT1", "trigger pending", 0))
+    broker.delete_gtt(gid)
+    assert json.loads(http.sent[-1][2]["data"]["jData"])["on"] == "TGT1" and broker.gtts()[0]["status"] == "deleted"
+
+
+def test_refused_stoploss_order_falls_back_to_the_desk(tmp_path, monkeypatch):
+    broker, http = kotak_broker(tmp_path, {("GET", "/quick/user/orders"): book(),
+                                           ("POST", "/quick/order/rule/ms/place"): (200, {"stat": "Not_Ok", "emsg": "RMS"})})
+    monkeypatch.setattr(broker, "ltp", lambda names: dict.fromkeys(names, 118.0))
+    broker.local_gtt._clock = lambda: datetime(2025, 11, 20, 10, 0)
+    broker.local_gtt.start = lambda: None
+    broker.place_gtt({"exchange": "NFO", "tradingsymbol": "NIFTY25NOV24000CE", "transaction_type": "SELL",
+                      "product": "NRML", "trigger_type": "single", "last_price": 118, "trigger_value": 100,
+                      "quantity": 75, "limit_price": 99})
+    [row] = broker.gtts()
+    assert row["resting"] is None and "RMS" in row["resting_error"] and row["resting_refused"] == "2025-11-20"
+    tries = len(http.sent)
+    broker.local_gtt.check()                        # not tried again the same day
+    assert not any(url.endswith("/rule/ms/place") for _, url, _ in http.sent[tries:])
 
 
 # -- signing in again -----------------------------------------------------------------------------------------

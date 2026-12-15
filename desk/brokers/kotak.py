@@ -114,6 +114,7 @@ class KotakNeo(RestBroker):
     minutes = (1, 3, 5, 10, 15, 30, 60)
     candle_days, day_candle_days = 29, 179
     live_feed = KotakFeed
+    resting_stops = True      # Kotak has no GTT or OCO: the stoploss of a desk GTT rests at Kotak as an SL order
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)

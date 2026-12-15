@@ -1078,9 +1078,16 @@ class Desk:
             kept_by_desk = getattr(getattr(self.kite, "active", None), "local_gtt", None) is not None
             if kept_by_desk:
                 label = getattr(self.kite.active, "label", "This broker")
-                warnings.append(f"{label} has no GTT of its own, so TradeSetu keeps this one: it checks the price "
-                                "every 2 seconds in market hours and sends a limit order when the trigger is crossed. "
-                                "It works ONLY while this desk is running and signed in to " + label + ".")
+                if getattr(self.kite.active, "resting_stops", False):
+                    warnings.append(f"{label} has no GTT of its own, so TradeSetu keeps this one. The stoploss is "
+                                    f"placed at {label} as a stoploss (SL) order, so it works even if the desk stops "
+                                    "during the day. The target is watched by the desk (every 2 seconds): when it is "
+                                    "reached, the desk cancels the SL order and sells at the target. The SL order is a "
+                                    "day order: the desk places it again each morning, so keep the desk running.")
+                else:
+                    warnings.append(f"{label} has no GTT of its own, so TradeSetu keeps this one: it checks the price "
+                                    "every 2 seconds in market hours and sends a limit order when the trigger is "
+                                    "crossed. It works ONLY while this desk is running and signed in to " + label + ".")
             else:
                 warnings.append(("A GTT on a futures or options contract lasts until the contract expires"
                                  if derivative else "A GTT is valid for one year") + " and triggers only once. When it "
