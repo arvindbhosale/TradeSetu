@@ -385,6 +385,12 @@ class FnoAlgoEngine:
             raise AlgoError("Average down is for hedged strategies only: this one has a sold leg with no bought leg "
                             "covering it, and selling more of it as the loss grows could lose without limit.")
         out["weekdays"] = sorted(set(weekdays))
+        try:
+            out["dte"] = list(optstrat.check_dte(raw.get("dte"))) if kind == "structure" else []
+        except ValueError as exc:
+            raise AlgoError(str(exc)) from None
+        if out["dte"] and out["schedule"] == "signal":
+            raise AlgoError("Days to expiry is for scheduled entries (intraday, overnight, positional), not signals.")
         out["min_days"] = number("min_days", 0, 0, 30, "Minimum days to expiry")
         out["exit_days_before"] = number("exit_days_before", 0, 0, 10, "Exit days before expiry", True)
         out["expiry_ahead"] = ahead if kind == "structure" else 0
@@ -1136,17 +1142,30 @@ class FnoAlgoEngine:
         if not algo["entry_time"] <= clock < self.entry_until(algo) and not force:
             return 0
         if overnight(algo):
-            if algo["last_entry_day"] == today or now.weekday() not in algo["weekdays"]:
+            if algo["last_entry_day"] == today or now.weekday() not in algo["weekdays"] or not self._dte_ok(algo, now):
                 return 0
             return -1 if algo["kind"] == "futures" and algo.get("direction") == "short" else 1
         if algo["schedule"] in ("intraday", "positional"):
-            if algo["last_entry_day"] == today or now.weekday() not in algo["weekdays"]:
+            if algo["last_entry_day"] == today or now.weekday() not in algo["weekdays"] or not self._dte_ok(algo, now):
                 return 0
             return 1
         signal = self._signal(algo)
         if signal is None or not algo["ready"]:
             return 0
         return signal
+
+    def _dte_ok(self, algo: dict, now) -> bool:
+        """Whether today is one of the algo's chosen days to expiry, counted in trading sessions to the nearest listed
+        expiry of its kind (0 on expiry day), as the backtest counts them. Unknown expiries: no entry."""
+        dte = algo.get("dte") or []
+        if not dte or algo["kind"] != "structure":
+            return True
+        try:
+            listed = self._expiries(algo)
+        except Exception:       # noqa: BLE001 - no contract list (broker down): do not guess the day
+            logger.warning("fno algo %s: no expiry list, days-to-expiry entry skipped", algo.get("id"))
+            return False
+        return bool(listed) and optstrat.dte_allowed(tuple(dte), self.sessions_to(listed[0], now))
 
     def _signal(self, algo: dict) -> int | None:
         """The signal: +1, -1 or 0. On day candles it is read once a day from the index's finished day candles; on
