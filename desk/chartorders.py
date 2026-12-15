@@ -220,6 +220,11 @@ class ChartOrders:
     def _kind(self, item: dict) -> str:
         return self.kind_of(item["mode"], item["product"], item.get("side", "long"), item["exchange"])
 
+    def _desk_keeps_gtts(self) -> str:
+        """The broker's name when the desk keeps GTTs itself for it (brokers without GTTs), else ""."""
+        active = getattr(self.desk.kite, "active", None)
+        return getattr(active, "label", "") if getattr(active, "local_gtt", None) is not None else ""
+
     @staticmethod
     def entry_kind_of(mode: str, product: str, side: str, exchange: str) -> str:
         """How a "when the price reaches" entry waits: ``gtt`` (a single-trigger GTT at Zerodha: live delivery buys
@@ -415,6 +420,12 @@ class ChartOrders:
                 if not uses_gtt and stop and target and "modify_order" not in self.desk.kite.tools:
                     errors.append("The connected Kite server cannot change orders, which an intraday stoploss with a "
                                   "target needs. Use the desk's own kite-mcp-server, or set only a stoploss.")
+            local = self._desk_keeps_gtts()
+            if mode == "live" and local and (uses_gtt and (stop or target) or entry_kind == "gtt"):
+                warnings.append(f"{local} has no GTT of its own: TradeSetu keeps these GTTs itself and sends the order "
+                                "when the price gets there. Unlike Zerodha's, they work ONLY while this desk is running "
+                                f"and signed in to {local}. Where this screen says a GTT works with the desk closed, "
+                                f"that is true for Zerodha only.")
             if split:
                 first = split["target"]
                 if not (stop and target):

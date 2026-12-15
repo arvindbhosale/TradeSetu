@@ -18,8 +18,8 @@ from .kotak import KotakNeo
 from .noren import Shoonya
 from .upstox import Upstox
 
-# "supported": tested end to end against a live account. "experimental": written against the broker's
-# published API and SDK and covered by offline tests, not yet run against a live account.
+# "supported": every desk feature works with it (live prices, algos, GTT stoplosses, Telegram). "experimental":
+# written against the broker's published API and SDK and covered by offline tests, with gaps or no live run yet.
 BROKERS: dict[str, dict] = {
     "kite": {"label": "Zerodha Kite", "status": "supported", "cls": None,
              "notes": "With your own Kite Connect API key and secret (below) TradeSetu talks to Kite directly: orders, "
@@ -41,9 +41,11 @@ BROKERS: dict[str, dict] = {
     "groww": {"label": "Groww", "status": "experimental", "cls": Groww,
               "notes": "Groww Trade API (live data needs Groww's paid plan). An access token, or an API key with "
                        "its TOTP secret or secret (approve the key in the Groww app each day); lasts until 6 AM."},
-    "kotak": {"label": "Kotak Neo", "status": "experimental", "cls": KotakNeo,
+    "kotak": {"label": "Kotak Neo", "status": "supported", "cls": KotakNeo,
               "notes": "Neo Trade API (free). Signs in by itself with consumer key, mobile number, client code, "
-                       "TOTP and MPIN. Orders work only from the static IP registered with Kotak."},
+                       "TOTP and MPIN, and again by itself when the session ends at midnight. Live prices stream. "
+                       "Kotak has no GTT: TradeSetu keeps GTT stoplosses and targets itself, so they work only while "
+                       "the desk runs. Orders work only from the static IP registered with Kotak."},
     "shoonya": {"label": "Shoonya (Finvasia)", "status": "experimental", "cls": Shoonya,
                 "notes": "Shoonya API (free). Signs in through Shoonya's page with the client ID and secret code "
                          "from trade.shoonya.com → API Key. Orders work only from the static IP saved there."},

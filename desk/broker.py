@@ -1075,11 +1075,18 @@ class Desk:
                 errors.append("Not connected to Kite.")
             elif "place_gtt_order" not in self.kite.tools:
                 errors.append("The connected Kite server has no GTT tool (the hosted server is read-only).")
-            warnings.append(("A GTT on a futures or options contract lasts until the contract expires"
-                             if derivative else "A GTT is valid for one year") + " and triggers only once. When it "
-                            "triggers, Zerodha sends a limit order, which fills only if the market trades at that "
-                            "price. " + ("F&O GTTs are overnight (NRML)." if derivative else
-                                         "GTTs are for delivery (CNC); a sell needs the shares in your demat when it triggers."))
+            kept_by_desk = getattr(getattr(self.kite, "active", None), "local_gtt", None) is not None
+            if kept_by_desk:
+                label = getattr(self.kite.active, "label", "This broker")
+                warnings.append(f"{label} has no GTT of its own, so TradeSetu keeps this one: it checks the price "
+                                "every 2 seconds in market hours and sends a limit order when the trigger is crossed. "
+                                "It works ONLY while this desk is running and signed in to " + label + ".")
+            else:
+                warnings.append(("A GTT on a futures or options contract lasts until the contract expires"
+                                 if derivative else "A GTT is valid for one year") + " and triggers only once. When it "
+                                "triggers, Zerodha sends a limit order, which fills only if the market trades at that "
+                                "price. " + ("F&O GTTs are overnight (NRML)." if derivative else
+                                             "GTTs are for delivery (CNC); a sell needs the shares in your demat when it triggers."))
         result = {"ok": not errors, "mode": mode, "gtt": asdict(gtt), "errors": errors, "warnings": warnings,
                   "last_price": ltp, "last_price_source": price_source, "value": round(value, 2),
                   "phrase": gtt.phrase, "token": None}
@@ -1132,7 +1139,10 @@ class Desk:
             return self.paper.gtt(gtt_id)
         for row in self.kite.gtts():
             if str(row.get("id")) == str(gtt_id):
-                return {"status": str(row.get("status", "")).lower(), "raw": row}
+                out = {"status": str(row.get("status", "")).lower(), "raw": row}
+                if row.get("leg") in ("stop", "target"):      # a GTT the desk keeps says which leg fired
+                    out["leg"] = row["leg"]
+                return out
         return None
 
     def cancel_gtt(self, mode: str, gtt_id: str) -> None:
