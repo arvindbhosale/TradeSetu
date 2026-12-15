@@ -421,7 +421,7 @@
     <div id="algo-list"></div>
   </div>
   <div class="panel note">
-    <strong>Before you run one live.</strong> Kite signs you out every morning: sign in to Kite before your trade window opens, or a live algo cannot trade that day and says so. Orders are limit orders near the last price; one that does not fill is cancelled and the algo stays as it was. Intraday algos need live candles: Yahoo's are delayed, so a live intraday algo uses Kite's historical-data add-on when your API key has it and refuses to trade on stale candles. Your risk limits and the kill switch apply to every algo order. The desk checks about every 20 seconds; it is not a high-frequency engine.
+    <strong>Before you run one live.</strong> Your broker signs you out every night: sign in before your trade window opens (Kotak Neo signs in again by itself with its TOTP), or a live algo cannot trade that day and says so. Orders are limit orders near the last price; one that does not fill is cancelled and the algo stays as it was. Intraday algos need live candles: Yahoo's are delayed, so a live intraday algo uses Kite's historical-data add-on when your API key has it and refuses to trade on stale candles. Your risk limits and the kill switch apply to every algo order. The desk checks about every 20 seconds; it is not a high-frequency engine.
   </div>
   </div>
   <div id="algo-fno" hidden>
@@ -528,14 +528,14 @@
       <div id="fno-list"></div>
     </div>
     <div class="panel note">
-      <strong>Before you run one live.</strong> Option prices come only from Kite, so a paper F&amp;O algo needs Kite too. <strong>MCX metals</strong> run in the MCX session (09:00 to 23:30, or 23:55 while the US is on winter time) with entry and exit times up to 23:25, take funds from Kite's commodity segment, and close every contract once it is within the delivery cut-off in Settings (8 days by default): gold and silver contracts are physically delivered and Zerodha does not take retail positions into delivery. Since 1 April 2026 Kite accepts API orders only from a static IP registered on your Kite Connect app (IP Whitelist), at most 10 a second: run kite-mcp-server on a machine with that IP. A live algo needs a maximum loss; when the position's loss with charges reaches it every leg is closed and the algo waits for the next day. Structures that sell options with no bought option to cover them run live only when Settings allows naked F&amp;O shorts. Margin is Zerodha's own figure for the legs (SPAN plus exposure, with the hedge benefit) when the Kite server has the margin calculator, as the desk's own kite-mcp-server does; otherwise it is the desk's estimate, and says so. Zerodha decides at order time, and a refused leg unwinds the entry. Every leg is closed at the exit time on its expiry day. <strong>Exit</strong> closes everything now, even with the kill switch on.
+      <strong>Before you run one live.</strong> Option prices come only from your broker (Kite, Kotak Neo…), so a paper F&amp;O algo needs it connected too. <strong>MCX metals</strong> run in the MCX session (09:00 to 23:30, or 23:55 while the US is on winter time) with entry and exit times up to 23:25, take funds from Kite's commodity segment, and close every contract once it is within the delivery cut-off in Settings (8 days by default): gold and silver contracts are physically delivered and Zerodha does not take retail positions into delivery. Since 1 April 2026 Kite accepts API orders only from a static IP registered on your Kite Connect app (IP Whitelist), at most 10 a second: run kite-mcp-server on a machine with that IP. A live algo needs a maximum loss; when the position's loss with charges reaches it every leg is closed and the algo waits for the next day. Structures that sell options with no bought option to cover them run live only when Settings allows naked F&amp;O shorts. Margin is Zerodha's own figure for the legs (SPAN plus exposure, with the hedge benefit) when the Kite server has the margin calculator, as the desk's own kite-mcp-server does; otherwise it is the desk's estimate, and says so. Zerodha decides at order time, and a refused leg unwinds the entry. Every leg is closed at the exit time on its expiry day. <strong>Exit</strong> closes everything now, even with the kill switch on.
     </div>
   </div>
   <div id="algo-overnight" hidden>
     <div class="panel">
       <h2>Overnight Option Buying <span class="pill" id="ob-mode-pill">Paper</span></h2>
       <p class="hint">Nifty weekly options. At <strong>9:20</strong> the desk marks the call and the put priced closest to <strong>₹62.5</strong> (a side priced outside ₹50 to ₹75 is not traded that day; on expiry day next week's expiry is used). It <strong>buys</strong> a side when its price rises <strong>50%</strong> from the 9:20 price (₹60 → ₹90), places the <strong>stoploss 50% below</strong> the buy price, and <strong>sells at 9:25 the next trading day</strong>. Each side is bought at most once a day. Paper buys fill at the best ask and sells at the best bid, so the log below shows the real slippage. The desk must be running at 9:20 and 9:25 (a carried trade is sold as soon as the desk is back). The backtest made money but leaned on modelled option prices: paper-trade it before any thought of real money.</p>
-      <p class="hint"><strong>Live (real money)</strong> sends real LIMIT orders to Kite: buy at the best ask (never more than 10% above the buy price), a <strong>GTT stoploss at Kite</strong> right after the fill so the trade is protected overnight even with the desk off, and the next-day sell at the best bid. It needs live trading on in Settings, a daily loss limit and a Kite Connect login. Details: <a href="/manual#overnight-buying-with-real-money" target="_blank">user manual</a>.</p>
+      <p class="hint"><strong>Live (real money)</strong> sends real LIMIT orders to your broker: buy at the best ask (never more than 10% above the buy price), a <strong>GTT stoploss</strong> right after the fill (at Zerodha it is protected overnight even with the desk off; Kotak Neo has no GTT, so the stoploss rests at Kotak as an SL order during the day and the desk places it again each morning), and the next-day sell at the best bid. It needs live trading on in Settings, a daily loss limit and a Kite Connect login. Details: <a href="/manual#overnight-buying-with-real-money" target="_blank">user manual</a>.</p>
       <form id="form-overnight">
         <div class="row">
           <label class="check"><input type="checkbox" name="enabled"> Switched on</label>
@@ -1890,7 +1890,7 @@
           <div class="tk-pick" id="tk-pick"></div>
           <p class="hint">Live values come from your broker while the market is open. Without it the strip shows the last close and says Offline.</p>
         </fieldset>
-        <p class="hint">Live orders also need a Kite server that offers order placement, and a typed confirmation for each order.</p>
+        <p class="hint">Live orders also need a connected broker that can place orders, and a typed confirmation for each order.</p>
       </div>
     </div>
     <div class="grid2">
@@ -1904,10 +1904,10 @@
         <label class="check"><input type="checkbox" name="alerts_enabled"> Send alerts to Telegram</label>
         <div class="row"><button type="button" id="alerts-test">Send a test alert</button><span class="hint">Save first.</span></div>
         <div id="alerts-test-out"></div>
-        <fieldset><legend>Morning Kite login reminder</legend>
-          <label class="check"><input type="checkbox" name="kite_reminder"> Remind me on Telegram to log in to Kite</label>
+        <fieldset><legend>Morning broker login reminder</legend>
+          <label class="check"><input type="checkbox" name="kite_reminder"> Remind me on Telegram to log in to my broker</label>
           <label>At (IST) <input name="kite_reminder_time" type="time" min="06:00" max="15:00"></label>
-          <p class="hint">Sent on NSE trading days only (no weekends or exchange holidays), and only if the desk is not logged in to Kite yet that day. The message has a link that opens the Kite login for this desk. Uses the bot and chat above, even with "Send alerts" off. The desk must be running at that time (on a server it always is; the desktop app must be open).</p>
+          <p class="hint">Sent on NSE trading days only (no weekends or exchange holidays), and only if the desk is not logged in to the broker yet that day. The message has a link that opens the broker's login for this desk (brokers that sign in by themselves, like Kotak Neo, get no reminder). Uses the bot and chat above, even with "Send alerts" off. The desk must be running at that time (on a server it always is; the desktop app must be open).</p>
           <p class="hint" id="kr-status"></p>
         </fieldset>
         <p class="hint">Sent for: orders filled or refused, an algo blocked or closed by a stop or target, the daily loss limit, Kite signing you out while live algos wait, and security changes.</p>
@@ -1977,7 +1977,7 @@
     </div>
     <div class="panel">
       <h2>Broker</h2>
-      <p class="hint">Zerodha Kite is the tested broker. The others talk to each broker's own API and are marked experimental: they are built on the broker's published API but not yet tried with a live account, so start in Paper mode and check every order in your broker's app.</p>
+      <p class="hint">Zerodha Kite and Kotak Neo are fully supported. The others talk to each broker's own API and are marked experimental: they are built on the broker's published API but not yet tried with a live account. With any new broker, start in Paper mode and check your first orders in the broker's app.</p>
       <label>Broker <select name="broker"></select></label>
       <p id="broker-notes" class="hint"></p>
       <div id="broker-fields"></div>
