@@ -85,8 +85,14 @@ from .settings import home
 
 logger = logging.getLogger(__name__)
 
+
+class ExpiryInsideExit(AlgoError):
+    """The expiry an algo is set to trade is already inside its own exit rule today: no entry, not a fault."""
+
+
 MAX_ALGOS = 20
-UNFILLED_AFTER = timedelta(minutes=2)    # a live closing leg still open after this is cancelled and sent again
+UNFILLED_AFTER = timedelta(seconds=30)   # a live closing leg still open after this is cancelled and sent again at
+#                                          the new bid/ask: an exit chases the price rather than wait minutes
 ENTRY_UNFILLED_AFTER = timedelta(seconds=15)   # a live entry leg: cancelled at the next check, sent once more at the
                                                # new bid or ask, then the entry is given up and unwound
 MAX_SLICES = 10                          # SEBI's algo rules: an order split at the freeze quantity, at most 10 slices
@@ -514,7 +520,7 @@ class FnoAlgoEngine:
     def _describe(self, algo: dict) -> str:
         what = algo["structure_name"] if algo["kind"] == "structure" else f"{algo['underlying']} futures {algo['direction']}"
         how = {"intraday": f"intraday {algo['entry_time']}-{algo['exit_time']}",
-               "positional": f"positional, out {algo['exit_days_before']} day(s) before expiry",
+               "positional": f"positional, out {algo['exit_days_before']} trading day(s) before expiry",
                "overnight": f"{'sell' if algo.get('direction') == 'short' else 'enter'} today at {algo['entry_time']}, "
                             f"exit next trading day at {algo['exit_time']}",
                "signal": f"on {algo.get('strategy_name')} signals"
@@ -720,6 +726,12 @@ class FnoAlgoEngine:
             dates = sorted(last.values())
         return dates
 
+    @staticmethod
+    def _exit_rule_text(algo: dict) -> str:
+        if algo["schedule"] == "positional" and algo["exit_days_before"]:
+            return f"out {algo['exit_days_before']} trading day(s) before expiry at {algo['exit_time']}"
+        return f"out on expiry day at {algo['exit_time']}"
+
     def _exit_due(self, algo: dict, expiry: str) -> bool:
         """Whether a leg on ``expiry`` must be closed now: on its expiry day, or ``exit_days_before`` days before it
         when the algo is positional, from the exit time. An MCX metal contract is closed, whatever the schedule, as
@@ -851,14 +863,22 @@ class FnoAlgoEngine:
                     raise AlgoError(self._expiry_over_text(algo))
                 near = fixed
             else:
-                usable = [d for d in expiries if self._days_left(d, metal) >= algo["min_days"] and not self._exit_due(algo, d)
+                # "Second weekly" is the second listed weekly expiry at least the minimum days away, counted as the
+                # backtest counts it: an expiry the exit rule already closes is not skipped (9 Dec 2026: skipping
+                # 15 Dec made "second weekly" 29 Dec instead of 22 Dec). On a day when that expiry is inside the
+                # exit rule, the algo opens nothing.
+                usable = [d for d in expiries if self._days_left(d, metal) >= algo["min_days"]
                           and not (overnight(algo) and d <= self._now().strftime("%Y-%m-%d"))]
                 if len(usable) <= ahead:
-                    raise AlgoError(f"No {algo['expiry_kind']} {u} expiry is at least {algo['min_days']:g} days away and "
-                                    f"outside the exit rule." if not usable else
+                    raise AlgoError(f"No {algo['expiry_kind']} {u} expiry is at least {algo['min_days']:g} days away."
+                                    if not usable else
                                     f"This algo trades the {_ORDINAL[ahead]} {algo['expiry_kind']} {u} expiry, and only "
                                     f"{len(usable)} usable one(s) are listed. Refresh the contract list on the F&O tab.")
                 near = usable[ahead]
+                if self._exit_due(algo, near):
+                    raise ExpiryInsideExit(
+                        f"The {_ORDINAL[ahead]} {algo['expiry_kind']} {u} expiry, {_day(near)}, is already inside the "
+                        f"exit rule ({self._exit_rule_text(algo)}), so no entry is made today.")
             if any(s["series"] == "far" for s in specs):
                 later = [d for d in expiries if d > near]
                 if not later:
@@ -1301,7 +1321,14 @@ class FnoAlgoEngine:
         cfg, window = self.desk.settings.all(), self._window(algo)
         if cfg["enforce_trade_window"] and not window["entries"]:
             return f"Running: waiting for the trade window ({window['trade_start']}-{window['trade_end']})", True
-        plan = self.plan(algo, direction, exact=True)
+        try:
+            plan = self.plan(algo, direction, exact=True)
+        except ExpiryInsideExit as exc:
+            today = self._now().strftime("%Y-%m-%d")
+            if algo.get("last_entry_day") != today:
+                algo["last_entry_day"] = today
+                self._log(algo, str(exc))
+            return "Running: no entry today, chosen expiry inside the exit rule", True
         problems = self.entry_problems(algo, plan)
         if problems:
             return self._wait_for_prices(algo, problems)

@@ -847,7 +847,15 @@ class Desk:
         elif not derivative and order.side == "BUY" and mode == "paper" and self.paper.quantity(order.instrument) < 0:
             errors.append(f"The paper book is short {-self.paper.quantity(order.instrument)} {order.tradingsymbol}. "
                           f"Buy to cover it intraday (MIS) first.")
-        if order.order_type == "LIMIT" and ltp and not protective and not deferred:
+        # An algo's closing order is priced off the bid/ask so that it fills now; the exchange still fills it at the
+        # best price on offer, and refusing it leaves a stoploss or an exit undone, so it is not held to the band
+        # when it sits on the filling side of the last price. Nor is an F&O limit within 4 ticks of the last price:
+        # on a ₹0.15 option one ₹0.05 tick is 33%.
+        tick = float((contract or {}).get("tick_size") or 0.05) if derivative else 0.0
+        if order.order_type == "LIMIT" and ltp and order.price and not protective and not deferred \
+                and abs(order.price - ltp) > 4 * tick + 1e-9 \
+                and not (order.intent == "close" and source.startswith(("fno:", "scalp:"))
+                         and (order.price <= ltp if order.side == "SELL" else order.price >= ltp)):
             # (a deferred order's limit is set from the price it waits for, not typed, so it may sit far away)
             away = (order.price - ltp) / ltp * 100
             if order.side == "BUY" and away > band:
