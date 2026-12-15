@@ -295,12 +295,22 @@
     if (s.kill_switch) parts.push("Kill switch is on: no orders can be placed.");
     if (state.mode === "live") {
       if (!s.live_enabled) parts.push("Live mode selected, but live orders are switched off in Settings.");
-      else if (!state.app.kite.connected) parts.push("Live mode: connect Kite on the Trade tab.");
-      else if (!state.app.kite.can_trade) parts.push("Live mode: the connected Kite server is read-only and cannot place orders.");
+      else if (!state.app.kite.connected) parts.push(`Live mode: connect ${bl()} on the Trade tab.`);
+      else if (!state.app.kite.can_trade) parts.push(`Live mode: the connected ${bl()} is read-only and cannot place orders.`);
       else parts.push("LIVE mode: orders go to the exchange with real money.");
     }
     banner.textContent = parts.join(" ");
     banner.hidden = !parts.length;
+  }
+
+  // The broker's short name for the header ("Neo: trading"), from the broker chosen in Settings → Broker.
+  const BROKER_SHORT = { kite: "Kite", kotak: "Neo", upstox: "Upstox", dhan: "Dhan", angelone: "Angel", fyers: "Fyers",
+    groww: "Groww", shoonya: "Shoonya", sahi: "Sahi" };
+  // The connected broker's full name for messages ("Kite", "Kotak Neo").
+  const bl = () => { const k = state.app.kite || {}; return k.broker && k.broker !== "kite" ? (k.broker_label || "the broker") : "Kite"; };
+  function brokerShortName(kite) {
+    const key = (kite && kite.broker) || "kite";
+    return BROKER_SHORT[key] || (kite && kite.broker_label) || "Kite";
   }
 
   function renderPills() {
@@ -309,9 +319,12 @@
     sp.textContent = session.open ? "Market open" : session.holiday ? "Holiday" : "Market closed";
     sp.className = "pill " + (session.open ? "good" : "");
     sp.title = `${session.time_ist} IST. ${session.note}`;
-    const kp = $("#pill-kite");
-    kp.textContent = !kite.connected ? "Kite: not connected" : kite.can_trade ? "Kite: trading" : "Kite: read-only";
-    kp.className = "pill " + (!kite.connected ? "" : kite.can_trade ? "good" : "warn");
+    const kp = $("#pill-kite"), name = brokerShortName(kite);
+    const rest = kite.broker && kite.broker !== "kite", signedOut = rest && kite.connected && !kite.signed_in;
+    kp.textContent = !kite.connected ? `${name}: not connected` : signedOut ? `${name}: sign in needed`
+      : kite.can_trade ? `${name}: trading` : `${name}: read-only`;
+    kp.className = "pill " + (!kite.connected ? "" : signedOut ? "warn" : kite.can_trade ? "good" : "warn");
+    kp.title = rest ? `${kite.broker_label || name}${kite.session_until ? ", signed in until " + kite.session_until : ""}` : "Zerodha Kite";
     const w = state.app.window, wp = $("#pill-window"), enforced = state.app.settings.enforce_trade_window;
     wp.hidden = !enforced;
     wp.textContent = w.entries ? `Buying open until ${w.trade_end}` : `Buying ${w.trade_start}–${w.trade_end}`;
@@ -776,6 +789,12 @@
     sync();
   }
 
+  // Days to expiry ticked on a form: [] when every box is ticked (any day), else the ticked numbers (7 = 7 or more).
+  function dteOf(form, name) {
+    const boxes = $$("input[name=" + name + "]", form), on = boxes.filter((c) => c.checked).map((c) => Number(c.value));
+    return on.length === boxes.length ? [] : on;
+  }
+
   function legExitsOf(form, id) {
     return form.elements.leg_rules.value === "on" ? $("#" + id).read() : { unit: "pct" };
   }
@@ -885,7 +904,7 @@
     if (dates.length) {
       select.append(h("optgroup", { label: "Only one expiry, then the algo turns off" },
         dates.map((d) => h("option", { value: d, text: `Only ${dayText(d)}` }))));
-    } else select.title = "To pick one exact expiry, log in to Kite and refresh the contract list on the F&O tab.";
+    } else select.title = `To pick one exact expiry, log in to ${bl()} and refresh the contract list on the F&O tab.`;
     if (want && [...select.options].some((o) => o.value === want)) select.value = want;
   }
   function readExpiryPick(select) {
@@ -1026,7 +1045,7 @@
       } else if (kind === "structure") {
         await api("/fno-algos", { method: "POST", body: { name, kind: "structure", structure: body.structure, underlying: body.underlying,
           expiry_kind: body.expiry_kind, ...readExpiryPick($("#bt-deploy-expiry")), schedule: body.mode, entry_time: body.entry_time, exit_time: body.exit_time,
-          exit_days_before: body.exit_days_before, min_days: body.min_days, strategy: body.strategy, weekdays: body.weekdays, k: body.k, w: body.w,
+          exit_days_before: body.exit_days_before, min_days: body.min_days, strategy: body.strategy, weekdays: body.weekdays, dte: body.dte || [], k: body.k, w: body.w,
           legs: body.legs, lots: body.lots, leg_exits: body.leg_exits, leg_scope: body.leg_scope, hedge_exit: body.hedge_exit || "all", max_loss: maxLoss, target: Number(body.target_rs || 0),
           stop_pct: Number(body.stop_pct || 0), target_pct: Number(body.target_pct || 0), rr: Number(body.rr || 0), margin_pct: body.margin_pct, mode, steps: body.steps, adds: body.adds } });
         made.push(name); await refreshFnoAlgos();
@@ -1479,7 +1498,7 @@
     let account;
     try { account = await api("/kite/account"); }
     catch (err) {
-      if (err.payload && err.payload.needs_login) { const k = state.app.kite, label = k.broker && k.broker !== "kite" ? (k.broker_label || "Kite") : "Kite"; box.replaceChildren(h("div", { class: "warnbox", text: `${label} needs a login. Press “Log in to ${label}”. One login lasts until ${k.broker === "upstox" ? "3:30 AM" : "6 AM"} the next morning.` })); await loadState(); renderKiteInfo(); }
+      if (err.payload && err.payload.needs_login) { const k = state.app.kite, label = k.broker && k.broker !== "kite" ? (k.broker_label || "Kite") : "Kite"; box.replaceChildren(h("div", { class: "warnbox", text: `${label} needs a login. Press “Log in to ${label}”. ${k.broker === "kotak" ? "Kotak Neo signs in again by itself with your TOTP when the session ends." : `One login lasts until ${k.broker === "upstox" ? "3:30 AM" : "6 AM"} the next morning.`}` })); await loadState(); renderKiteInfo(); }
       else showError("#kite-error", err);
       return;
     }
@@ -1597,7 +1616,7 @@
       try {
         const placed = await api("/order/place", { method: "POST", body: { token, phrase: input.value } });
         result.replaceChildren(h("div", { class: "warnbox", text: live
-          ? `Sent to Kite. Order id ${placed.order_id || "(not returned)"}. Check its status under Today's orders: sent is not the same as filled.`
+          ? `Sent to ${bl()}. Order id ${placed.order_id || "(not returned)"}. Check its status under Today's orders: sent is not the same as filled.`
           : `Paper order ${placed.order_id} filled at ${rupees(placed.fill_price, 2)}.` }));
         const entry = placed.fill_price || o.price || review.last_price;
         try { if (await savePlan(o, review.mode, entry)) result.append(h("p", { class: "hint", text: "Plan saved to your trade journal (P&L tab)." })); }
@@ -1948,6 +1967,7 @@
     form.elements.rr.value = a.rr || 0;
     form.elements.hedge_exit.value = a.hedge_exit || "all";
     $$("input[name=fwd]", form).forEach((c) => { c.checked = (a.weekdays || []).includes(Number(c.value)); });
+    $$("input[name=fdte]", form).forEach((c) => { c.checked = !(a.dte || []).length || a.dte.includes(Number(c.value)); });
     $("#fno-exits").load(a.leg_exits || { unit: "pct", stop_loss: a.leg_sl_pct || 0 });
     form.legRulesSync(a.leg_exits || { stop_loss: a.leg_sl_pct || 0 });
     $("#fno-steps").load(a.steps);
@@ -2640,7 +2660,7 @@
 
   // -- Overnight Option Buying (paper or live): desk/overnightbuy.py --------------------------------------------------
   const OB_STATES = { waiting: "Waiting for the buy price", bought: "Bought", out_of_range: "Not traded: price out of range",
-    skipped: "Skipped", refused: "Refused", no_price: "No price", buying: "Buying (LIVE order at Kite)",
+    skipped: "Skipped", refused: "Refused", no_price: "No price", buying: "Buying (LIVE order at the broker)",
     not_filled: "Not filled" };
   function overnightLiveUi(d) {
     const form = $("#form-overnight"), live = form.mode.value === "live";
@@ -2690,11 +2710,11 @@
       { label: "Bought", get: (p) => p.bought_at },
       { label: "Buy price", num: true, get: (p) => inr2.format(p.fill) },
       { label: "Stoploss", num: true, get: (p) => inr2.format(p.stop) },
-      { label: "At Kite", get: (p) => (p.mode !== "live" ? "" : p.selling ? "Selling…" : p.gtt ? `GTT ${p.gtt}` : (p.gtt_note || "No GTT: the desk watches the stoploss")) },
+      { label: "At broker", get: (p) => (p.mode !== "live" ? "" : p.selling ? "Selling…" : p.gtt ? `GTT ${p.gtt}` : (p.gtt_note || "No GTT: the desk watches the stoploss")) },
       { label: "Now", num: true, get: (p) => (p.ltp != null ? inr2.format(p.ltp) : null) },
       { label: "P&L ₹", num: true, get: (p) => (p.pnl != null ? inr.format(p.pnl) : null), tone: (p) => tone(p.pnl) },
       { label: "", get: (p) => (p.selling ? null : h("button", { type: "button", class: "small", text: "Exit", onclick: async (e) => {
-        if (p.mode === "live" && !confirm(`Sell ${p.quantity} ${p.tradingsymbol} now at Kite (real money)?`)) return;
+        if (p.mode === "live" && !confirm(`Sell ${p.quantity} ${p.tradingsymbol} now at ${bl()} (real money)?`)) return;
         busy(e.target, true, "Selling…");
         try { await api("/overnight-buy/exit", { method: "POST", body: { id: p.id } }); await refreshOvernight(false); }
         catch (err) { showError("#ob-error", err); busy(e.target, false); } } })) }], d.positions, "No open trades."));
@@ -2750,6 +2770,7 @@
       ...(form.kind.value === "structure" && form.schedule.value === "signal" ? { trade_type: form.trade_type.value } : {}), entry_time: form.entry_time.value, exit_time: form.exit_time.value,
       exit_days_before: num("exit_days_before"), min_days: num("min_days"), strategy: form.strategy.value, strategy_params: params,
       weekdays: $$("input[name=fwd]", form).filter((c) => c.checked).map((c) => Number(c.value)),
+      dte: form.kind.value === "structure" ? dteOf(form, "fdte") : [],
       k: num("k"), w: num("w"), lots: num("lots"), leg_exits: legExitsOf(form, "fno-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, max_loss: num("max_loss"), target: num("target"),
       stop_pct: num("stop_pct"), target_pct: num("target_pct"), ...rrFields(form, ["target", "target_pct"]), limit_buffer_pct: num("limit_buffer_pct"), margin_pct: num("margin_pct"), max_spread_pct: num("max_spread_pct"), spread_cost_pct: num("spread_cost_pct"), mode: form.mode.value, steps: $("#fno-steps").read(), adds: $("#fno-adds").read(),
       ...(form.kind.value === "structure" && fnoLegs ? { legs: fnoLegs.own() || null } : {}),
@@ -2818,6 +2839,7 @@
           : "Day candles: it checks the strategy once a day, at the entry time, and holds overnight (NRML) while the strategy says so.";
       $$(".fno-positional", form).forEach((el) => { el.hidden = schedule !== "positional"; });
       $$(".fno-days", form).forEach((el) => { el.hidden = schedule === "signal"; });
+      $$(".fno-dte", form).forEach((el) => { el.hidden = futures || schedule === "signal"; });
       $("#fno-params").hidden = schedule !== "signal";
       $$(".fno-k", form).forEach((el) => { el.hidden = futures || !x.uses_k || edited || x.custom; });
       $$(".fno-w", form).forEach((el) => { el.hidden = futures || !x.uses_w || edited || x.custom; });
@@ -2917,8 +2939,8 @@
       busy(button, false);
       if (m.error) marginLine = `Margin could not be worked out now: ${m.error}`;
       else {
-        const what = m.margin_source === "kite" ? `Margin needed (Zerodha's figure): ${rupees(m.margin)}` : `Margin needed: about ${rupees(m.margin)} (desk's estimate)`;
-        marginLine = `${what}. ${m.mode === "live" ? "Available in Kite" : "Paper cash free"}: ${rupees(m.funds)}.`
+        const what = m.margin_source === "kite" ? `Margin needed (${bl() === "Kite" ? "Zerodha" : bl()}'s figure): ${rupees(m.margin)}` : `Margin needed: about ${rupees(m.margin)} (desk's estimate)`;
+        marginLine = `${what}. ${m.mode === "live" ? `Available in ${bl()}` : "Paper cash free"}: ${rupees(m.funds)}.`
           + (m.short ? `\n\nWARNING: not enough funds. Short by ${rupees(m.margin - m.funds)}; entries will be skipped until funds are added.` : "")
           + (m.margin_note ? `\n${m.margin_note}` : "");
       }
@@ -2952,7 +2974,7 @@
     try { data = await api("/fno-algos"); } catch (err) { showError("#fno-algo-error", err); return; }
     const host = $("#fno-list");
     const notes = [];
-    if (!data.kite_connected) notes.push(h("p", { class: "hint warn", text: "Kite is not connected: F&O algos, paper and live, need Kite for option prices. Log in on the Trade tab." }));
+    if (!data.kite_connected) notes.push(h("p", { class: "hint warn", text: `${bl()} is not connected: F&O algos, paper and live, need the broker for option prices. Log in on the Trade tab.` }));
     exitPick.holding.fno = data.algos.filter((a) => a.book && !a.exit_requested).map((a) => ({ kind: "fno", id: a.id, name: a.name, mode: a.mode }));
     paintExitBars();
     if (!data.algos.length) { host.replaceChildren(...notes, h("p", { class: "hint", text: "No F&O algos yet. Create one above." })); return; }
@@ -3635,8 +3657,8 @@
 
   function renderFno() {
     const d = fno.data, query = $("#fno-search").value.trim().toUpperCase();
-    $("#fno-when").textContent = d.fetched ? `From Kite, ${d.fetched} IST. ${d.stale ? "Out of date: " + (d.connected ? "press Refresh." : "connect Kite to refresh.") : "Updates by itself each morning and after every expiry."} W = weekly, M = monthly; the highlighted date is the next expiry.`
-      : "Not loaded yet. Connect Kite on the Trade tab, then press Refresh from Kite.";
+    $("#fno-when").textContent = d.fetched ? `From ${bl()}, ${d.fetched} IST. ${d.stale ? "Out of date: " + (d.connected ? "press Refresh." : `connect ${bl()} to refresh.`) : "Updates by itself each morning and after every expiry."} W = weekly, M = monthly; the highlighted date is the next expiry.`
+      : `Not loaded yet. Connect ${bl()} on the Trade tab, then press Refresh.`;
     const row = (item) => h("tr", {}, h("td", {}, h("strong", { text: item.name })), h("td", { text: item.exchange }), h("td", { class: "num", text: inr.format(item.lot_size) }),
       h("td", { class: "num", text: item.next.days === 0 ? "today" : item.next.days + " days" }), h("td", {}, expiryChips(item)));
     const head = h("thead", {}, h("tr", {}, ["Name", "Segment", "Lot size", "Next expiry in", "Expiry dates"].map((t, i) => h("th", { class: i === 2 || i === 3 ? "num" : null, text: t }))));
@@ -5058,10 +5080,11 @@
       event.preventDefault();
       const button = $("button[type=submit]", form); showError("#sbt-error", null); syncSharedDates(); busy(button, true, "Running…");
       const weekdays = $$("input[name=wd]", form).filter((c) => c.checked).map((c) => Number(c.value));
+      const dte = dteOf(form, "dte");
       const num = (name) => Number(form[name].value || 0);
       const body = { structure: form.structure.value, underlying: form.underlying.value, mode: form.mode.value, start: form.start.value, end: form.end.value,
         expiry_kind: form.expiry_kind.value, expiry_ahead: Number(form.expiry_ahead.value || 0), interval: form.interval.value, entry_time: form.entry_time.value, exit_time: form.exit_time.value,
-        min_days: num("min_days"), exit_days_before: num("exit_days_before"), strategy: form.strategy.value, weekdays,
+        min_days: num("min_days"), exit_days_before: num("exit_days_before"), strategy: form.strategy.value, weekdays, dte,
         k: num("k"), w: num("w"), legs: ownLegs(), leg_exits: legExitsOf(form, "sbt-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, stop_pct: num("stop_pct"), target_pct: num("target_pct"),
         stop_rs: num("stop_rs"), target_rs: num("target_rs"), ...rrFields(form, ["target_pct", "target_rs"]), lots: num("lots"),
         margin_pct: num("margin_pct"), iv_scale: num("iv_scale"), skew: num("skew"), slippage_pct: num("slippage_pct"), slippage_pts: num("slippage_pts"), capital: num("capital"),
@@ -5447,7 +5470,7 @@
     form.addEventListener("submit", (event) => {
       event.preventDefault(); showError("#mc-error", null);
       const contract = marginContract();
-      if (!contract) { showError("#mc-error", new Error("Kite lists no such contract. Pick another strike or expiry.")); return; }
+      if (!contract) { showError("#mc-error", new Error(`${bl()} lists no such contract. Pick another strike or expiry.`)); return; }
       const lots = Number(form.lots.value);
       if (!Number.isInteger(lots) || lots < 1 || lots > 500) { showError("#mc-error", new Error("Lots must be a whole number from 1 to 500.")); return; }
       mc.legs.push({ underlying: form.underlying.value, contract, side: form.side.value, lots });
@@ -5470,7 +5493,7 @@
     r.underlyings.forEach((u) => { (groups[u.group] = groups[u.group] || []).push(u); });
     sel.replaceChildren(...Object.entries(groups).map(([group, rows]) => h("optgroup", { label: group },
       rows.map((u) => h("option", { value: u.name, text: u.group === "MCX" ? u.name : `${u.name} · lot ${u.lot_size}` })))));
-    if (!r.underlyings.length) { showError("#mc-error", new Error("No F&O contracts are loaded yet. Log in to Kite and refresh the F&O list below.")); return; }
+    if (!r.underlyings.length) { showError("#mc-error", new Error(`No F&O contracts are loaded yet. Log in to ${bl()} and refresh the F&O list below.`)); return; }
     if (keep && r.underlyings.some((u) => u.name === keep)) sel.value = keep;
     if (mc.loaded !== sel.value) await loadMarginContracts();
   }
@@ -5535,10 +5558,10 @@
       const r = await api("/margin", { method: "POST", body: { mode: state.mode, product: $("#mc-product").value,
         legs: mc.legs.map((l) => ({ underlying: l.underlying, tradingsymbol: l.contract.tradingsymbol, side: l.side, lots: l.lots })) } });
       const tile = (k, v, sub, cls) => h("div", { class: "tile" }, h("div", { class: "k", text: k }), h("div", { class: "v " + (cls || ""), text: v }), sub ? h("div", { class: "s", text: sub }) : null);
-      const fundsLabel = state.mode === "live" ? "Available in Kite" : "Paper cash";
+      const fundsLabel = state.mode === "live" ? `Available in ${bl()}` : "Paper cash";
       box.replaceChildren(
         h("div", { class: "tiles" },
-          tile("Margin needed", rupees(r.total), "Zerodha's figure, with hedge benefit"),
+          tile("Margin needed", rupees(r.total), `${r.owner || "Zerodha"}'s figure, with hedge benefit`),
           tile("Without hedge", rupees(r.without_hedge), "If each leg were a separate order"),
           tile("Hedge benefit", rupees(r.hedge_benefit), null, r.hedge_benefit > 0 ? "pos" : ""),
           tile(fundsLabel, rupees(r.funds), r.funds_note, r.short ? "neg" : "")),
@@ -5588,7 +5611,7 @@
     sel.replaceChildren(...oc.underlyings.map((u) => h("option", { value: u.name, text: `${u.name} · lot ${u.lot_size}` })));
     if (keep) sel.value = keep;
     fillExpiries();
-    if (!oc.underlyings.length) showError("#oc-error", new Error("No index options loaded. Connect Kite on the Trade tab, then press Refresh from Kite below."));
+    if (!oc.underlyings.length) showError("#oc-error", new Error(`No index options loaded. Connect ${bl()} on the Trade tab, then press Refresh below.`));
   }
   function fillExpiries() {
     const u = oc.underlyings.find((x) => x.name === $("#oc-underlying").value);
@@ -5715,7 +5738,7 @@
       send.addEventListener("click", async () => {
         if (!token) return; const use = token; token = null; send.disabled = true; input.disabled = true;
         try { const placed = await api("/order/place", { method: "POST", body: { token: use, phrase: input.value } });
-          result.replaceChildren(h("div", { class: "warnbox", text: live ? `Sent to Kite, order ${placed.order_id}. Check that it filled.` : `Paper order ${placed.order_id} filled at ${rupees(placed.fill_price, 2)}.` })); }
+          result.replaceChildren(h("div", { class: "warnbox", text: live ? `Sent to ${bl()}, order ${placed.order_id}. Check that it filled.` : `Paper order ${placed.order_id} filled at ${rupees(placed.fill_price, 2)}.` })); }
         catch (err) { result.replaceChildren(h("div", { class: "error", text: "Not placed: " + err.message })); }
         refreshOptionPositions();
       });
@@ -5725,7 +5748,7 @@
     } catch (err) { const reasons = err.payload && err.payload.errors; showError("#oc-order-error", reasons ? new Error(reasons.join("\n")) : err); }
   }
   async function refreshOptionPositions() {
-    $("#oc-pos-mode").textContent = state.mode === "live" ? "(live, from Kite)" : "(paper)";
+    $("#oc-pos-mode").textContent = state.mode === "live" ? `(live, from ${bl()})` : "(paper)";
     let rows = [];
     try { rows = (await api("/options/positions?mode=" + state.mode)).positions; } catch (err) { $("#oc-positions").replaceChildren(h("p", { class: "hint", text: err.message })); return; }
     $("#oc-positions").replaceChildren(rows.length ? h("table", {},
@@ -5766,7 +5789,7 @@
         { label: "Margin / lot (est.)", num: true, get: (x) => rupees(x.margin_per_lot) },
         { label: "OI", num: true, get: (x) => (x.oi == null ? "–" : inr.format(x.oi)) },
         { label: "Volume", num: true, get: (x) => (x.volume == null ? "–" : inr.format(x.volume)) }], rows,
-        v.connected ? "No MCX contracts loaded. Press Reload contracts from Kite." : "Connect Kite on the Trade tab to load MCX gold and silver."));
+        v.connected ? "No MCX contracts loaded. Press Reload contracts." : `Connect ${bl()} on the Trade tab to load MCX gold and silver.`));
       const sel = $("#mcx-oc-name"), keep = sel.value;
       const withOptions = v.metals.filter((m) => m.option_expiries.length);
       sel.replaceChildren(...withOptions.map((m) => h("option", { value: m.name, text: `${m.name} · ${m.lot}` })));
@@ -5830,7 +5853,7 @@
       send.addEventListener("click", async () => {
         if (!token) return; const use = token; token = null; send.disabled = true; input.disabled = true;
         try { const placed = await api("/order/place", { method: "POST", body: { token: use, phrase: input.value } });
-          result.replaceChildren(h("div", { class: "warnbox", text: live ? `Sent to Kite, order ${placed.order_id}. Check that it filled.` : `Paper order ${placed.order_id} filled at ${rupees(placed.fill_price, 2)}.` })); }
+          result.replaceChildren(h("div", { class: "warnbox", text: live ? `Sent to ${bl()}, order ${placed.order_id}. Check that it filled.` : `Paper order ${placed.order_id} filled at ${rupees(placed.fill_price, 2)}.` })); }
         catch (err) { result.replaceChildren(h("div", { class: "error", text: "Not placed: " + err.message })); }
         refreshMcxPositions();
       });
@@ -5840,7 +5863,7 @@
     } catch (err) { const reasons = err.payload && err.payload.errors; showError("#mcx-order-error", reasons ? new Error(reasons.join("\n")) : err); }
   }
   async function loadMcxChain() {
-    if (!$("#mcx-oc-name").value) { showError("#mcx-oc-error", new Error("No MCX options loaded. Reload contracts from Kite above.")); return; }
+    if (!$("#mcx-oc-name").value) { showError("#mcx-oc-error", new Error("No MCX options loaded. Reload contracts above.")); return; }
     try {
       const q = new URLSearchParams({ name: $("#mcx-oc-name").value, expiry: $("#mcx-oc-expiry").value, width: 10 });
       const c = await api("/mcx/chain?" + q); mcxs.chain = c; showError("#mcx-oc-error", null);
@@ -5865,7 +5888,7 @@
     } catch (err) { showError("#mcx-oc-error", err); }
   }
   async function refreshMcxPositions() {
-    $("#mcx-pos-mode").textContent = state.mode === "live" ? "(live, from Kite)" : "(paper)";
+    $("#mcx-pos-mode").textContent = state.mode === "live" ? `(live, from ${bl()})` : "(paper)";
     let rows = [];
     try { rows = (await api("/mcx/positions?mode=" + state.mode)).positions; } catch (err) { $("#mcx-positions").replaceChildren(h("p", { class: "hint", text: err.message })); return; }
     $("#mcx-positions").replaceChildren(table([

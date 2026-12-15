@@ -199,6 +199,13 @@ def test_chain_centres_on_atm_and_strike_offsets_go_out_of_the_money(tmp_path):
     assert chain["atm"] == 24500 and chain["step"] == 50 and chain["expiry"] == EXPIRY
     assert [r["strike"] for r in chain["rows"]] == [24350, 24400, 24450, 24500, 24550, 24600, 24650]
     assert chain["rows"][3]["ce"]["key"] == "NFO:NIFTY26D0824500CE" and chain["freeze"] == 1800
+    # Time to expiry for the likely-premium estimate: trading sessions after today (Tue 1 Dec -> Tue 8 Dec).
+    assert chain["sessions_left"] == 5 and chain["today_trading"] is True
+    market.set_holidays(["2026-12-04"])
+    try:
+        assert scalper.chain("NIFTY")["sessions_left"] == 4
+    finally:
+        market.set_holidays([])
     assert scalper.strike_for("NIFTY", "ce", EXPIRY, 2)["strike"] == 24600       # OTM call: higher
     assert scalper.strike_for("NIFTY", "pe", EXPIRY, 2)["strike"] == 24400       # OTM put: lower
     assert scalper.strike_for("NIFTY", "pe", EXPIRY, -1)["strike"] == 24550      # ITM put: higher

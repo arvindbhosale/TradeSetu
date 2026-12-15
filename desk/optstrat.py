@@ -242,6 +242,44 @@ def expiry_after(underlying: str, moment: pd.Timestamp, kind: str, min_days: flo
 
 
 MAX_AHEAD = 3          # trade at most this many expiries after the nearest one
+DTE_MAX = 7            # days to expiry choices 0-6, and 7 for "7 or more"
+
+
+def check_dte(raw) -> tuple[int, ...]:
+    """Days to expiry an entry is allowed on (trading sessions to the nearest expiry, 0 on expiry day), as a sorted
+    tuple; 7 stands for 7 or more. Nothing chosen, or every choice, means any day: ``()``."""
+    if raw in (None, "", []):
+        return ()
+    if (not isinstance(raw, (list, tuple))
+            or not all(isinstance(d, int) and not isinstance(d, bool) and 0 <= d <= DTE_MAX for d in raw)):
+        raise ValueError(f"Days to expiry must be a list of whole numbers 0 to {DTE_MAX} (7 means 7 or more).")
+    picked = tuple(sorted(set(raw)))
+    return () if len(picked) == DTE_MAX + 1 else picked
+
+
+WEEKDAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri")
+
+
+def _schedule_params(mode, entry_time, exit_time, weekdays, dte, min_days, exit_days_before) -> dict:
+    """When a calendar backtest entered and left, for the result's settings (the export lists them): only the ones
+    its mode uses."""
+    out: dict = {}
+    if mode == "signal":
+        return out
+    if mode in ("intraday", "overnight"):
+        out.update(entry_time=entry_time, exit_time=f"{exit_time} next trading day" if mode == "overnight" else exit_time)
+    out["weekdays"] = ", ".join(WEEKDAY_NAMES[d] for d in sorted(set(weekdays)) if 0 <= d <= 4)
+    out["dte"] = (", ".join("7+" if d == DTE_MAX else str(d) for d in dte) if dte else "any")
+    if mode == "positional":
+        out.update(min_days=min_days, exit_days_before=exit_days_before)
+    elif mode == "overnight":
+        out["min_days"] = max(min_days, 1.0)
+    return out
+
+
+def dte_allowed(dte: tuple[int, ...], sessions: int) -> bool:
+    """Whether an entry ``sessions`` trading days before the nearest expiry fits the ``check_dte`` choice."""
+    return not dte or min(int(sessions), DTE_MAX) in dte
 
 
 def check_ahead(ahead) -> int:
@@ -528,7 +566,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                   slippage_pct: float = 1.0, slippage_pts: float = 0.0, holidays=frozenset(),
                   risk_free_rate_pct: float = 6.5, leg_exits: ExitRules | None = None, leg_scope: str = "sold", history=None, legs=None,
                   stop_rs: float = 0.0, target_rs: float = 0.0, expiry_ahead: int = 0, steps: Steps = NO_STEPS,
-                  adds: Adds = NO_ADDS, rr: float = 0.0, hedge_exit: str = "all") -> dict:
+                  adds: Adds = NO_ADDS, rr: float = 0.0, hedge_exit: str = "all", dte=()) -> dict:
     """Backtest one structure. ``leg_exits`` are each option leg's own exit rules (stoploss, target, trailing,
     stoploss to cost, re-entry; ``risk.ExitRules``, distances on the leg's premium) for the legs ``leg_scope``
     names: ``sold``, ``bought`` or ``all``. Without them ``leg_sl_pct`` is a % stoploss on each sold leg.
@@ -545,9 +583,14 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
 
     ``rr``: risk:reward, the whole position's target worked out from its stoploss (``risk.reward_targets``).
     ``hedge_exit``: what a bought leg's own exit rule does while it covers a sold leg (``HEDGE_EXITS``).
+    ``dte``: enter only this many trading days before the nearest expiry (``check_dte``; 0 is expiry day), the way
+    "DTE 1-4" strategies run whatever weekday the expiry falls on. Empty: every day.
     Averaging down (``adds`` with ``direction`` ``down``) needs a whole-position stoploss and covered sold legs."""
     legs, ahead = expiry_shift(legs, expiry_ahead)
     specs = legs_for(structure, k, w, legs)
+    dte = check_dte(list(dte))
+    if dte and mode == "signal":
+        raise ValueError("Days to expiry is for calendar entries (intraday, overnight, positional), not signal mode.")
     if mode not in MODES:
         raise ValueError(f"mode must be one of {', '.join(MODES)}")
     intraday = mode in ("intraday", "overnight")       # both run on intraday candles
@@ -1118,13 +1161,26 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
     session_no = np.cumsum(np.r_[True, days_index[1:] != days_index[:-1]]) if len(bars) else np.zeros(0, int)
     t_last = pd.Timestamp("2000-01-01 15:25").time()          # an overnight entry opens up to here
     opened_session = None
+    dte_today: dict = {}
+
+    def dte_ok(stamp) -> bool:
+        """Whether today is one of the chosen days to expiry (counted to the nearest expiry, as listed when known)."""
+        if not dte:
+            return True
+        day = stamp.normalize()
+        if day not in dte_today:
+            nearest = pick_expiry(stamp, day, 0.0)
+            dte_today[day] = dte_allowed(dte, np.busday_count(day.date(), nearest.date(), holidays=busday_holidays))
+        return dte_today[day]
+
     for i in range(len(bars)):
         stamp, spot = stamps[i], closes[i]
         if night:
             moment = stamp.time()
             if book is not None and moment >= t_entry:
                 tried_day = days_index[i]           # still holding at today's entry time: no second entry today
-            if book is None and t_entry <= moment <= t_last and stamp.weekday() in weekdays and tried_day != days_index[i]:
+            if book is None and t_entry <= moment <= t_last and stamp.weekday() in weekdays and tried_day != days_index[i] \
+                    and dte_ok(stamp):
                 tried_day = days_index[i]
                 open_book(i, opens[i], stamp)
                 if book is not None:
@@ -1140,7 +1196,8 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                                at_expiry=expired)
         elif intraday:
             moment = stamp.time()
-            if book is None and t_entry <= moment < t_exit and stamp.weekday() in weekdays and tried_day != days_index[i]:
+            if book is None and t_entry <= moment < t_exit and stamp.weekday() in weekdays and tried_day != days_index[i] \
+                    and dte_ok(stamp):
                 tried_day = days_index[i]                       # one entry a day
                 open_book(i, opens[i], stamp)
             if book is not None:
@@ -1172,7 +1229,8 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                         close_book(i, spot, stamp + pd.Timedelta(hours=15, minutes=30), "all legs stopped")
                         stopped_i = i
             if book is None:
-                go = (mode == "positional" and stamp.weekday() in weekdays) or (mode == "signal" and i > 0 and want[i - 1])
+                go = (mode == "positional" and stamp.weekday() in weekdays and dte_ok(stamp)) \
+                    or (mode == "signal" and i > 0 and want[i - 1])
                 # A stop or target closes the position for the day, as the live algo does: a signal entry waits for
                 # the next candle rather than opening again at this candle's open.
                 if go and stopped_i != i \
@@ -1208,7 +1266,10 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
     return {"strategy": {"name": f"{name} · {mode}"}, "structure": structure, "mode": mode,
             "legs": [{"side": "BUY" if x["action"] > 0 else "SELL", "type": x["type"], "strikes": x["n"], "lots": x["ratio"],
                       "expiry": x["series"]} for x in specs], "legs_text": legs_text(specs),
-            "params": {**params.__dict__, "lots": lots, "lot_size": lot_size, "k": k, "w": w, "expiry_kind": expiry_kind,
+            "params": {"capital": capital, "risk_free_rate_pct": risk_free_rate_pct,
+                       "exchange": exchange, **_schedule_params(mode, entry_time, exit_time, weekdays, dte, min_days,
+                                                                exit_days_before),
+                       "margin_pct": margin_pct, "skew": skew, "lots": lots, "lot_size": lot_size, "k": k, "w": w, "expiry_kind": expiry_kind,
                        "expiry_ahead": ahead, "leg_sl_pct": leg_sl_pct, "stop_pct": stop_pct, "target_pct": target_pct, "iv_scale": iv_scale,
                        "stop_rs": stop_rs, "target_rs": target_rs, "steps": steps.as_dict() if steps.active else None,
                        "adds": adds.as_dict() if adds.active else None,

@@ -174,7 +174,7 @@ KITE_FEED = KiteFeed()
 
 
 def feed_for(kite):
-    """The feed for the broker the desk uses now: Kite, or the chosen broker's own (Upstox)."""
+    """The feed for the broker the desk uses now: Kite, or the chosen broker's own (Upstox, Kotak Neo)."""
     name = getattr(kite, "__dict__", {}).get("name", "kite")
     if name == "kite":
         return KITE_FEED
@@ -419,8 +419,19 @@ class KiteStream:
             label = feed.label
             self._set("connecting", f"Connecting to {label}…")
             try:
-                self._socket = self._connect(feed.url(self.kite, creds))
+                extra = getattr(feed, "headers", None)          # a feed that signs in on the upgrade (Sahi)
+                url = feed.url(self.kite, creds)
+                self._socket = self._connect(url, headers=extra(self.kite, creds)) if extra else self._connect(url)
                 self._socket_feed = feed
+                hello = getattr(feed, "on_connect", None)
+                if hello is not None:                # a broker that signs in on the socket itself (Kotak Neo)
+                    try:
+                        hello(self._socket, self.kite, creds)
+                    except Exception:
+                        with contextlib.suppress(Exception):
+                            self._socket.close()
+                        self._socket = None
+                        raise
             except Exception as exc:  # noqa: BLE001 - every failure is a reason to wait and try again
                 message = str(exc)
                 if "403" in message or "401" in message or getattr(exc, "needs_login", False):
@@ -474,8 +485,9 @@ class KiteStream:
             try:
                 message = self._socket.recv(0.5)
             except TimeoutError:
-                if self._clock() - last_message > 30:
-                    raise ConnectionError(f"no data from {self._socket_feed.label} for 30 seconds") from None
+                quiet = getattr(self._socket_feed, "quiet_seconds", 30)
+                if self._clock() - last_message > quiet:
+                    raise ConnectionError(f"no data from {self._socket_feed.label} for {quiet} seconds") from None
                 continue
             last_message = self._clock()
             if isinstance(message, (bytes, bytearray)):
@@ -545,10 +557,10 @@ class _Socket:
         self.conn.close()
 
 
-def _websocket_connect(url: str) -> _Socket:
+def _websocket_connect(url: str, headers: dict | None = None) -> _Socket:
     from websockets.sync.client import connect
 
-    return _Socket(connect(url, open_timeout=10, close_timeout=2, max_size=2 ** 22,
+    return _Socket(connect(url, open_timeout=10, close_timeout=2, max_size=2 ** 22, additional_headers=headers,
                            user_agent_header="TradeDesk-KiteStream/1"))
 
 

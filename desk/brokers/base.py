@@ -15,17 +15,22 @@ import json
 import logging
 import os
 import threading
+import time as _time
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from ..kite import KiteError, _resampled_rows
 from .instruments import Master, MasterCache
+from .localgtt import LocalGtt
 
 logger = logging.getLogger(__name__)
 
-# The Kite MCP tools a REST broker stands in for. GTT tools are not offered: each broker's GTT model differs
-# and the desk already handles a broker without them (it says so and keeps GTTs to paper).
+# The Kite MCP tools a REST broker stands in for. GTTs are kept by the desk itself (localgtt.py): it watches the
+# price and sends the limit order, so they work only while the desk runs.
 TOOLS = ("login", "get_profile", "get_margins", "get_holdings", "get_positions", "get_orders", "get_trades",
-         "get_ltp", "get_quotes", "get_historical_data", "search_instruments", "place_order", "cancel_order")
+         "get_ltp", "get_quotes", "get_historical_data", "search_instruments", "place_order", "cancel_order",
+         "get_gtts", "place_gtt_order", "delete_gtt_order", "modify_gtt_order")
+AUTO_LOGIN_GAP = 120.0              # seconds between automatic sign-in tries (TOTP brokers)
 
 ORDER_STATUS = {
     # Kite's words: COMPLETE, OPEN, CANCELLED, REJECTED, TRIGGER PENDING. Anything unknown stays OPEN so the
@@ -64,6 +69,7 @@ class RestBroker:
     login_kind = "token"      # "oauth" (browser redirect), "totp" (desk signs in itself) or "token" (pasted)
     session_note = "until the next morning"   # how long one sign-in lasts, for the morning reminder
     minutes = (1,)            # intraday candle sizes the broker serves natively, in minutes
+    resting_stops = False     # a GTT's stoploss leg rests at the broker as an SL order (localgtt.py)
     candle_days = 30          # most days of intraday candles per request
     day_candle_days = 365     # most days of day candles per request
 
@@ -80,6 +86,9 @@ class RestBroker:
         self._http = http                    # injected in tests: callable(method, url, **kw) -> (status, json)
         self.masters = MasterCache(self._load_instruments)
         self.tools = {}
+        self.local_gtt = LocalGtt(self, None if session_path is None else Path(session_path).with_name("broker-gtts.json"))
+        self._auto_login_at = 0.0
+        self._auto_login_failed: str | None = None
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -126,15 +135,40 @@ class RestBroker:
                 self.error = f"{self.label} needs {', '.join(missing)} in Settings → Broker."
                 raise KiteError(self.error)
             self.creds, self.error = entry, None
-            tools = TOOLS + (("modify_order",) if type(self)._native_modify is not RestBroker._native_modify else ())
+            tools = TOOLS + (("modify_order",) if type(self)._native_modify is not RestBroker._native_modify else ()) \
+                + (("get_basket_margins",) if hasattr(self, "basket_margins") else ())
             self.tools = {tool: {"description": "", "schema": {}} for tool in tools}
             self._connected = True
+            self._auto_login_failed = None
             self.token = entry.get("access_token") or self._saved_token()
+            self.local_gtt.start()
             return self.status()
 
     def disconnect(self) -> None:
         with self._lock:
             self._connected, self.tools = False, {}
+            self.local_gtt.stop()
+
+    def auto_login(self) -> bool:
+        """Sign in again without the user, for brokers whose sign-in needs no browser (TOTP). Stops after a refusal
+        until the credentials are saved again or the user signs in, so a wrong MPIN is not tried over and over."""
+        if self.login_kind != "totp" or not self._connected or self._auto_login_failed:
+            return False
+        if any(f.get("required") and not self.creds.get(f["key"]) for f in self.fields):
+            return False
+        now = _time.monotonic()
+        if now - self._auto_login_at < AUTO_LOGIN_GAP:
+            return False
+        self._auto_login_at = now
+        try:
+            self.login()
+        except KiteError as exc:
+            if not getattr(exc, "needs_login", False) and "did not answer" not in str(exc):
+                self._auto_login_failed = str(exc)
+            logger.warning("%s automatic sign-in failed: %s", self.label, exc)
+            return False
+        logger.info("%s signed in again automatically", self.label)
+        return bool(self.token)
 
     def _saved_token(self) -> str | None:
         """The session token from an earlier sign-in while it is still good. Broker sessions end every night."""
@@ -155,7 +189,7 @@ class RestBroker:
 
     def _save_token(self, token: str, extra: dict | None = None) -> None:
         now = ist_now()
-        self.token = token
+        self.token, self._auto_login_failed = token, None
         self._token_until = self.token_ends(now)
         self._write_session({"token": token, "day": now.strftime("%Y-%m-%d"),
                              **({"until": self._token_until.isoformat()} if self._token_until else {}), **(extra or {})})
@@ -221,9 +255,11 @@ class RestBroker:
         return {"Accept": "application/json", "Content-Type": "application/json"}
 
     def request(self, method: str, path: str, *, params=None, json_body=None, data=None, headers=None,
-                auth: bool = True, base: str | None = None, timeout: float = 30.0, content: str | None = None):
-        """One API call; returns the decoded JSON. Raises KiteError (``needs_login`` on 401/403)."""
-        if auth and not self.token:
+                auth: bool = True, base: str | None = None, timeout: float = 30.0, content: str | None = None,
+                retry: bool = True):
+        """One API call; returns the decoded JSON. Raises KiteError (``needs_login`` on 401/403). A TOTP broker whose
+        session has ended signs in again by itself and the call is sent once more."""
+        if auth and not self.token and not self.auto_login():
             raise KiteError(f"Not signed in to {self.label}. Press Log in on the Trade tab.", needs_login=True)
         url = (base or self.base_url) + path
         sent = {**self.headers(), **(headers or {})}
@@ -243,8 +279,11 @@ class RestBroker:
                 body = response.json()
             except ValueError:
                 body = {"message": response.text[:300]}
-        if status in (401, 403) or self.session_expired(status, body):
+        if status == 401 or (status == 403 and self.forbidden_means_session(body)) or self.session_expired(status, body):
             self.token = None
+            if auth and retry and self.auto_login():
+                return self.request(method, path, params=params, json_body=json_body, data=data, headers=headers,
+                                    auth=auth, base=base, timeout=timeout, content=content, retry=False)
             raise KiteError(f"{self.label} session expired or was refused: {self.message(body)}. Log in again.",
                             needs_login=True)
         if status >= 400 or self.failed(body):
@@ -253,6 +292,10 @@ class RestBroker:
 
     def session_expired(self, status: int, body) -> bool:
         return False
+
+    def forbidden_means_session(self, body) -> bool:
+        """Whether an HTTP 403 means the session ended (most brokers) rather than a refused IP or permission."""
+        return True
 
     def failed(self, body) -> bool:
         return isinstance(body, dict) and str(body.get("status", "")).lower() in ("error", "failure", "false")
@@ -341,6 +384,17 @@ class RestBroker:
             return self.master().search(args.get("query", ""), args.get("filter_on", "id"))
         if tool == "get_trades":
             return self.trades()
+        if tool == "get_gtts":
+            return self.gtts()
+        if tool == "get_basket_margins" and hasattr(self, "basket_margins"):
+            return self.basket_margins(list(args.get("orders") or []))
+        if tool == "place_gtt_order":
+            return self.place_gtt(args)
+        if tool == "delete_gtt_order":
+            return self.delete_gtt(args.get("trigger_id"))
+        if tool == "modify_gtt_order":
+            args = dict(args)
+            return self.modify_gtt(args.pop("trigger_id", None), args)
         if tool == "get_historical_data":
             raise KiteError("Use candles() with a Kite instrument name for this broker.")
         simple = {"get_profile": self.profile, "get_margins": self.margins, "get_holdings": self.holdings,
@@ -380,13 +434,16 @@ class RestBroker:
         return self._native_trades()
 
     def gtts(self) -> list:
-        return []
+        return self.local_gtt.rows()
 
     def place_gtt(self, args: dict):
-        raise KiteError(f"GTT orders are not supported for {self.label} in TradeSetu yet.")
+        return self.local_gtt.place(args)
 
     def delete_gtt(self, trigger_id):
-        raise KiteError(f"GTT orders are not supported for {self.label} in TradeSetu yet.")
+        return self.local_gtt.delete(trigger_id)
+
+    def modify_gtt(self, trigger_id, args: dict):
+        return self.local_gtt.modify(trigger_id, args)
 
     def ltp(self, instruments: list[str]) -> dict[str, float]:
         if not instruments:

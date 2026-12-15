@@ -79,6 +79,9 @@ SETTING_WORDS = {
     "unit": ("In", "text"), "stop_loss": ("Stoploss", "num"), "target": ("Target", "num"), "trail_every": ("Trail every", "num"),
     "trail_by": ("Trail by", "num"), "cost_after": ("Stoploss to cost after", "num"), "reentry": ("Re-entries after a stoploss", "num"),
     "reentry_mode": ("Re-enter", "text"), "stop_after": ("Stoploss after a step", "text"),
+    "entry_time": ("Entry time", "text"), "exit_time": ("Exit time", "text"), "weekdays": ("Enter on", "text"),
+    "dte": ("Days to expiry at entry (0 = expiry day)", "text"), "min_days": ("Enter only if expiry is at least (days)", "num"),
+    "exit_days_before": ("Exit this many days before expiry", "num"), "skew": ("Volatility skew", "num"),
 }
 
 

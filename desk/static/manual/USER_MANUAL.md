@@ -87,6 +87,7 @@ The screenshots use sample data, not real prices.
 ## What's new (15 December 2026)
 
 - **Buy today, sell tomorrow (BTST) and sell today, buy tomorrow (STBT)** with your own entry and exit times: stocks (delivery), index and stock futures, and any option strategy (iron condor, butterfly, straddle, your own legs) on an index or an F&O stock. Backtest, paper and live. *(tested on practice data only)* See [Buy today, sell tomorrow](#buy-today-sell-tomorrow-btst--stbt).
+- **Days to expiry at entry** for option strategy backtests and F&O algos: tick 1 2 3 4 to skip expiry day whichever weekday the expiry falls on (SENSEX weeklies moved from Friday to Tuesday to Thursday; ticking weekdays alone gets old years wrong). The Excel **Settings** sheet now lists the entry and exit times, weekdays and days to expiry the option backtest ran with. SENSEX and other BSE option backtests always use modelled prices: real prices are stored for NSE only. *(tested on practice data only)* See [Run (backtest)](#run-backtest).
 
 ## What's new (11 to 14 December 2026)
 
@@ -1755,6 +1756,10 @@ The model prices every leg with Black-Scholes at one volatility. For figures on 
 |---|---|
 | **Intraday** | On the ticked weekdays, open at the **entry time** on 1, 2, 3, 4, 5, 15 or 30-minute candles and close at the **exit time** (or at expiry on expiry day). |
 | **Positional** | Day candles: open on the ticked weekdays at the open, close **N trading days before expiry** (holidays in Settings left out, as the algo counts them) or settle at expiry (intrinsic value). |
+**Days to expiry at entry** (intraday, enter today exit tomorrow, positional): trading days left to the nearest expiry, holidays left out; **0** is expiry day and **7+** is 7 or more. All ticked means any day. It works together with the weekdays: both must allow the day. Example: a SENSEX "DTE 1-4" strategy ticks 1, 2, 3 and 4, so it never opens on expiry day, whether that was Friday (until 2024), Tuesday (January to August 2025) or Thursday (from September 2025). The F&O algo form has the same boxes, counted to the nearest listed expiry; when the contract list cannot be read, the algo does not open that day.
+
+**Model prices.** Without stored real prices, every premium comes from Black-Scholes on India VIX, with the same volatility at entry and exit. Real option prices usually sit above the moves that follow, and that gap is what option selling earns, so the model shows short-option strategies (especially overnight) worse than real prices would. Use a model run to compare settings, not to forecast. SENSEX and BANKEX are always modelled: the stored real prices are NSE's.
+
 | **On a strategy's signal** | For directional strategies only (spreads, back spreads, diagonals, protective put, covered call, collar, synthetics). Bullish ones open while the chosen strategy is long and bearish ones while it is out. Rolled at expiry. |
 
 **Exit rules for each leg** uses the [exit rules box](#exit-rules-stoploss-target-trailing-re-entry) on each leg's premium. **Apply to** chooses *Sold legs*, *Bought legs* or *Every leg*.
@@ -2340,6 +2345,8 @@ With either premium choice the ticket shows where the stoploss and target land a
 - **Exit & flip** closes the last trade and at once opens the same size the other way: a CE becomes a PE and a PE a CE (bought stays bought, sold stays sold); a future or share you bought is sold. Your limits are checked first: if the new trade would be refused, nothing is done and the trade stays open.
 
 **Buy or sell when the index reaches a level.** Choose **What** (Buy CE, Buy PE, Sell CE, Sell PE, Buy future, Sell future), the level (type it, or **Pick on chart** and click the chart), the **Strike** (*ATM then*, the at-the-money strike when the level is reached, or *the strike picked now*), **Lots**, **Most I'll pay** (an ask above it is not bought) and **Confirm on** (*first touch*, or a *1-minute close* past the level). Press **Add**. The desk watches every price and places the order once. Waiting levels end at the square-off time. For these orders set the stoploss and target in index points or premium points: the contract is known only when the level is reached.
+
+**Likely premium at a price.** Move the cursor over the chart: a small box shows what your CE and PE would likely cost if the index (or the future, when the chart shows it) were at that price: for example *If NIFTY 50 is 25,900 (+80): 25,900 CE ≈ ₹112 (₹104–121)*. The strike is the one each box would trade there (with **Follow ATM**, the ATM strike at that price plus your offset). While more than an hour of trading is left it also shows the price *in 1 hr*, because waiting for a level costs time value, most of all near expiry. A level typed under **Buy or sell when the index reaches a level** gets the same estimate below the form. It is an **estimate, not a quote**: it reads each strike's implied volatility from the option chain's current prices and counts time to expiry in trading sessions, not calendar days. The range in brackets is there because volatility moves with the price (on a sharp rally call premiums often stay cheaper than the estimate, on a sharp fall put premiums dearer). Use it to choose a strike and a sensible **Most I'll pay**, not as the order price; the order itself still goes at the real ask when the level is reached.
 
 **Limits (Pro Scalper → Settings)**
 

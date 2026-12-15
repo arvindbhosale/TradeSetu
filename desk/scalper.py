@@ -33,6 +33,7 @@ import math
 import threading
 import time
 import uuid
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import market
@@ -85,6 +86,17 @@ _LIMITS = {
     "reprice_ms": (300, 10_000), "reprice_times": (0, 10), "max_spread_pct": (0, 50), "freeze_override": (0, 100_000),
 }
 
+
+
+def _sessions_after(first: str, last: str) -> int:
+    """Trading sessions after day ``first`` up to and including day ``last`` (YYYY-MM-DD): 0 on expiry day, 1 the
+    day before. Weekends and the holidays in Settings are left out. The browser's likely-premium estimate counts
+    time to expiry in these sessions (a trading-day clock), not in calendar days."""
+    day, end, count = datetime.strptime(first, "%Y-%m-%d"), datetime.strptime(last, "%Y-%m-%d"), 0
+    while day < end and count < 400:
+        day += timedelta(days=1)
+        count += market.is_trading_day(day.replace(hour=12, tzinfo=market.IST))
+    return count
 
 class ScalperError(ValueError):
     pass
@@ -277,7 +289,9 @@ class Scalper:
         lot = next((r["lot_size"] for r in options), 1)
         future_view = self._contract_view(future) if future else None
         self._attach_quotes(out_rows, future_view)
+        now = self.desk._now()
         return {"underlying": name.strip().upper(), "spot_key": spot_key, "spot": spot, "expiry": expiry,
+                "sessions_left": _sessions_after(today, expiry), "today_trading": market.is_trading_day(now),
                 "expiries": expiries[:8], "step": step, "atm": atm, "lot_size": lot,
                 "freeze": self.freeze_of(options[0]), "rows": out_rows,
                 "future": future_view,
