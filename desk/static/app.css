@@ -100,7 +100,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.primary:hover { filter: brightness(1.08); }
 button.danger { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 600; }
 button:disabled { opacity: .5; cursor: not-allowed; }
-fieldset { border: 1px solid var(--line); border-radius: 10px; margin: 10px 0; padding: 8px 12px; } legend { font-size: 12px; font-weight: 500; color: var(--text2); padding: 0 4px; }
+fieldset { border: 1px solid var(--line); border-radius: 10px; margin: 10px 0; padding: 8px 12px; } fieldset.plain { border: 0; margin: 0; padding: 0; min-width: 0; } legend { font-size: 12px; font-weight: 500; color: var(--text2); padding: 0 4px; }
 .error { background: var(--bad-bg); border-radius: 10px; padding: 10px 12px; margin-top: 8px; white-space: pre-wrap; }
 .warnbox { background: var(--warn-bg); color: var(--warn-ink); border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
 .okbox { background: var(--good-bg); border-radius: 10px; padding: 10px 12px; margin: 8px 0; }

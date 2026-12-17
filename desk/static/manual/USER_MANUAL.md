@@ -6,6 +6,7 @@ The screenshots use sample data, not real prices.
 
 ## Contents
 
+- [What's new (17 December 2026)](#whats-new-17-december-2026)
 - [What's new (11 to 14 December 2026)](#whats-new-11-to-14-december-2026)
 - [What's new (20 November to 10 December 2026)](#whats-new-20-november-to-10-december-2026)
 1. [Read this first](#1-read-this-first)
@@ -83,6 +84,10 @@ The screenshots use sample data, not real prices.
 14. [Words used in this manual](#14-words-used-in-this-manual)
 
 ---
+
+## What's new (17 December 2026)
+
+- **Option Simulator** (left menu): open an index option chain at any past day and minute, buy and sell from it, then move the clock (1 minute to a day at a time, or Auto run) and watch the prices, P&L and payoff change. Legs in several expiries, close some lots, payoff at expiry and on a target date, change IV and index level, ±1σ/2σ, Greeks, P&L over time, saved simulations. Real 1-minute NIFTY and SENSEX prices can be downloaded once; everything else is priced from the index (marked model). No order is ever sent. See [Option Simulator](#option-simulator-practise-option-trades-on-past-days).
 
 ## What's new (15 December 2026)
 
@@ -1806,6 +1811,27 @@ Things to know:
 python -m desk.chainhistory import --from 2016-01-01 --underlyings NIFTY,BANKNIFTY,FINNIFTY
 python -m desk.chainhistory status
 ```
+
+
+#### Option Simulator: practise option trades on past days
+
+Left menu → **Option Simulator**. It shows the option chain of an index (NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, SENSEX, BANKEX) at a past minute, and lets you trade it as if it were that minute. Nothing is sent to your broker.
+
+1. Pick the index, the day and the time (hour and minute). Weekends and holidays go back to the last close.
+2. Move the clock with **« Day**, **Start** (09:15), **−2h … −1m**, **1m+ … 2h+**, **Close** (15:29) and **Day »**. **Auto run** steps on by itself (1, 5 or 15 minutes a step) until the close.
+3. In the chain, pick an expiry at the top (NW = nearest weekly, CM = this month, NM = next month, with days to expiry), choose ATM from Spot, Futures or Synthetic futures, and press **B** (buy) or **S** (sell) next to a call or put. Each press adds a lot at that minute's price. **+ Futures** adds a futures leg.
+4. **Positions**: tick a leg off to leave it out, swap Buy/Sell, change lots, expiry or entry price. **Lots exit** closes some lots at the price now and keeps that profit or loss as booked. A leg added at a later time shows in grey when you move the clock back before it.
+5. **Payoff**: the solid line is profit and loss at the nearest expiry, the dashed line on the **Target on** date and time. **Change IV** adds or takes volatility points, **Change spot** shows the P&L at another index level. The dotted lines are 1 and 2 standard deviations of the expected move. Above the chart: estimated margin, P&L, maximum profit and loss, risk : reward, chance of profit, net credit or debit, breakevens.
+6. **P&L over time** draws the position's P&L from the first entry to now. **OI by strike** shows call and put open interest (needs the 1-minute history). **Greeks** and **Target P&L** are below the positions.
+7. **Save** keeps the positions, time and notes; **Saved** opens them again.
+
+**Where the prices come from** (each price says which):
+
+- **real**: the 1-minute history. Press **History data**, tick NIFTY and SENSEX years and **Download**. This is a free set shared on GitHub (nearest weekly expiry, at the money ± 10 strikes, with IV and OI; NIFTY from November 2021, SENSEX from January 2024, about 150 MB a year to download and 50 MB on disk). It has a few missing minutes.
+- **Kite**: contracts Kite still lists, when you are logged in.
+- **model**: everything else (other strikes, monthly and far expiries, other indices, days without history). Worked out from the index level at that minute with the volatility the real prices show at that minute, else India VIX's previous close. Model prices have no real skew, no volatility crush after events and no spread, so treat them as a guide, not as what you would have paid.
+
+Lot size and margin use today's rules; change **Lot size** for older days (index lot sizes have changed several times).
 
 
 #### Every strategy: legs, payoff and when to use it

@@ -131,6 +131,7 @@ from .scanner import Scanner
 from .scripthost import EXAMPLE as SCRIPT_EXAMPLE, ScriptError, ScriptHost
 from .sectors import Sectors
 from .settings import Settings, home
+from .simulator import SimHistory, SimStore, Simulator
 from .stockinfo import stock_view
 from .structwatch import StructureWatch
 from .supervisor import Supervisor
@@ -243,6 +244,14 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                                  client=NseClient(get_json=offline_json, download=lambda url: (_ for _ in ()).throw(OSError("offline")))
                                  if fetch is not None else None, now=lambda: market.now_ist().replace(tzinfo=None))
     chain_recorder = Recorder(chain_history, kite, derivatives, settings)    # own thread: started by desk.app
+    sim_history = SimHistory(desk.ledger.path.parent / "sim_history.db",
+                             opener=(lambda url: (_ for _ in ()).throw(OSError("offline"))) if fetch is not None else None,
+                             now=lambda: market.now_ist().replace(tzinfo=None))
+    sim_saved = SimStore(desk.ledger.path.parent / "simulations.json")
+    simulator = Simulator(sim_history, chain_history, kite, derivatives,
+                          spot_source=lambda und, day: _sim_spot(kite, fetch, und, day),
+                          vix=lambda day: _sim_vix(fetch, day), holidays=lambda: frozenset(market.HOLIDAYS),
+                          now=lambda: pd_now_ist(), margin_pct=12.0)
     app_oi_map = OIMap(kite, derivatives, chain_history)
     app_liq_map = LiquidationMap(get=offline_json)
     algos.extra_live.append(fno_algos.live_names)
@@ -391,6 +400,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     app.state.ticker = ticker
     app.state.derivatives = derivatives
     app.state.oi_map = app_oi_map
+    app.state.sim_history, app.state.simulator = sim_history, simulator
     app.state.liq_map = app_liq_map
     app.state.order_flow = order_flow
     app.state.tools = tools
@@ -3435,6 +3445,69 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     def tool_radar():
         return finite(tools.radar())
 
+    # ---- Option simulator: a past minute's option chain, positions built from it, their payoff (no orders)
+
+    @app.get("/api/sim/chain")
+    def sim_chain(underlying: str = "NIFTY", at: str = "", step: str = "", expiry: str | None = None,
+                  width: int = 15, atm: str = "spot"):
+        if not at:
+            at = pd_now_ist().strftime("%Y-%m-%dT%H:%M")
+        return simulator.chain(underlying, at, step, expiry or None, width, atm)
+
+    @app.post("/api/sim/analyse")
+    def sim_analyse(payload: dict):
+        payload = body_of(payload)
+        return simulator.analyse(str(payload.get("underlying", "NIFTY")), payload.get("at"), payload.get("legs") or [],
+                                 payload.get("target_at") or None, _number(payload, "iv_change", 0),
+                                 _number(payload, "spot_change", 0), int(_number(payload, "lot_size", 0)) or None,
+                                 int(_number(payload, "multiplier", 1)))
+
+    @app.post("/api/sim/mtm")
+    def sim_mtm(payload: dict):
+        payload = body_of(payload)
+        return simulator.mtm(str(payload.get("underlying", "NIFTY")), payload.get("at"), payload.get("legs") or [],
+                             int(_number(payload, "lot_size", 0)) or None, int(_number(payload, "multiplier", 1)))
+
+    @app.get("/api/sim/saved")
+    def sim_saved_list():
+        return {"items": sim_saved.all()}
+
+    @app.post("/api/sim/saved")
+    def sim_saved_add(payload: dict):
+        return sim_saved.save(body_of(payload))
+
+    @app.delete("/api/sim/saved/{item_id}")
+    def sim_saved_delete(item_id: str):
+        if not sim_saved.delete(item_id):
+            raise HTTPException(404, "No saved simulation with that id.")
+        return {"deleted": item_id}
+
+    @app.get("/api/sim/history")
+    def sim_history_status():
+        return sim_history.status()
+
+    @app.post("/api/sim/history/import")
+    def sim_history_import(payload: dict):
+        from . import optstrat
+        from .simulator import DATA_YEARS
+        payload = body_of(payload)
+        underlyings = payload.get("underlyings") or ["NIFTY"]
+        years = payload.get("years") or []
+        if not isinstance(underlyings, list) or not underlyings or not set(underlyings) <= set(DATA_YEARS):
+            raise ValueError(f"underlyings must be some of {', '.join(DATA_YEARS)}")
+        allowed = sorted({y for u in underlyings for y in DATA_YEARS[u]})
+        if not isinstance(years, list) or not years or not all(isinstance(y, int) and y in allowed for y in years):
+            raise ValueError(f"years must be some of {', '.join(map(str, allowed))}")
+        import pandas as pd
+        holidays = frozenset(market.HOLIDAYS)
+        return sim_history.start_import(sorted(set(years)), underlyings, lambda und, day: optstrat.expiry_after(
+            und, pd.Timestamp(day), "weekly", 0.0, holidays).date())
+
+    @app.post("/api/sim/history/stop")
+    def sim_history_stop():
+        sim_history.stop()
+        return sim_history.job
+
     @app.get("/api/tools/oimap/underlyings")
     def oimap_underlyings():
         """Indices and F&O stocks the OI map can show, with expiries for the indices (a stock's come with its map)."""
@@ -4834,6 +4907,54 @@ def pd_ts(day: str):
 
 
 _PERIOD_WORDS = {"7d": "the last 7 days", "60d": "the last 60 days", "730d": "the last 2 years"}
+
+
+def pd_now_ist():
+    import pandas as pd
+    return pd.Timestamp(market.now_ist().replace(tzinfo=None))
+
+
+def _sim_spot(kite, fetch, underlying: str, day):
+    """One day's index minute candles for the option simulator: Kite (years back), else Yahoo (recent days only)."""
+    import pandas as pd
+
+    from . import options as opt
+    frame, label = None, ""
+    if kite.connected:
+        with contextlib.suppress(KiteError, data.NoData):
+            frame, label = _kite_range_raw(kite, opt.SPOT[underlying], "1m", str(day), str(day)), "Kite"
+    if (frame is None or frame.empty) and underlying in opt.YAHOO_SPOT:
+        for interval in ("1m", "5m"):
+            with contextlib.suppress(data.NoData, KeyError, ValueError):
+                frame, label = data.bars_for(opt.YAHOO_SPOT[underlying], interval, str(day), str(day), fetch=fetch), "Yahoo"
+                if frame is not None and not frame.empty:
+                    break
+    if frame is None or frame.empty:
+        return None, ""
+    if frame.index.tz is not None:
+        frame = frame.tz_convert("Asia/Kolkata").tz_localize(None)
+    return frame[frame.index.normalize() == pd.Timestamp(day)], label
+
+
+_SIM_VIX: dict = {}
+
+
+def _sim_vix(fetch, day):
+    """India VIX's close on the trading day before ``day``, as a fraction. The series is read at most every 10
+    minutes (a failed read too, so a blocked feed does not slow every step of the clock)."""
+    import pandas as pd
+    hit = _SIM_VIX.get(id(fetch))
+    if hit is None or time.time() - hit[0] > 600:
+        try:
+            closes = data.history("^INDIAVIX", fetch=fetch)["Close"]
+        except (data.NoData, KeyError):
+            closes = None
+        hit = _SIM_VIX[id(fetch)] = (time.time(), closes)
+    closes = hit[1]
+    if closes is None:
+        return None
+    before = closes[closes.index < pd.Timestamp(day)]
+    return float(before.iloc[-1]) / 100 if len(before) else None
 
 
 def _kite_range_raw(kite, instrument: str, interval: str, start: str, end: str, continuous: bool = False):
