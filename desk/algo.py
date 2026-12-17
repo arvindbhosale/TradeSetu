@@ -103,7 +103,6 @@ JOB_NAMES = {                               # the engines the server drives from
     "DeltaAlgos.tick": "Crypto algos (Delta Exchange)",
     "Desk.close_paper_mcx": "Paper MCX square-off",
     "create_app.<locals>.settle_paper_options": "Paper option expiry settlement",
-    "Recorder.tick": "Option chain recorder",
     "ChartOrders.tick": "Chart orders (stoploss and target)",
     "StructureWatch.tick": "Market structure scanner",
     "ScriptHost.tick": "Python scripts (schedule)",

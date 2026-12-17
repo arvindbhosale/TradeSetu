@@ -243,8 +243,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     chain_history = ChainHistory(desk.ledger.path.parent / "option_history.db",
                                  client=NseClient(get_json=offline_json, download=lambda url: (_ for _ in ()).throw(OSError("offline")))
                                  if fetch is not None else None, now=lambda: market.now_ist().replace(tzinfo=None))
-    chain_recorder = Recorder(chain_history, kite, derivatives, settings)
-    algos.extra_ticks.append(chain_recorder.tick)
+    chain_recorder = Recorder(chain_history, kite, derivatives, settings)    # own thread: started by desk.app
     sim_history = SimHistory(desk.ledger.path.parent / "sim_history.db",
                              opener=(lambda url: (_ for _ in ()).throw(OSError("offline"))) if fetch is not None else None,
                              now=lambda: market.now_ist().replace(tzinfo=None))
@@ -395,7 +394,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
 
     app = FastAPI(title=APP_NAME, docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
     app.state.token, app.state.settings, app.state.kite, app.state.desk = token, settings, kite, desk
-    app.state.chain_history = chain_history
+    app.state.chain_history, app.state.chain_recorder = chain_history, chain_recorder
     app.state.algos, app.state.auth, app.state.scanner = algos, auth, scanner
     app.state.sectors, app.state.indices, app.state.fundamentals = sectors, indices, fundamentals
     app.state.ticker = ticker
@@ -4357,13 +4356,34 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             text += " The NSE bhavcopy has one price a day, so intraday entries need the live chain recorder."
         return text
 
+    from .options import SPOT as opt_spot
+
     @app.get("/api/options/history")
     def option_history_status():
         cfg = settings.all()
         return {**chain_history.status(), "recorder": {"underlyings": cfg["chain_recorder"],
                                                        "minutes": cfg["chain_recorder_minutes"],
+                                                       "keep_days": cfg["chain_recorder_keep_days"],
+                                                       "state": chain_recorder.state,
                                                        "last": chain_recorder.last},
-                "choices": list(HISTORY_UNDERLYINGS), "defaults": list(HISTORY_DEFAULT), "proxy": bool(nse_proxy())}
+                "choices": list(HISTORY_UNDERLYINGS), "defaults": list(HISTORY_DEFAULT), "proxy": bool(nse_proxy()),
+                "spots": list(opt_spot)}
+
+    @app.get("/api/options/history/minutes.csv")
+    def option_history_minutes(underlying: str = "NIFTY", day: str = ""):
+        """One day's saved minute option prices of one index, as CSV."""
+        from . import options as opt, taxreport as tax
+        underlying = underlying.upper()
+        if underlying not in opt.SPOT:
+            raise ValueError(f"underlying must be one of {', '.join(opt.SPOT)}")
+        when = datetime.strptime(date_of(day or market.now_ist().strftime("%Y-%m-%d"), "Day"), "%Y-%m-%d").date()
+        rows = chain_history.snapshot_rows(underlying, when)
+        if not rows:
+            raise ValueError(f"No option prices of {underlying} were saved on {when:%d %b %Y}.")
+        fields = ["time", "expiry", "strike", "type", "price", "bid", "ask", "oi", "volume", "iv", "index"]
+        name = f"tradesetu-option-prices-{underlying}-{when:%Y-%m-%d}.csv"
+        return Response(tax.to_csv(rows, fields), media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     @app.post("/api/options/history/import")
     def option_history_import(payload: dict):

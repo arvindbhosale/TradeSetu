@@ -932,12 +932,19 @@
           <button type="button" id="sbt-history-stop" hidden>Stop</button>
         </div>
         <p class="hint">One file a trading day, about a second each: 5 years is about 1,250 files and 40 minutes. Days already stored are skipped, so you can stop and continue later. NSE refuses many cloud servers; on a server set DESK_EXCHANGE_PROXY (see the user manual).</p>
+        <h4>Save option prices while your broker is connected</h4>
         <div class="row">
-          <label>Record the live chain of <input id="sbt-rec-under" placeholder="NIFTY" size="22"></label>
-          <label>every (minutes) <input id="sbt-rec-min" type="number" min="1" max="60" value="5"></label>
+          <fieldset class="days" id="sbt-rec-under"><legend>Indices (up to 4; none = off)</legend></fieldset>
+          <label>Every (minutes) <input id="sbt-rec-min" type="number" min="1" max="60" value="1"></label>
+          <label>Keep for (days, 0 = always) <input id="sbt-rec-keep" type="number" min="0" max="3650" value="0"></label>
           <button type="button" id="sbt-rec-save">Save</button>
         </div>
         <p class="hint" id="sbt-rec-status"></p>
+        <div class="row">
+          <label>Download saved prices of <select id="sbt-rec-dl-under"></select></label>
+          <label>on <input id="sbt-rec-dl-day" type="date"></label>
+          <button type="button" id="sbt-rec-dl">Download CSV</button>
+        </div>
         <div id="sbt-history-error" class="error" hidden></div>
       </details>
       <form id="form-sbt">

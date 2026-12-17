@@ -257,7 +257,22 @@ def test_api_reports_history_and_the_backtest_note(tmp_path, monkeypatch):
     app = create_app(settings=Settings(tmp_path / "settings.json"), token="t", fetch=fetch)
     with TestClient(app, headers={"X-Desk-Token": "t"}) as client:
         out = client.get("/api/options/history").json()
-        assert out["underlyings"] == [] and out["recorder"]["underlyings"] == ["NIFTY"] and "NIFTY" in out["choices"]
+        rec = out["recorder"]
+        assert out["underlyings"] == [] and rec["underlyings"] == ["NIFTY", "BANKNIFTY", "SENSEX"] and "NIFTY" in out["choices"]
+        assert rec["minutes"] == 1 and rec["keep_days"] == 0 and "SENSEX" in out["spots"]
+        assert client.get("/api/options/history/minutes.csv?underlying=NIFTY&day=2026-11-23").status_code == 400
+        assert client.get("/api/options/history/minutes.csv?underlying=XYZ&day=2026-11-23").status_code == 400
+        when = datetime(2026, 11, 23, 10, 1)
+        app.state.chain_history.record("NIFTY", when, "2026-11-24", {"spot": 24010.0, "rows": [
+            {"strike": 24000.0, "CE": {"ltp": 120.5, "bid": 120.0, "ask": 121.0, "oi": 10, "volume": 5, "iv": 12.5},
+             "PE": {"ltp": 95.0}}]})
+        csv_out = client.get("/api/options/history/minutes.csv?underlying=nifty&day=2026-11-23")
+        assert csv_out.status_code == 200 and "NIFTY-2026-11-23.csv" in csv_out.headers["content-disposition"]
+        lines = csv_out.text.strip().splitlines()
+        assert lines[0] == "time,expiry,strike,type,price,bid,ask,oi,volume,iv,index" and len(lines) == 3
+        assert lines[1].startswith("2026-11-23 10:01,2026-11-24,24000") and ",CE,120.5,120.0,121.0,10,5,12.5,24010.0" in lines[1]
+        assert client.put("/api/settings", json={"chain_recorder_keep_days": -1}).status_code == 400
+        assert client.put("/api/settings", json={"chain_recorder_keep_days": 30}).json()["settings"]["chain_recorder_keep_days"] == 30
         assert client.post("/api/options/history/import", json={"start": "2024-01-01", "end": "2023-01-01"}).status_code == 400
         changed = client.put("/api/settings", json={"chain_recorder": "nifty, banknifty", "chain_recorder_minutes": 3}).json()
         assert changed["settings"]["chain_recorder"] == ["NIFTY", "BANKNIFTY"]
@@ -272,3 +287,87 @@ def test_api_reports_history_and_the_backtest_note(tmp_path, monkeypatch):
         assert "from NSE traded prices" in r["data_note"] and r["pricing"]["traded"] > 0, r.get("data_note")
         r = client.post("/api/backtest/structure", json={**body, "premiums": "model"}).json()
         assert "as you chose" in r["data_note"] and r["pricing"] is None
+
+
+class MonthlyDerivatives:
+    def contracts(self, underlying):
+        out = []
+        for expiry in ("2026-12-01", "2026-12-08", "2026-12-15", "2026-12-29", "2027-01-26"):
+            for k in range(23000, 25001, 50):
+                for t in ("CE", "PE"):
+                    out.append({"exchange": "NFO", "tradingsymbol": f"NIFTY{expiry}{k}{t}", "expiry": expiry,
+                                "strike": float(k), "type": t, "lot_size": 65})
+        return out
+
+
+def test_recorder_every_minute_adds_the_monthly_expiry_and_keeps_going_when_one_index_fails(tmp_path):
+    from desk import market
+    clock = {"now": datetime(2026, 12, 1, 9, 15, 4, tzinfo=market.IST)}
+    store = ChainHistory(tmp_path / "h.db")
+    kite = FakeKite()
+    real_quotes = kite.quotes
+
+    def quotes(names):
+        if any("BANK" in n for n in names):
+            raise RuntimeError("rate limited")
+        return real_quotes(names)
+
+    class Derivs(MonthlyDerivatives):
+        def contracts(self, underlying):
+            rows = super().contracts(underlying)
+            return [{**r, "tradingsymbol": r["tradingsymbol"].replace("NIFTY", underlying)} for r in rows]
+
+    kite.quotes = quotes
+    recorder = Recorder(store, kite, Derivs(), FakeSettings(chain_recorder=["BANKNIFTY", "NIFTY"], chain_recorder_minutes=1),
+                        now=lambda: clock["now"])
+    assert recorder.expiries(MonthlyDerivatives().contracts("NIFTY"), "2026-12-01") == ["2026-12-01", "2026-12-08", "2026-12-29"]
+    recorder.tick()
+    assert recorder.state == "recording"
+    assert "rate limited" in recorder.last["BANKNIFTY"]["error"] and recorder.last["BANKNIFTY"]["rows"] == 0
+    assert recorder.last["NIFTY"]["rows"] == 3 * 41 * 2 and recorder.last["NIFTY"]["at"] == "2026-12-01 09:15"
+    clock["now"] += timedelta(seconds=50)                                          # 09:15:54, same minute
+    recorder.tick()
+    assert kite.calls == 1
+    clock["now"] += timedelta(seconds=10)                                          # 09:16:04, next minute
+    recorder.tick()
+    assert kite.calls == 2 and recorder.last["NIFTY"]["at"] == "2026-12-01 09:16"
+    assert store.snapshot("NIFTY", datetime(2026, 12, 1, 9, 16), date(2026, 12, 29), 24000.0, "CE") is not None
+    kite.connected = False
+    clock["now"] += timedelta(minutes=1)
+    recorder.tick()
+    assert recorder.state == "no-broker" and kite.calls == 2
+
+
+def test_recorder_drops_old_days_once_after_the_close(tmp_path):
+    from desk import market
+    store = ChainHistory(tmp_path / "h.db")
+    chain = {"spot": 24010.0, "rows": [{"strike": 24000.0, "CE": {"ltp": 100.0}, "PE": {"ltp": 90.0}}]}
+    store.record("NIFTY", datetime(2026, 11, 2, 10, 0), "2026-11-04", chain)
+    store.record("NIFTY", datetime(2026, 11, 30, 10, 0), "2026-12-01", chain)
+    clock = {"now": datetime(2026, 12, 1, 16, 0, tzinfo=market.IST)}
+    settings = FakeSettings(chain_recorder=["NIFTY"], chain_recorder_minutes=1, chain_recorder_keep_days=0)
+    recorder = Recorder(store, FakeKite(), FakeDerivatives(), settings, now=lambda: clock["now"])
+    recorder.tick()
+    assert recorder.state == "closed" and len(store.snapshot_rows("NIFTY", date(2026, 11, 2))) == 2   # 0 = keep always
+    settings["chain_recorder_keep_days"] = 10
+    recorder.tick()
+    assert store.snapshot_rows("NIFTY", date(2026, 11, 2)) == [] and len(store.snapshot_rows("NIFTY", date(2026, 11, 30))) == 2
+    rows = store.snapshot_rows("NIFTY", date(2026, 11, 30))
+    assert rows[0] == {"time": "2026-11-30 10:00", "expiry": "2026-12-01", "strike": 24000.0, "type": "CE", "price": 100.0,
+                       "bid": 0.0, "ask": 0.0, "oi": 0, "volume": 0, "iv": None, "index": 24010.0}
+
+
+def test_recorder_runs_on_its_own_thread(tmp_path):
+    import time
+    store = ChainHistory(tmp_path / "h.db")
+    recorder = Recorder(store, FakeKite(), FakeDerivatives(), FakeSettings(chain_recorder=[]))
+    recorder.POLL_SECONDS = 0.01
+    recorder.start()
+    try:
+        for _ in range(200):
+            if recorder.state == "off":
+                break
+            time.sleep(0.01)
+        assert recorder.state == "off" and recorder._thread.name == "desk-option-recorder"
+    finally:
+        recorder.stop()
