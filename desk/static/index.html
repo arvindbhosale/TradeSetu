@@ -675,10 +675,10 @@
       <div class="rulegroup"><h3>Buy when</h3><div id="rules-entry"></div></div>
       <div class="rulegroup"><h3>Sell when</h3><div id="rules-exit"></div></div>
       <label class="check"><input type="checkbox" id="strategy-shorts"> Also Sell short (intraday stock trades, futures, index options as puts, crypto)</label>
-      <div id="short-sides" hidden>
+      <fieldset id="short-sides" class="plain" hidden disabled>
         <div class="rulegroup"><h3>Sell short when</h3><div id="rules-short-entry"></div></div>
         <div class="rulegroup"><h3>Buy back when</h3><div id="rules-short-exit"></div></div>
-      </div>
+      </fieldset>
       <details id="strategy-plan" class="rulegroup"><summary><b>Entry, stoploss and target</b> (optional: enter at a level, stoploss at a level, target in R, limits a day)</summary>
         <div id="plan-host"></div></details>
       <p class="hint">Each side of a rule has <b>More</b>: read it on a bigger timeframe (its last finished candle only), some candles ago, or with maths (× a number, + a number, + ATR ×). Each rule can also be required on any of, or each of, the last N candles. <a href="/manual#strategy-builder-timeframes-levels-price-action-stoploss-and-target" target="_blank" rel="noopener">How to use the builder, with examples</a>.</p>
