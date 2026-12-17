@@ -4299,8 +4299,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     @app.get("/api/options/history/minutes.csv")
     def option_history_minutes(underlying: str = "NIFTY", day: str = ""):
         """One day's saved minute option prices of one index, as CSV."""
-        from . import options as opt
-        from . import taxreport as tax
+        from . import options as opt, taxreport as tax
         underlying = underlying.upper()
         if underlying not in opt.SPOT:
             raise ValueError(f"underlying must be one of {', '.join(opt.SPOT)}")
