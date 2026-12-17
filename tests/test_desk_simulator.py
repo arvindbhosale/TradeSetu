@@ -1,0 +1,179 @@
+"""Option simulator (desk/simulator.py): stored 1-minute history, the clock, the chain and positions."""
+
+import gzip
+import json
+from datetime import UTC, date, datetime, timedelta
+
+import pandas as pd
+import pytest
+
+from desk.simulator import SimHistory, SimStore, Simulator, check_legs, snap, step_moment
+
+NOW = pd.Timestamp("2026-12-17 16:00")
+DAY = date(2026, 1, 7)               # a Wednesday; the NIFTY weekly expires on Tuesday 13 Jan
+EXPIRY = date(2026, 1, 13)
+
+
+def epoch(day, hh, mm):
+    return int((datetime(day.year, day.month, day.day, hh, mm) - timedelta(hours=5, minutes=30)).replace(tzinfo=UTC).timestamp())
+
+
+def day_file(day=DAY, spot0=26000.0, spike_at=None):
+    """A rolling file: ATM-2..ATM+2 calls and puts, the index rising 1 point a minute, every minute 09:15-15:29."""
+    series = {}
+    for k in range(-2, 3):
+        for kind in ("CALL", "PUT"):
+            name = ("ATM" if k == 0 else f"ATM{k:+d}") + "_" + kind
+            col = {c: [] for c in ("timestamp", "open", "high", "low", "close", "strike", "spot", "iv", "oi", "volume")}
+            for m in range(375):
+                spot = spot0 + m
+                strike = round(spot0 / 50) * 50 + k * 50
+                intrinsic = max(spot - strike, 0) if kind == "CALL" else max(strike - spot, 0)
+                price = intrinsic + 80.0 - m * 0.1
+                if spike_at is not None and m == spike_at and k == 0 and kind == "CALL":
+                    price *= 5
+                col["timestamp"].append(epoch(day, 9, 15) + 60 * m)
+                for c in ("open", "high", "low", "close"):
+                    col[c].append(round(price, 2))
+                col["strike"].append(float(strike))
+                col["spot"].append(spot)
+                col["iv"].append(12.0)
+                col["oi"].append(1_000_000 + m * 100 + (k + 2) * 10)
+                col["volume"].append(1000)
+            series[name] = col
+    return gzip.compress(json.dumps({"index": "NIFTY", "from": str(day), "to": str(day), "series": series}).encode())
+
+
+@pytest.fixture
+def history(tmp_path):
+    h = SimHistory(tmp_path / "sim.db")
+    h.store("NIFTY", h.parse(day_file(spike_at=60), lambda d: EXPIRY))
+    return h
+
+
+@pytest.fixture
+def sim(history):
+    return Simulator(history, now=lambda: NOW, vix=lambda d: 0.12)
+
+
+def test_parse_store_and_minute_lookup_without_lookahead(history):
+    got = history.minute("NIFTY", DAY, EXPIRY, 1016)
+    # 10:16 shows the close of the 10:15 candle (minute 60 from the open), the spike there replaced by its neighbours.
+    call = got[(26000.0, "CE")]
+    assert call["hhmm"] == 1016 and call["price"] == pytest.approx(61 + 80 - 6.1, abs=0.01)   # the median of the spike and its neighbours
+    assert history.minute("NIFTY", DAY, EXPIRY, 915)[(26000.0, "CE")]["price"] == pytest.approx(80.0)
+    assert call["oi_open"] == 1_000_000 + 20 and call["oi"] > call["oi_open"]
+    assert history.spot_day("NIFTY", DAY)[0] == (915, 26000.0)
+    assert history.status()["stored"]["NIFTY"] == {"days": 1, "first": "2026-01-07", "last": "2026-01-07"}
+    assert history.expiry_on("NIFTY", DAY) == EXPIRY and not history.has_day("NIFTY", date(2026, 1, 8))
+
+
+def test_holiday_expiry_moves_to_the_last_stored_day(tmp_path):
+    h = SimHistory(tmp_path / "sim.db")
+    h.store("NIFTY", h.parse(day_file(), lambda d: date(2026, 1, 8)))
+    h.store("NIFTY", h.parse(day_file(day=date(2026, 1, 9)), lambda d: date(2026, 1, 15)))
+    h.fix_expiries("NIFTY")          # 8 Jan has no prices while a later day does: the 8th was a holiday
+    assert h.expiry_on("NIFTY", DAY) == DAY
+
+
+def test_clock_steps_stay_inside_the_session():
+    hol = frozenset({"2026-01-26"})
+    at = pd.Timestamp("2026-01-07 09:20")
+    assert step_moment(at, "-30m", hol, NOW) == pd.Timestamp("2026-01-07 09:15")
+    assert step_moment(at, "+2h", hol, NOW) == pd.Timestamp("2026-01-07 11:20")
+    assert step_moment(pd.Timestamp("2026-01-07 15:00"), "+2h", hol, NOW) == pd.Timestamp("2026-01-07 15:29")
+    assert step_moment(pd.Timestamp("2026-01-23 10:00"), "next_day", hol, NOW) == pd.Timestamp("2026-01-27 10:00")
+    assert step_moment(pd.Timestamp("2026-01-27 10:00"), "prev_day", hol, NOW) == pd.Timestamp("2026-01-23 10:00")
+    assert snap(pd.Timestamp("2026-01-10 12:00"), hol, NOW) == pd.Timestamp("2026-01-09 15:29")      # Saturday
+    assert snap(pd.Timestamp("2027-01-01 12:00"), hol, NOW) == pd.Timestamp("2026-12-17 15:29")      # never the future
+    with pytest.raises(ValueError):
+        step_moment(at, "+3h", hol, NOW)
+
+
+def test_chain_marks_real_and_model_prices(sim):
+    c = sim.chain("NIFTY", "2026-01-07T10:16", width=5)
+    assert c["spot"] == pytest.approx(26060.0) and c["expiry"] == "2026-01-13" and c["atm"] == 26050
+    by = {r["strike"]: r for r in c["rows"]}
+    assert by[26000.0]["CE"]["src"] == "real" and by[26300.0]["CE"]["src"] == "model"
+    assert by[26300.0]["CE"]["iv"] == pytest.approx(by[26100.0]["CE"]["iv"], abs=1)   # model uses the real smile's edge
+    assert c["oi_ce"] and c["pcr"] and c["max_pain"]
+    later = sim.chain("NIFTY", "2026-01-07T10:16", step="+5m", width=5)
+    assert later["at"] == "2026-01-07T10:21" and later["spot"] == pytest.approx(26065.0)
+    far = sim.chain("NIFTY", "2026-01-07T10:16", expiry="2026-01-27", width=5)
+    assert {x for r in far["rows"] for x in (r["CE"]["src"], r["PE"]["src"])} == {"model"}
+    assert "nearest expiry with real prices" in far["volatility"]
+
+
+def test_chain_without_any_index_price_says_how_to_get_one(sim):
+    with pytest.raises(ValueError, match="Log in to Kite"):
+        sim.chain("NIFTY", "2026-01-05T10:00")
+
+
+def legs(**more):
+    base = {"id": "a", "side": "B", "lots": 2, "kind": "CE", "strike": 26000, "expiry": "2026-01-13", "entry": 85.0,
+            "entry_at": "2026-01-07T09:20"}
+    return [{**base, **more}]
+
+
+def test_positions_pnl_exits_and_later_entries(sim):
+    r = sim.analyse("NIFTY", "2026-01-07T10:16", legs(), lot_size=65)
+    leg = r["legs"][0]
+    assert leg["src"] == "real" and leg["open"] == 2
+    assert r["pnl"] == pytest.approx((leg["ltp"] - 85.0) * 2 * 65, abs=0.05)
+    # The expiry curve of a long call: loss of the premium below the strike, rising one for one above it.
+    pay = {p["spot"]: p["expiry"] for p in r["payoff"]}
+    assert pay[26000.0] == pytest.approx(-85.0 * 130, abs=1)
+    assert r["breakevens"] == [pytest.approx(26085.0, abs=0.5)] and r["unlimited_profit"]
+    closed = sim.analyse("NIFTY", "2026-01-07T10:16", legs(exits=[{"lots": 1, "price": 100.0, "at": "2026-01-07T10:00"}]), lot_size=65)
+    assert closed["booked"] == pytest.approx(15.0 * 65) and closed["legs"][0]["open"] == 1
+    before = sim.analyse("NIFTY", "2026-01-07T09:18", legs(), lot_size=65)
+    assert before["pnl"] == 0 and not before["legs"][0]["entered"]
+    moved = sim.analyse("NIFTY", "2026-01-07T10:16", legs(), lot_size=65, iv_change=5, spot_change=100,
+                        target_at="2026-01-09T15:00")
+    assert moved["target_at"] == "2026-01-09T15:00" and moved["projected"] > r["pnl"]
+    assert [b["k"] for b in r["sigma"]] == [-2, -1, 1, 2] and r["greeks"]["total"]["delta"] > 0
+
+
+def test_mtm_runs_from_the_first_entry(sim):
+    out = sim.mtm("NIFTY", "2026-01-07T15:29", legs(), lot_size=65, points=50)
+    assert out["points"][0]["at"] == "2026-01-07T09:20" and out["points"][-1]["at"] == "2026-01-07T15:29"
+    assert len(out["points"]) <= 52
+
+
+def test_leg_checks():
+    with pytest.raises(ValueError, match="more lots closed"):
+        check_legs(legs(exits=[{"lots": 3, "price": 1, "at": "2026-01-07T10:00"}]))
+    with pytest.raises(ValueError, match="side must be"):
+        check_legs(legs(side="X"))
+    with pytest.raises(ValueError, match="expiry"):
+        check_legs(legs(expiry="soon"))
+
+
+def test_saved_simulations(tmp_path):
+    store = SimStore(tmp_path / "s.json")
+    with pytest.raises(ValueError):
+        store.save({"name": "", "legs": legs()})
+    item = store.save({"name": "Put ratio", "underlying": "nifty", "at": "2026-01-07T10:16", "legs": legs()})
+    assert store.all()[0]["underlying"] == "NIFTY" and store.delete(item["id"]) and not store.all()
+
+
+def test_api(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from desk.server import create_app
+    from desk.settings import Settings
+
+    app = create_app(settings=Settings(tmp_path / "settings.json"), token="t", fetch=lambda *a, **k: None)
+    app.state.sim_history.path = tmp_path / "sim.db"
+    app.state.sim_history.store("NIFTY", app.state.sim_history.parse(day_file(), lambda d: EXPIRY))
+    with TestClient(app, headers={"X-Desk-Token": "t"}) as client:
+        chain = client.get("/api/sim/chain?underlying=NIFTY&at=2026-01-07T10:16&width=5").json()
+        assert chain["spot"] == pytest.approx(26060.0)
+        out = client.post("/api/sim/analyse", json={"underlying": "NIFTY", "at": "2026-01-07T10:16", "legs": legs(), "lot_size": 65}).json()
+        assert out["legs"][0]["src"] == "real"
+        assert client.post("/api/sim/mtm", json={"underlying": "NIFTY", "at": "2026-01-07T11:00", "legs": legs()}).json()["points"]
+        saved = client.post("/api/sim/saved", json={"name": "x", "legs": legs()}).json()
+        assert client.get("/api/sim/saved").json()["items"][0]["id"] == saved["id"]
+        assert client.delete(f"/api/sim/saved/{saved['id']}").status_code == 200
+        assert client.post("/api/sim/history/import", json={"underlyings": ["SENSEX"], "years": [2021]}).status_code == 400
+        assert client.get("/api/sim/history").json()["stored"]["NIFTY"]["days"] == 1
