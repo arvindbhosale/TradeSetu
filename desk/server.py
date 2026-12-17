@@ -3032,6 +3032,14 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     def brokers_list():
         return {"brokers": broker_catalog(), "active": settings.get("broker")}
 
+    @app.get("/api/broker/calls")
+    def broker_calls():
+        """Today's requests to the broker by kind and by part of the desk, and any "too many requests" answers.
+        Only counted; nothing is held back. Also saved each minute to <home>/broker-calls/<day>.json."""
+        from . import callstats
+
+        return {**callstats.STATS.snapshot(), "active": settings.get("broker") or "kite"}
+
     def callback_url(request: Request) -> str:
         """Where a broker's sign-in page sends the browser back: the desk's public address when one is set."""
         base = (os.environ.get("DESK_PUBLIC_URL") or "").strip().rstrip("/") or str(request.base_url).rstrip("/")

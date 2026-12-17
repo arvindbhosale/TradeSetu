@@ -1824,6 +1824,38 @@
     applyMarkets();
   }));
 
+  // -- broker calls today (Settings) --------------------------------------------------------------
+  // Counts only: shows whether the desk comes near the broker's rate limits. Refreshed every 10 s while open.
+
+  const CALL_KINDS = { orders: "Orders", quotes: "Prices", candles: "Candles", account: "Account", other: "Other" };
+  let callsTimer = null;
+  async function loadCalls() {
+    showError("#calls-error", null);
+    try {
+      const d = await api("/broker/calls");
+      const brokers = new Set(d.rows.map((r) => r.broker));
+      const name = (r) => (brokers.size > 1 ? `${r.broker} · ` : "") + (CALL_KINDS[r.kind] || r.kind);
+      const at = (n, when) => (n ? `${n}${when ? ` at ${when}` : ""}` : "0");
+      $("#calls-kinds tbody").replaceChildren(...(d.rows.length ? d.rows.map((r) => h("tr", { class: r.limited ? "neg" : null },
+        h("td", { text: name(r), title: r.label }), h("td", { class: "num", text: r.today }),
+        h("td", { class: "num", text: r.last_minute }), h("td", { class: "num", text: at(r.peak_minute, r.peak_minute_at) }),
+        h("td", { class: "num", text: at(r.peak_second, r.peak_second_at) }), h("td", { class: "num", text: r.limited }),
+        h("td", { class: "num", text: r.failed }), h("td", { class: "num", text: `${r.avg_ms} ms` })))
+        : [h("tr", {}, h("td", { colspan: 8, text: "No calls to the broker yet today." }))]));
+      $("#calls-features tbody").replaceChildren(...d.features.map((f) => h("tr", {},
+        h("td", { text: (brokers.size > 1 ? `${f.broker} · ` : "") + f.feature }), h("td", { class: "num", text: f.calls }),
+        h("td", { text: Object.entries(f.kinds).map(([k, n]) => `${CALL_KINDS[k] || k} ${n}`).join(", ") }))));
+      $("#calls-refusals").replaceChildren(...(d.refusals.length ? [h("h3", { text: "Last \"too many requests\" answers" }),
+        h("ul", {}, d.refusals.map((x) => h("li", { text: `${x.at} · ${x.feature} · ${CALL_KINDS[x.kind] || x.kind}${x.message ? ` · ${x.message}` : ""}` })))] : []));
+      $("#calls-note").textContent = `${d.day}, counted since ${d.since || "the desk started"}. Numbers carry on after a restart (up to the last saved minute).`;
+    } catch (err) { showError("#calls-error", err); }
+  }
+  $("#calls-details").addEventListener("toggle", (e) => {
+    clearInterval(callsTimer); callsTimer = null;
+    if (e.target.open) { loadCalls(); callsTimer = setInterval(() => { if (!document.hidden && !$("#tab-settings").hidden) loadCalls(); }, 10000); }
+  });
+  $("#calls-refresh").addEventListener("click", loadCalls);
+
   function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
 
   function startCharts() { applyChartsSetting(); }

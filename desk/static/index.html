@@ -1818,6 +1818,18 @@
     </div>
     <div id="mk-error" class="error" hidden></div>
   </div>
+  <div class="panel" id="calls-panel">
+    <details id="calls-details"><summary><b>Broker calls today</b></summary>
+      <p class="hint">How many requests the desk sends to your broker, by kind and by part of the desk, and any "too many requests" refusals. Only counted: nothing is held back. Saved each minute in the desk's folder under broker-calls.</p>
+      <div class="scroll"><table id="calls-kinds"><thead><tr><th>Kind</th><th class="num">Today</th><th class="num">Last minute</th><th class="num">Busiest minute</th><th class="num">Busiest second</th><th class="num">Too many requests</th><th class="num">Failed</th><th class="num">Average time</th></tr></thead><tbody></tbody></table></div>
+      <h3>By part of the desk</h3>
+      <div class="scroll"><table id="calls-features"><thead><tr><th>Part of the desk</th><th class="num">Calls today</th><th>Kinds</th></tr></thead><tbody></tbody></table></div>
+      <div id="calls-refusals"></div>
+      <p class="hint" id="calls-note"></p>
+      <button type="button" id="calls-refresh">Refresh</button>
+      <div id="calls-error" class="error" hidden></div>
+    </details>
+  </div>
   <form id="form-settings">
     <div class="grid2">
       <div class="panel">
