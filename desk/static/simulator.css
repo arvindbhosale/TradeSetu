@@ -1,0 +1,106 @@
+/* Option Simulator (static/simulator.js). Everything is scoped under #simulator-root. */
+#simulator-root { --sim-itm: rgba(237, 161, 0, .10); --sim-buy: var(--good); --sim-sell: var(--bad); --sim-target: #3b82f6; }
+#simulator-root .sim-panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 10px 12px; min-width: 0; }
+#simulator-root .sim-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#simulator-root .sim-bar button { padding: 5px 9px; font-size: 12.5px; }
+#simulator-root .sim-bar select, #simulator-root .sim-bar input { min-width: 0; padding: 5px 8px; font-size: 13px; }
+#simulator-root .sim-bar .grow { flex: 1; }
+#simulator-root .sim-clock { display: inline-flex; gap: 4px; align-items: center; }
+#simulator-root .sim-clock input[type=date] { width: 150px; }
+#simulator-root .sim-clock select { width: 58px; }
+#simulator-root .sim-run[aria-pressed="true"] { background: var(--good-bg); border-color: var(--good); }
+#simulator-root .sim-info { display: flex; flex-wrap: wrap; gap: 6px 22px; align-items: center; margin: 10px 2px; font-size: 13px; color: var(--text2); }
+#simulator-root .sim-info b { color: var(--text); font-variant-numeric: tabular-nums; }
+#simulator-root .up { color: var(--good); } #simulator-root .down { color: var(--bad); }
+#simulator-root .sim-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 12px; align-items: start; }
+#simulator-root .sim-grid.wide { grid-template-columns: minmax(0, 1fr); }
+#simulator-root .sim-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+#simulator-root .sim-head h3 { margin: 0; font-size: 14px; }
+#simulator-root .link { border: 0; background: none; color: var(--accent); padding: 2px 4px; font-size: 12.5px; }
+#simulator-root .sim-exp { display: flex; gap: 6px; align-items: center; overflow: hidden; }
+#simulator-root .sim-exp .list { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: thin; padding-bottom: 2px; }
+#simulator-root .sim-exp .list button { flex: none; padding: 4px 10px; font-size: 12px; line-height: 1.25; text-align: center; }
+#simulator-root .sim-exp .list button small { display: block; color: var(--muted); font-size: 10.5px; }
+#simulator-root .sim-exp .list button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); font-weight: 650; }
+#simulator-root .sim-facts { display: grid; grid-template-columns: auto auto auto; justify-content: space-between; gap: 4px 12px; margin: 8px 0; font-size: 12.5px; color: var(--text2); align-items: center; }
+#simulator-root .sim-facts b { color: var(--text); }
+#simulator-root input[type=radio] { min-width: 0; width: auto; padding: 0; margin: 0; accent-color: var(--accent); }
+#simulator-root .sim-facts label { white-space: nowrap; display: inline-flex; flex-direction: row; font-size: 12.5px; color: var(--text2); gap: 4px; align-items: center; margin-left: 6px; }
+#simulator-root .oi-bar { display: inline-flex; width: 70px; height: 6px; border-radius: 3px; overflow: hidden; background: var(--surface-2); vertical-align: middle; margin: 0 6px; }
+#simulator-root .oi-bar i { display: block; height: 100%; }
+#simulator-root .oi-ce { background: var(--bad); } #simulator-root .oi-pe { background: var(--good); }
+#simulator-root .sim-chain { max-height: 560px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+#simulator-root .sim-chain table { font-size: 12.5px; }
+#simulator-root .sim-chain th { position: sticky; top: 0; background: var(--surface-2); z-index: 1; font-weight: 600; color: var(--text2); padding: 6px 6px; text-align: center; }
+#simulator-root .sim-chain td { padding: 4px 6px; border-top: 1px solid var(--line); text-align: center; white-space: nowrap; position: relative; }
+#simulator-root .sim-chain td.k { font-weight: 650; background: var(--surface-2); }
+#simulator-root .sim-chain tr.atm td { background: var(--accent-soft); }
+#simulator-root .sim-chain td.itm { background: var(--sim-itm); }
+#simulator-root .sim-chain .cellrow { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+#simulator-root .sim-chain td.ce .cellrow .px { text-align: right; flex: 1; }
+#simulator-root .sim-chain td.pe .cellrow .px { text-align: left; flex: 1; }
+#simulator-root .sim-chain .px { font-weight: 600; }
+#simulator-root .sim-chain .px.model { font-weight: 400; font-style: italic; color: var(--text2); }
+#simulator-root .sim-chain small { color: var(--muted); font-size: 10.5px; display: block; line-height: 1.1; }
+#simulator-root .sim-chain .oi { font-size: 11.5px; color: var(--text2); }
+#simulator-root .sim-chain .oi i { display: block; height: 3px; border-radius: 2px; margin-top: 2px; }
+#simulator-root .bs { display: inline-flex; gap: 3px; }
+#simulator-root .bs button { padding: 0 6px; font-size: 11px; font-weight: 700; line-height: 18px; border-radius: 5px; }
+#simulator-root .bs button.b { color: var(--sim-buy); border-color: var(--sim-buy); }
+#simulator-root .bs button.s { color: var(--sim-sell); border-color: var(--sim-sell); }
+#simulator-root .sim-chain td .bs { visibility: hidden; }
+#simulator-root .sim-chain tr:hover td .bs, #simulator-root .sim-chain td .bs.held { visibility: visible; }
+#simulator-root .held-n { font-size: 10px; font-weight: 700; }
+#simulator-root .sim-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 6px 10px; font-size: 12px; color: var(--text2); margin-bottom: 6px; }
+#simulator-root .sim-stats b { display: block; font-size: 13.5px; color: var(--text); font-variant-numeric: tabular-nums; }
+#simulator-root .sim-stats small { color: var(--muted); font-weight: 400; }
+#simulator-root svg.sim-chart { width: 100%; height: 300px; display: block; touch-action: none; }
+#simulator-root .sim-chart text { font-size: 10.5px; fill: var(--muted); }
+#simulator-root .sim-chart .tip rect { fill: var(--side); opacity: .92; }
+#simulator-root .sim-chart .tip text { fill: #fff; font-size: 11.5px; }
+#simulator-root .sim-ctrl { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; font-size: 12.5px; margin: 6px 0; }
+#simulator-root .sim-ctrl .step { display: inline-flex; gap: 3px; align-items: center; }
+#simulator-root .sim-ctrl .step button { padding: 2px 9px; }
+#simulator-root .sim-ctrl input, #simulator-root .sim-ctrl select { min-width: 0; padding: 4px 6px; font-size: 12.5px; }
+#simulator-root .sim-ctrl input.num { width: 82px; text-align: right; }
+#simulator-root .sim-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 8px 0 6px; align-items: flex-end; }
+#simulator-root .sim-tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 6px 10px; color: var(--text2); }
+#simulator-root .sim-tabs button[aria-pressed="true"] { border-bottom-color: var(--accent); color: var(--text); font-weight: 650; }
+#simulator-root .sim-tabs .grow { flex: 1; }
+#simulator-root .sim-pos { overflow-x: auto; }
+#simulator-root .sim-pos table { font-size: 12.5px; }
+#simulator-root .sim-pos th { color: var(--text2); font-weight: 600; text-align: left; padding: 5px 6px; white-space: nowrap; }
+#simulator-root .sim-pos td { padding: 4px 6px; border-top: 1px solid var(--line); white-space: nowrap; }
+#simulator-root .sim-pos tr.off td { opacity: .5; }
+#simulator-root .sim-pos tr.later td { opacity: .55; font-style: italic; }
+#simulator-root .sim-pos input, #simulator-root .sim-pos select { min-width: 0; padding: 3px 5px; font-size: 12.5px; }
+#simulator-root .sim-pos input.lots { width: 54px; } #simulator-root .sim-pos input.price { width: 78px; }
+#simulator-root .side-b, #simulator-root .side-s { display: inline-block; min-width: 22px; text-align: center; font-weight: 700; border-radius: 5px; padding: 0 5px; cursor: pointer; border: 1px solid; background: none; }
+#simulator-root .side-b { color: var(--sim-buy); border-color: var(--sim-buy); }
+#simulator-root .side-s { color: var(--sim-sell); border-color: var(--sim-sell); }
+#simulator-root .src { font-size: 10px; color: var(--muted); margin-left: 3px; }
+#simulator-root .src.model { color: var(--warn-ink); }
+#simulator-root .sim-foot { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-top: 8px; font-size: 12.5px; }
+#simulator-root .sim-foot .grow { flex: 1; }
+#simulator-root .sim-foot .step, #simulator-root .sim-pos .step { display: inline-flex; gap: 4px; align-items: center; }
+#simulator-root .sim-foot button { padding: 3px 10px; }
+#simulator-root .sim-foot input { min-width: 0; width: 64px; padding: 4px 6px; }
+#simulator-root .sim-note { font-size: 12px; color: var(--muted); margin: 6px 2px 0; }
+#simulator-root .sim-drawer { margin-top: 10px; }
+#simulator-root .sim-drawer table td, #simulator-root .sim-drawer table th { padding: 5px 6px; border-top: 1px solid var(--line); text-align: left; }
+#simulator-root .sim-drawer .years { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 6px 0; }
+#simulator-root progress { width: 240px; vertical-align: middle; }
+#simulator-root textarea.notes { width: 100%; min-height: 90px; box-sizing: border-box; }
+#simulator-root .legend { display: flex; gap: 14px; font-size: 11.5px; color: var(--text2); justify-content: flex-end; }
+#simulator-root .legend i { display: inline-block; width: 16px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 4px; }
+@media (max-width: 1100px) {
+  #simulator-root .sim-grid { grid-template-columns: minmax(0, 1fr); }
+  #simulator-root .sim-chain { max-height: 420px; }
+}
+@media (max-width: 640px) {
+  #simulator-root .sim-chain td .bs { visibility: visible; }
+  #simulator-root .sim-chain td, #simulator-root .sim-chain th { padding: 3px 3px; }
+  #simulator-root .sim-chain th:nth-child(2), #simulator-root .sim-chain td:nth-child(2), #simulator-root .sim-chain th:nth-child(3), #simulator-root .sim-chain td:nth-child(3), #simulator-root .sim-chain th:nth-child(5), #simulator-root .sim-chain td:nth-child(5) { display: none; }
+  #simulator-root svg.sim-chart { height: 240px; }
+  #simulator-root .sim-facts { grid-template-columns: repeat(2, auto); }
+}

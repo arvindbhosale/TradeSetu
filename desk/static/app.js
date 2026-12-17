@@ -204,6 +204,15 @@
     showChartDesk(name === "charts");
     showScalper(name === "scalper");
     showAutomation(name === "automation");
+    showSimulator(name === "simulator");
+  }
+
+  // Option simulator (a past minute's chain, positions, payoff) lives in static/simulator.js, loaded on first use.
+  const simulatorTab = { mod: null };
+  function showSimulator(on) {
+    if (!on) { if (simulatorTab.mod) simulatorTab.mod.hide(); return; }
+    import("/static/simulator.js").then((mod) => { simulatorTab.mod = mod; return mod.mount($("#simulator-root")); })
+      .catch((err) => { $("#simulator-root").replaceChildren(h("div", { class: "error", text: "Option simulator did not load: " + err.message })); });
   }
 
   // Automation (API keys, webhooks, approvals, Python scripts) lives in static/automation.js, loaded on first use.
