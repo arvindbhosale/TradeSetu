@@ -6242,13 +6242,17 @@
     const entry = spec ? spec.entry : { match: "all", rules: [null] }, exit = spec ? spec.exit : { match: "any", rules: [null] };
     sides.entry.load(entry); sides.exit.load(exit);
     const shorts = !!(spec && spec.short_entry && spec.short_entry.rules.length);
-    $("#strategy-shorts").checked = shorts; $("#short-sides").hidden = !shorts;
+    $("#strategy-shorts").checked = shorts; showShortSides(shorts);
     sides.short_entry.load(shorts ? spec.short_entry : { match: "all", rules: [null] }); sides.short_exit.load(shorts ? spec.short_exit : empty("any"));
     sides.plan.load(spec && spec.plan); $("#strategy-plan").open = !!(spec && spec.plan);
     $("button[type=submit]", form).textContent = builder.editing ? "Save changes" : "Save strategy";
     $("#strategy-new").hidden = !builder.editing; $("#strategy-msg").textContent = builder.editing ? `Editing “${spec.name}”` : "";
     showError("#strategy-error", null);
   }
+
+  // The Sell-short rules sit in a fieldset that is disabled while the box is off, so their empty boxes
+  // (required inputs) do not stop the browser from submitting a Buy-only strategy.
+  function showShortSides(on) { const box = $("#short-sides"); box.hidden = !on; box.disabled = !on; }
 
   function readBuilder() {
     const form = $("#form-strategy");
@@ -6324,7 +6328,7 @@
     $("#rules-short-entry").replaceWith(Object.assign(sides.short_entry, { id: "rules-short-entry" }));
     $("#rules-short-exit").replaceWith(Object.assign(sides.short_exit, { id: "rules-short-exit" }));
     $("#plan-host").replaceWith(Object.assign(sides.plan, { id: "plan-host" }));
-    $("#strategy-shorts").addEventListener("change", (e) => { $("#short-sides").hidden = !e.target.checked; });
+    $("#strategy-shorts").addEventListener("change", (e) => showShortSides(e.target.checked));
     const tpl = $("#strategy-template");
     tpl.replaceChildren(h("option", { value: "", text: "Start from a template…" }), ...Object.entries(STRATEGY_TEMPLATES).map(([k, t]) => h("option", { value: k, text: t.name })));
     tpl.addEventListener("change", () => {
