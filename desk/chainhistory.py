@@ -472,6 +472,29 @@ class ChainHistory:
         return len(rows)
 
 
+    def prune_snapshots(self, before: date) -> int:
+        """Delete the saved minute prices of days before ``before``; how many rows went."""
+        cutoff = ymd(before) * 10000
+        with self._lock:
+            db = self._conn()
+            with db:
+                gone = db.execute("DELETE FROM snap WHERE ts < ?", (cutoff,)).rowcount
+            self._cache.clear()
+        return int(gone or 0)
+
+    def snapshot_rows(self, underlying: str, day: date) -> list[dict]:
+        """Every saved minute price of one index on one day, oldest first, in rupees."""
+        lo = ymd(day) * 10000
+        with self._lock:
+            rows = self._conn().execute(
+                "SELECT ts, e, k, t, ltp, bid, ask, oi, v, iv, spot FROM snap WHERE u=? AND ts BETWEEN ? AND ? "
+                "ORDER BY ts, e, k, t", (underlying, lo, lo + 2359)).fetchall()
+        rupees = lambda x: None if x is None else x / 100  # noqa: E731
+        return [{"time": _stamp_text(ts), "expiry": f"{str(e)[:4]}-{str(e)[4:6]}-{str(e)[6:]}", "strike": k / 100,
+                 "type": t, "price": rupees(ltp), "bid": rupees(bid), "ask": rupees(ask), "oi": oi, "volume": v,
+                 "iv": iv, "index": rupees(spot)} for ts, e, k, t, ltp, bid, ask, oi, v, iv, spot in rows]
+
+
 def _stamp_text(ts: int | None) -> str | None:
     if not ts:
         return None
@@ -480,57 +503,115 @@ def _stamp_text(ts: int | None) -> str | None:
 
 
 class Recorder:
-    """Every ``chain_recorder_minutes`` in the session, store the near two expiries of each index in the
-    ``chain_recorder`` setting from the broker: one quote call per index (up to 500 instruments; ATM ± 20 strikes is 164)
-    and one price call, far inside broker rate limits."""
+    """Save the live option chain of each index in the ``chain_recorder`` setting every ``chain_recorder_minutes``
+    (1 by default) while the market is open and a broker is connected: the near two expiries plus the month's
+    expiry, ATM ± 20 strikes. It runs on its own thread (``start``), so slow quote calls never hold up algo exits;
+    one index failing does not stop the others. ``chain_recorder_keep_days`` (0 = always) drops older minutes once
+    a day."""
 
     WIDTH = 20
     EXPIRIES = 2
+    POLL_SECONDS = 5
 
     def __init__(self, history: ChainHistory, kite, derivatives, settings, now=None):
         from . import market
         self.history, self.kite, self.derivatives, self.settings = history, kite, derivatives, settings
         self._now = now or market.now_ist
         self._next: dict[str, datetime] = {}
+        self._pruned: str | None = None
         self.last: dict[str, dict] = {}
+        self.state = "starting"
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+
+        def loop():
+            while not self._stop.wait(self.POLL_SECONDS):
+                try:
+                    self.tick()
+                except Exception:  # noqa: BLE001 - the recorder must keep running
+                    logger.exception("option price recorder failed")
+
+        self._thread = threading.Thread(target=loop, name="desk-option-recorder", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def expiries(self, contracts: list[dict], today: str) -> list[str]:
+        """The near ``EXPIRIES`` expiries and the monthly one (the last expiry in the nearest expiry's month)."""
+        listed = sorted({c["expiry"] for c in contracts if c["expiry"] >= today})
+        if not listed:
+            return []
+        monthly = max(e for e in listed if e[:7] == listed[0][:7])
+        return sorted(set(listed[: self.EXPIRIES]) | {monthly})
 
     def tick(self) -> None:
-        from . import market, options as opt
+        from . import market
         underlyings = self.settings.get("chain_recorder") or []
         now = self._now()
-        if not underlyings or not market.is_trading_day(now) or not (market.OPEN <= now.time() <= market.CLOSE):
+        if not underlyings:
+            self.state = "off"
+            return
+        if not market.is_trading_day(now) or not (market.OPEN <= now.time() <= market.CLOSE):
+            self.state = "closed"
+            if now.time() > market.CLOSE:
+                self._prune(now)
             return
         if not self.kite.connected or "get_quotes" not in self.kite.tools:
+            self.state = "no-broker"
             return
-        minutes = int(self.settings.get("chain_recorder_minutes") or 5)
+        self.state = "recording"
+        minutes = int(self.settings.get("chain_recorder_minutes") or 1)
         for underlying in underlyings:
             due = self._next.get(underlying)
             if due is not None and now < due:
                 continue
-            self._next[underlying] = now.replace(second=0, microsecond=0) + timedelta(minutes=minutes)
-            contracts = self.derivatives.contracts(underlying)
-            if not contracts:
-                continue
-            today = now.strftime("%Y-%m-%d")
-            expiries = sorted({c["expiry"] for c in contracts if c["expiry"] >= today})[: self.EXPIRIES]
-            spot_name = opt.SPOT[underlying]
-            spot = self.kite.ltp([spot_name]).get(spot_name)
-            if not spot or not expiries:
-                continue
-            wanted = []
-            for expiry in expiries:
-                near = sorted({c["strike"] for c in contracts if c["expiry"] == expiry},
-                              key=lambda k: abs(k - spot))[: 2 * self.WIDTH + 1]
-                wanted += [f"{c['exchange']}:{c['tradingsymbol']}" for c in contracts
-                           if c["expiry"] == expiry and c["strike"] in near]
-            quotes: dict = {}
-            for begin in range(0, len(wanted), 500):
-                quotes.update(self.kite.quotes(wanted[begin:begin + 500]))
-            stored = 0
-            for expiry in expiries:
-                chain = opt.build_chain(contracts, quotes, spot, expiry, now, self.WIDTH)
-                stored += self.history.record(underlying, now, expiry, chain)
-            self.last[underlying] = {"at": now.strftime("%Y-%m-%d %H:%M"), "rows": stored}
+            start = now.replace(second=0, microsecond=0)
+            self._next[underlying] = start + timedelta(minutes=minutes)
+            try:
+                self._record(underlying, now)
+            except Exception as exc:  # noqa: BLE001 - one index failing must not stop the others
+                logger.warning("option prices for %s not saved: %s", underlying, exc)
+                self.last[underlying] = {"at": now.strftime("%Y-%m-%d %H:%M"), "rows": 0,
+                                         "error": f"{type(exc).__name__}: {exc}"[:200]}
+
+    def _record(self, underlying: str, now: datetime) -> None:
+        from . import options as opt
+        contracts = self.derivatives.contracts(underlying)
+        if not contracts:
+            raise ValueError("no option contracts listed for it yet")
+        expiries = self.expiries(contracts, now.strftime("%Y-%m-%d"))
+        spot_name = opt.SPOT[underlying]
+        spot = self.kite.ltp([spot_name]).get(spot_name)
+        if not spot or not expiries:
+            raise ValueError("the broker gave no index price")
+        wanted = []
+        for expiry in expiries:
+            near = sorted({c["strike"] for c in contracts if c["expiry"] == expiry},
+                          key=lambda k: abs(k - spot))[: 2 * self.WIDTH + 1]
+            wanted += [f"{c['exchange']}:{c['tradingsymbol']}" for c in contracts
+                       if c["expiry"] == expiry and c["strike"] in near]
+        quotes: dict = {}
+        for begin in range(0, len(wanted), 500):
+            quotes.update(self.kite.quotes(wanted[begin:begin + 500]))
+        stored = 0
+        for expiry in expiries:
+            chain = opt.build_chain(contracts, quotes, spot, expiry, now, self.WIDTH)
+            stored += self.history.record(underlying, now, expiry, chain)
+        self.last[underlying] = {"at": now.strftime("%Y-%m-%d %H:%M"), "rows": stored}
+
+    def _prune(self, now: datetime) -> None:
+        keep = int(self.settings.get("chain_recorder_keep_days") or 0)
+        today = now.strftime("%Y-%m-%d")
+        if keep <= 0 or self._pruned == today:
+            return
+        self._pruned = today
+        self.history.prune_snapshots((now - timedelta(days=keep)).date())
 
 
 # -- command line ----------------------------------------------------------------------------------------------------

@@ -137,10 +137,12 @@ DEFAULTS: dict = {
     "ticker_indices": ["nifty50", "bsesensex", "niftybank", "niftyfinance", "niftynext50", "niftymidcap100",
                        "niftysmallcap100", "indiavix"],
     # Backtest
-    # The live option chain of these indices is saved every chain_recorder_minutes during the session (near two
-    # expiries, ATM ± 20 strikes), so intraday option backtests can use real premiums later. Empty switches it off.
-    "chain_recorder": ["NIFTY"],
-    "chain_recorder_minutes": 5,
+    # The live option chain of these indices is saved every chain_recorder_minutes while the market is open and a
+    # broker is connected (near two expiries + the month's expiry, ATM ± 20 strikes), so option backtests and the
+    # simulator can use real premiums later. Empty switches it off. chain_recorder_keep_days: 0 keeps every day.
+    "chain_recorder": ["NIFTY", "BANKNIFTY", "SENSEX"],
+    "chain_recorder_minutes": 1,
+    "chain_recorder_keep_days": 0,
     "risk_free_rate_pct": 6.5,   # annual, roughly the 91-day T-bill yield
     "slippage_bps": 5.0,
 }
@@ -429,6 +431,10 @@ def _validated(key: str, value, current):
     if key == "chain_recorder_minutes":
         if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value or not 1 <= value <= 60:
             raise ValueError("chain_recorder_minutes must be a whole number from 1 to 60")
+        return int(value)
+    if key == "chain_recorder_keep_days":
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value or not 0 <= value <= 3650:
+            raise ValueError("chain_recorder_keep_days must be a whole number from 0 (keep always) to 3650")
         return int(value)
     if key == "ticker_indices":
         from .ticker import validate as validate_ticker

@@ -4929,12 +4929,20 @@
       chainHistory.ready = true;
       $("#sbt-history-under").replaceChildren(h("legend", { text: "Indices" }), ...d.choices.map((u) =>
         h("label", { class: "check" }, h("input", { type: "checkbox", value: u, checked: d.defaults.includes(u) }), ` ${u}`)));
-      $("#sbt-rec-under").value = d.recorder.underlyings.join(", "); $("#sbt-rec-min").value = d.recorder.minutes;
+      const rec = d.recorder;
+      $("#sbt-rec-under").replaceChildren(h("legend", { text: "Indices (up to 4; none = off)" }), ...d.spots.map((u) =>
+        h("label", { class: "check" }, h("input", { type: "checkbox", value: u, checked: rec.underlyings.includes(u) }), ` ${u}`)));
+      $("#sbt-rec-min").value = rec.minutes; $("#sbt-rec-keep").value = rec.keep_days;
+      $("#sbt-rec-dl-under").replaceChildren(...d.spots.map((u) => h("option", { value: u, text: u, selected: u === (rec.underlyings[0] || "NIFTY") })));
+      $("#sbt-rec-dl-day").value = state.app.today;
     }
-    const last = Object.entries(d.recorder.last || {}).map(([u, x]) => `${u} at ${x.at} (${x.rows} prices)`);
-    $("#sbt-rec-status").textContent = d.recorder.underlyings.length
-      ? `Recording ${d.recorder.underlyings.join(", ")} every ${d.recorder.minutes} minutes while the market is open and your broker is connected.${last.length ? " Last: " + last.join("; ") + "." : ""}`
-      : "The live chain recorder is off.";
+    const r = d.recorder, every = r.minutes === 1 ? "every minute" : `every ${r.minutes} minutes`;
+    const last = Object.entries(r.last || {}).map(([u, x]) => x.error ? `${u} at ${x.at} not saved (${x.error})` : `${u} at ${x.at} (${x.rows} prices)`);
+    const now = { recording: "Saving now.", closed: "Waiting for the market to open.",
+      "no-broker": "Waiting: connect your broker to start saving." }[r.state] || "";
+    $("#sbt-rec-status").textContent = r.underlyings.length
+      ? `Saves ${r.underlyings.join(", ")} option prices ${every} (near two expiries and the month's expiry, 20 strikes each side of the money) while the market is open and your broker is connected. ${now}${last.length ? " Last: " + last.join("; ") + "." : ""}`
+      : "Saving option prices is off. Tick an index to switch it on.";
     clearTimeout(chainHistory.timer);
     if (j.running) chainHistory.timer = setTimeout(loadChainHistory, document.hidden ? 15000 : 3000);
   }
@@ -4953,9 +4961,17 @@
     $("#sbt-history-stop").addEventListener("click", async () => { await api("/options/history/stop", { method: "POST" }).catch(() => {}); loadChainHistory(); });
     $("#sbt-rec-save").addEventListener("click", async (event) => {
       showError("#sbt-history-error", null); busy(event.target, true, "Saving…");
-      try { await api("/settings", { method: "PUT", body: { chain_recorder: $("#sbt-rec-under").value, chain_recorder_minutes: Number($("#sbt-rec-min").value || 5) } }); }
+      const chosen = $$("#sbt-rec-under input:checked").map((c) => c.value);
+      try { await api("/settings", { method: "PUT", body: { chain_recorder: chosen, chain_recorder_minutes: Number($("#sbt-rec-min").value || 1), chain_recorder_keep_days: Number($("#sbt-rec-keep").value || 0) } }); }
       catch (err) { showError("#sbt-history-error", err); }
       busy(event.target, false); loadChainHistory();
+    });
+    $("#sbt-rec-dl").addEventListener("click", async (event) => {
+      const u = $("#sbt-rec-dl-under").value, day = $("#sbt-rec-dl-day").value;
+      showError("#sbt-history-error", null); busy(event.target, true, "Preparing…");
+      try { await download(`/options/history/minutes.csv?underlying=${encodeURIComponent(u)}&day=${encodeURIComponent(day)}`, `option-prices-${u}-${day}.csv`); }
+      catch (err) { showError("#sbt-history-error", err); }
+      busy(event.target, false);
     });
   }
 

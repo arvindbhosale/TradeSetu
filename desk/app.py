@@ -59,6 +59,7 @@ def main(argv: list[str] | None = None) -> None:
     app.state.self_url = f"http://127.0.0.1:{port}"
     atexit.register(app.state.script_host.stop_all)
     app.state.algos.start()
+    app.state.chain_recorder.start()
     app.state.scalper.start()
     app.state.overnight_buy.start()
     app.state.sectors.start()
@@ -216,6 +217,7 @@ def serve_hosted(host: str, port: int) -> None:
     app.state.self_url = f"http://127.0.0.1:{port}"     # Python scripts call back here, inside the container
     atexit.register(app.state.script_host.stop_all)
     app.state.algos.start()
+    app.state.chain_recorder.start()
     app.state.scalper.start()
     app.state.overnight_buy.start()
     app.state.sectors.start()
