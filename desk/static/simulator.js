@@ -142,8 +142,13 @@ function addLeg(side, kind, row) {
   const strike = kind === "FUT" ? 0 : row.strike;
   const expiry = kind === "FUT" ? S.chain.fut_expiry : S.chain.expiry;
   const entry = kind === "FUT" ? S.chain.fut : cell.ltp;
-  const same = S.legs.find((g) => g.side === side && g.kind === kind && g.strike === strike && g.expiry === expiry && g.entry_at === S.at && !g.exits.length);
-  if (same) same.lots += 1;
+  const match = (g, sd) => g.side === sd && g.kind === kind && g.strike === strike && g.expiry === expiry && g.entry_at === S.at && !g.exits.length;
+  // Selling what you just bought at this minute (or buying back what you just sold) takes a lot off that leg,
+  // as a broker would, instead of adding an opposite leg that cancels it and leaves a flat payoff.
+  const opposite = S.legs.find((g) => match(g, side === "B" ? "S" : "B"));
+  const same = S.legs.find((g) => match(g, side));
+  if (opposite) { opposite.lots -= 1; if (opposite.lots < 1) S.legs = S.legs.filter((g) => g !== opposite); }
+  else if (same) same.lots += 1;
   else S.legs.push({ id: newId(), side, lots: 1, kind, strike, expiry, entry, entry_at: S.at, exits: [], on: true });
   work(analyse);
 }
@@ -315,7 +320,9 @@ function rightPanel() {
   let body;
   if (S.view === "oi") body = oiChart();
   else if (!r) body = h("p", { class: "hint" }, "Buy (B) or sell (S) from the chain to build positions. Step the clock to see them move.");
-  else body = S.view === "mtm" ? mtmChart() : payoffBlock();
+  else body = S.view === "mtm" ? mtmChart() : [r.flat ? h("p", { class: "hint" }, r.legs.some((x) => x.entered)
+    ? "These positions cancel each other (same option bought and sold), so the payoff is flat at the booked P&L."
+    : "No position is open at this minute: your entries are later in the day. Step forward to see them.") : null, payoffBlock()];
   return h("div", { class: "sim-panel" }, views, stats, body, r ? lowerBlock() : null);
 }
 
