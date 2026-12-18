@@ -142,10 +142,30 @@ function addLeg(side, kind, row) {
   const strike = kind === "FUT" ? 0 : row.strike;
   const expiry = kind === "FUT" ? S.chain.fut_expiry : S.chain.expiry;
   const entry = kind === "FUT" ? S.chain.fut : cell.ltp;
-  const same = S.legs.find((g) => g.side === side && g.kind === kind && g.strike === strike && g.expiry === expiry && g.entry_at === S.at && !g.exits.length);
-  if (same) same.lots += 1;
+  const match = (g, sd) => g.side === sd && g.kind === kind && g.strike === strike && g.expiry === expiry && g.entry_at === S.at && !g.exits.length;
+  // Selling what you just bought at this minute (or buying back what you just sold) takes a lot off that leg,
+  // as a broker would, instead of adding an opposite leg that cancels it and leaves a flat payoff.
+  const opposite = S.legs.find((g) => match(g, side === "B" ? "S" : "B"));
+  const same = S.legs.find((g) => match(g, side));
+  if (opposite) { opposite.lots -= 1; if (opposite.lots < 1) S.legs = S.legs.filter((g) => g !== opposite); }
+  else if (same) same.lots += 1;
   else S.legs.push({ id: newId(), side, lots: 1, kind, strike, expiry, entry, entry_at: S.at, exits: [], on: true });
   work(analyse);
+}
+
+/** Move a position one strike up or down. Its entry price becomes the new strike's price at the minute it was entered. */
+function shiftStrike(g, dir) {
+  if (g.kind === "FUT" || g.exits.length) return;
+  const strike = g.strike + dir * (S.chain?.step || 50);
+  if (strike <= 0) return;
+  work(async () => {
+    const probe = { id: g.id, side: g.side, lots: g.lots, kind: g.kind, strike, expiry: g.expiry, entry: g.entry, entry_at: g.entry_at, exits: [], on: true };
+    const then = await api("/sim/analyse", { method: "POST", body: { underlying: S.underlying, at: g.entry_at, legs: [probe], lot_size: S.lotSize, multiplier: S.multiplier } });
+    const leg = then.legs[0];
+    if (!leg || !leg.entered) throw new Error(`No ${nf0.format(strike)} ${g.kind} price at ${clockOf(g.entry_at)}.`);
+    g.strike = strike; g.entry = leg.ltp;
+    await analyse();
+  });
 }
 
 function legResult(g) { return S.result ? S.result.legs.find((x) => x.id === g.id) : null; }
@@ -315,7 +335,9 @@ function rightPanel() {
   let body;
   if (S.view === "oi") body = oiChart();
   else if (!r) body = h("p", { class: "hint" }, "Buy (B) or sell (S) from the chain to build positions. Step the clock to see them move.");
-  else body = S.view === "mtm" ? mtmChart() : payoffBlock();
+  else body = S.view === "mtm" ? mtmChart() : [r.flat ? h("p", { class: "hint" }, r.legs.some((x) => x.entered)
+    ? "These positions cancel each other (same option bought and sold), so the payoff is flat at the booked P&L."
+    : "No position is open at this minute: your entries are later in the day. Step forward to see them.") : null, payoffBlock()];
   return h("div", { class: "sim-panel" }, views, stats, body, r ? lowerBlock() : null);
 }
 
@@ -510,7 +532,12 @@ function positionsTable() {
         onchange: (e) => { const v = Math.max(1, Math.round(Number(e.target.value) || 1)); g.lots = Math.max(v, g.exits.reduce((a, x) => a + x.lots, 0)); work(analyse); } })),
       h("td", {}, nf0.format(open * S.lotSize * S.multiplier)),
       h("td", { title: g.entry_at }, `${dayMonth(g.entry_at)}, ${clockOf(g.entry_at)}`),
-      h("td", {}, g.kind === "FUT" ? "FUT" : `${nf0.format(g.strike)} ${g.kind}`),
+      h("td", {}, g.kind === "FUT" ? "FUT" : h("span", { class: "step strike" },
+        h("button", { type: "button", disabled: g.exits.length > 0, "aria-label": "Lower strike",
+          title: g.exits.length ? "Some lots are closed: add a new position instead" : "Move to the next lower strike", onclick: () => shiftStrike(g, -1) }, "−"),
+        `${nf0.format(g.strike)} ${g.kind}`,
+        h("button", { type: "button", disabled: g.exits.length > 0, "aria-label": "Higher strike",
+          title: g.exits.length ? "Some lots are closed: add a new position instead" : "Move to the next higher strike", onclick: () => shiftStrike(g, 1) }, "+"))),
       h("td", {}, h("select", { "aria-label": "Expiry", onchange: (e) => { g.expiry = e.target.value; work(analyse); } },
         ...options.map((d) => h("option", { value: d, selected: d === g.expiry }, shortDate(d))))),
       h("td", {}, h("input", { class: "price", type: "number", step: "0.05", value: g.entry, "aria-label": "Entry price",
