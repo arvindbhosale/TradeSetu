@@ -494,13 +494,13 @@ class RestBroker:
         row = self.row(instrument)
         spec = data.INTERVALS[interval]
         if interval == "1d":
-            step, native = self.day_candle_days, None
+            native = None
         else:
             native = max((m for m in self.minutes if spec["minutes"] % m == 0), default=None)
             if native is None:
                 raise KiteError(f"{self.label} has no candles that make {spec['label']} ones.")
-            step = self.candle_days
             start = start.replace(hour=0, minute=0, second=0, microsecond=0)
+        step = self.candle_span(native)
         rows, cursor = [], start
         while cursor <= end:
             stop = min(cursor + timedelta(days=step), end)
@@ -516,6 +516,10 @@ class RestBroker:
         if native and native != spec["minutes"]:
             return _resampled_rows(unique, spec["minutes"])
         return unique
+
+    def candle_span(self, minutes: int | None) -> int:
+        """Most days one candle request may cover: ``minutes`` is the broker's interval, None for day candles."""
+        return self.day_candle_days if minutes is None else self.candle_days
 
     # -- adapter hooks -------------------------------------------------------
 
