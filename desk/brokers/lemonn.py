@@ -418,7 +418,7 @@ class Lemonn(RestBroker):
         if not aliases:
             return rows
         newest = {new: old for old, new in aliases.items() if new not in aliases}
-        replaced = {old for old in aliases}
+        replaced = set(aliases)
         out = []
         for r in rows:
             rid = str(r.get(key) or "")
