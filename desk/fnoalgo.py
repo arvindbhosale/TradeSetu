@@ -300,7 +300,7 @@ class FnoAlgoEngine:
                 raise AlgoError("Unknown option strategy.")
             try:
                 specs = optstrat.legs_for(structure, 2, 4, own)
-                optstrat.check_leg_times(specs, str(raw.get("schedule", "intraday")), times[0], times[1])
+                gaps = optstrat.check_leg_times(specs, str(raw.get("schedule", "intraday")), times[0], times[1])
             except ValueError as exc:
                 raise AlgoError(str(exc).rstrip(".") + ".") from None
             spec = optstrat.STRUCTURES.get(structure, {"name": optstrat.strategy_name(structure, own)})
@@ -323,7 +323,8 @@ class FnoAlgoEngine:
                        legs=None if own is None else [optstrat.leg_out(x) for x in specs],
                        legs_text=optstrat.legs_text(specs) if own else None,
                        k=number("k", 2, 0, 40, "Short distance (k)", True), w=number("w", spec.get("w", 4), 1, 60, "Wing width (w)", True),
-                       leg_sl_pct=number("leg_sl_pct", 0, 0, 1000, "Stoploss on each sold leg %"), naked=naked(structure, own))
+                       leg_sl_pct=number("leg_sl_pct", 0, 0, 1000, "Stoploss on each sold leg %"), naked=naked(structure, own) or bool(gaps),
+                       leg_gaps=gaps or None)
             try:
                 exits = risk.from_payload(raw.get("leg_exits"), "Each leg", legacy={"stop_loss": out["leg_sl_pct"]})
             except ValueError as exc:
@@ -353,7 +354,7 @@ class FnoAlgoEngine:
                 raise AlgoError("Enter today, exit tomorrow needs one side: Buy (long) or Sell (short).")
             ahead = 0
             out.update(structure=None, structure_name=f"{underlying} futures, {direction}", schedule=schedule,
-                       direction=direction, bias=None, k=0, w=0, leg_sl_pct=0.0, naked=False, legs=None,
+                       direction=direction, bias=None, k=0, w=0, leg_sl_pct=0.0, naked=False, legs=None, leg_gaps=None,
                        leg_exits=risk.NONE.as_dict(), leg_scope="sold", hedge_exit="all")
         weekdays = raw.get("weekdays", [0, 1, 2, 3, 4])
         if (not isinstance(weekdays, list) or not weekdays
@@ -475,7 +476,7 @@ class FnoAlgoEngine:
     OPEN_EDITABLE = ("max_loss", "target", "stop_pct", "target_pct", "rr", "hedge_exit", "limit_buffer_pct",
                      "max_spread_pct", "spread_cost_pct", "leg_exits", "leg_scope", "lock",
                      "steps", "adds")
-    _DERIVED = ("exchange", "structure_name", "naked", "leg_sl_pct", "strategy_name", "legs_text")
+    _DERIVED = ("exchange", "structure_name", "naked", "leg_sl_pct", "strategy_name", "legs_text", "leg_gaps")
 
     def update(self, algo_id: str, raw: dict) -> dict:
         """Change an algo that is not trading live. The name is fixed (the P&L ledger files every fill under it).
@@ -565,6 +566,9 @@ class FnoAlgoEngine:
                         raise AlgoError("Live orders are switched off in Settings.")
                     if not algo["max_loss"]:
                         raise AlgoError("Set a maximum loss before running this algo live.")
+                    if algo.get("leg_gaps") and not cfg["fno_naked_live"]:
+                        raise AlgoError(f"Your leg times leave a sold option uncovered for a while ({algo['leg_gaps'][0]}) "
+                                        f"Allow naked F&O shorts in Settings to run it live, or change the hedge times.")
                     if algo["naked"] and not cfg["fno_naked_live"]:
                         raise AlgoError(f"{algo['structure_name']} sells options with no bought option to cover them: its loss "
                                         f"is unlimited or very large. Allow naked F&O shorts in Settings to run it live.")
@@ -1006,7 +1010,8 @@ class FnoAlgoEngine:
                           "type": g["type"], "strike": g["strike"], "expiry": g["expiry"], "quantity": g["quantity"],
                           "lots": g["quantity"] // g["lot_size"], "ltp": g["ltp"], "bid": g.get("bid"),
                           "ask": g.get("ask")} for n, g in enumerate(order)],
-                "warnings": [f"Entry would be held now: {p}." for p in self.entry_problems(algo, plan)]
+                "warnings": list(algo.get("leg_gaps") or [])
+                + [f"Entry would be held now: {p}." for p in self.entry_problems(algo, plan)]
                 + self.exit_checks(algo, [{**g, "price": g["ltp"]} for g in plan["legs"] if g.get("ltp")]),
                 "notes": ["Bought legs are sent first; sold legs only after every bought leg has filled.",
                           (f"Margin is {plan.get('margin_owner') or 'Zerodha'}'s figure for these legs now, with the hedge benefit. "

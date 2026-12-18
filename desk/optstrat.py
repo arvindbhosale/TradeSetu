@@ -442,12 +442,13 @@ def leg_time(text):
     return pd.Timestamp(f"2000-01-01 {text}").time() if text else None
 
 
-def check_leg_times(specs: list[dict], mode: str, entry_time: str, exit_time: str) -> None:
-    """Leg entry and exit times: intraday only, inside the strategy's own times, and never leaving a sold option
-    leg without the bought legs that cover it (a hedge entering after the sale, or leaving before it)."""
+def check_leg_times(specs: list[dict], mode: str, entry_time: str, exit_time: str) -> list[str]:
+    """Leg entry and exit times: intraday only and inside the strategy's own times. Returns warnings (not refusals:
+    your choice) where a sold option leg is open while none of the bought legs of its type that cover it is (a
+    hedge entering after the sale, or leaving before it): it is uncovered then and needs far more margin."""
     timed = [x for x in specs if x.get("at") or x.get("until")]
     if not timed:
-        return
+        return []
     if mode != "intraday":
         raise ValueError("Leg entry and exit times are for intraday strategies. A positional or signal strategy "
                          "runs on day candles, and enter today, exit tomorrow spans two days: leave the leg times blank.")
@@ -460,6 +461,7 @@ def check_leg_times(specs: list[dict], mode: str, entry_time: str, exit_time: st
             raise ValueError(f"Leg {n}: its exit time {end} must be after its entry time {start} and at most the "
                              f"strategy's exit time {exit_time}.")
     window = [(x.get("at") or entry_time, x.get("until") or exit_time) for x in specs]
+    gaps = []
     for n, x in enumerate(specs):
         if x["action"] > 0 or x["type"] == "FUT":
             continue
@@ -469,9 +471,9 @@ def check_leg_times(specs: list[dict], mode: str, entry_time: str, exit_time: st
         start, end = window[n]
         if not any(window[m][0] <= start and window[m][1] >= end for m in cover):
             kind = "call" if x["type"] == "CE" else "put"
-            raise ValueError(f"Leg {n + 1} sells a {kind} that the bought {kind} legs cover, but no bought {kind} is "
-                             f"open for all of {start}-{end}. A hedge must enter at or before the sale and exit at or "
-                             f"after it, or the sold leg is uncovered and needs much more margin.")
+            gaps.append(f"Leg {n + 1} sells a {kind}, but no bought {kind} is open for all of {start}-{end}: for part "
+                        f"of that time the sold {kind} is uncovered (naked) and needs much more margin.")
+    return gaps
 
 
 def legs_for(structure: str, k: int, w: int, legs=None) -> list[dict]:
@@ -698,7 +700,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
     close."""
     legs, ahead = expiry_shift(legs, expiry_ahead)
     specs = legs_for(structure, k, w, legs)
-    check_leg_times(specs, mode, entry_time, exit_time)
+    gaps = check_leg_times(specs, mode, entry_time, exit_time)
     if lock.active and lock.per == "slot" and not any(slot_of(x) for x in specs):
         raise ValueError("Lock profit for each time slot needs legs with their own entry or exit time (Leg settings)")
     own_rules = any(x.get("rules") is not None for x in specs)
@@ -1490,7 +1492,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                        "adds": adds.as_dict() if adds.active else None,
                        "leg_exits": leg_exits.as_dict(), "leg_scope": leg_scope, "rr": rr or 0.0,
                        "hedge_exit": hedge_exit, "lock": lock.as_dict() if lock.active else None, "slippage_pct": slippage_pct, "slippage_pts": slip_pts},
-            "simulated": pricer.used is None or pricer.used["model"] > 0, "pricing": pricer.used,
+            "simulated": pricer.used is None or pricer.used["model"] > 0, "pricing": pricer.used, "warnings": gaps,
             "symbol": underlying, "skipped_entries": skipped,
             "period": {"start": curve.index[0].strftime("%Y-%m-%d"), "end": curve.index[-1].strftime("%Y-%m-%d"),
                        "bars": len(bars), "days": len(curve)},

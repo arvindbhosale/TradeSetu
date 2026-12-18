@@ -24,8 +24,9 @@ def test_leg_settings_are_saved_on_the_algo_and_bad_times_refused(tmp_path):
     assert algo["legs"][0]["entry_time"] == "10:00" and algo["legs"][0]["exit_time"] == "13:00"
     assert algo["legs"][2]["exits"]["unit"] == "points" and "entry_time" not in algo["legs"][1]
     assert "[10:00-13:00]" in algo["legs_text"] and "stoploss ₹10" in algo["legs_text"]
-    with pytest.raises(AlgoError, match="no bought call is open"):
-        engine.create({**ALGO, "legs": [LEGS[0], {**LEGS[1], "entry_time": "10:30"}, *LEGS[2:]]})
+    gap = engine.create({**ALGO, "name": "Gap", "legs": [LEGS[0], {**LEGS[1], "entry_time": "10:30"}, *LEGS[2:]]})
+    assert gap["naked"] and "no bought call is open" in gap["leg_gaps"][0]     # allowed; live needs naked shorts on
+    assert not algo["naked"] and algo["leg_gaps"] is None
     with pytest.raises(AlgoError, match="intraday strategies"):
         engine.create({**ALGO, "schedule": "positional"})
 
@@ -155,3 +156,14 @@ def test_a_slot_lock_closes_the_morning_sells_and_keeps_the_hedges(tmp_path):
     clock.set("2026-11-17 13:35")
     out = engine.evaluate(algo["id"])
     assert all(g["open_qty"] == 65 for g in out["algo"]["book"]["legs"][4:6])  # the afternoon straddle opens
+
+
+def test_a_live_algo_with_a_hedge_gap_needs_naked_shorts_allowed(tmp_path):
+    from desk.fnoalgo import arm_phrase
+    engine, desk, _ = setup(tmp_path, Clock("2026-11-17 09:00"), kite=StubKite(Market()), live_enabled=True)
+    algo = engine.create({**ALGO, "mode": "live", "max_loss": 20000,
+                          "legs": [LEGS[0], {**LEGS[1], "exit_time": "12:00"}, *LEGS[2:]]})
+    with pytest.raises(AlgoError, match="uncovered for a while"):
+        engine.set_enabled(algo["id"], True, arm_phrase(algo["name"]))
+    desk.settings.update({"fno_naked_live": True})
+    assert engine.set_enabled(algo["id"], True, arm_phrase(algo["name"]))["enabled"]

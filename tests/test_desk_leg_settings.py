@@ -53,9 +53,6 @@ def test_bad_leg_settings_are_refused(leg, fragment):
     ({0: {"entry_time": "15:15"}}, "intraday", "before its exit time"),
     ({0: {"entry_time": "11:00", "exit_time": "10:00"}}, "intraday", "after its entry time"),
     ({0: {"exit_time": "15:20"}}, "intraday", "at most the strategy's exit time"),
-    # a hedge that comes in after the sale, or leaves before it, leaves the sale uncovered
-    ({1: {"entry_time": "10:00"}}, "intraday", "no bought call is open for all of 09:20-15:15"),
-    ({3: {"exit_time": "12:00"}}, "intraday", "no bought put"),
 ])
 def test_leg_times_are_refused_where_they_do_not_fit(change, mode, fragment):
     legs = [{**g, **change.get(n, {})} for n, g in enumerate(CONDOR)]
@@ -63,10 +60,16 @@ def test_leg_times_are_refused_where_they_do_not_fit(change, mode, fragment):
         check_leg_times(own_legs(legs), mode, "09:20", "15:15")
 
 
-def test_a_hedge_entering_first_and_leaving_last_is_fine():
+def test_a_hedge_entering_first_and_leaving_last_is_fine_and_a_gap_is_only_warned():
     legs = [{**CONDOR[0], "entry_time": "10:00", "exit_time": "14:00"}, {**CONDOR[1], "entry_time": "09:30"},
             CONDOR[2], CONDOR[3]]
-    check_leg_times(own_legs(legs), "intraday", "09:20", "15:15")
+    assert check_leg_times(own_legs(legs), "intraday", "09:20", "15:15") == []
+    # a hedge that comes in after the sale, or leaves before it: your choice, with a warning
+    late = check_leg_times(own_legs([CONDOR[0], {**CONDOR[1], "entry_time": "10:00"}, *CONDOR[2:]]), "intraday",
+                           "09:20", "15:15")
+    assert len(late) == 1 and "no bought call is open for all of 09:20-15:15" in late[0]
+    early = check_leg_times(own_legs([*CONDOR[:3], {**CONDOR[3], "exit_time": "12:00"}]), "intraday", "09:20", "15:15")
+    assert "no bought put" in early[0]
     check_leg_times(own_legs([{**CONDOR[0], "exits": {"unit": "pct", "stop_loss": 30}}, *CONDOR[1:]]), "positional",
                     "09:20", "15:15")                     # own stoplosses work in every mode
 
@@ -192,6 +195,7 @@ def test_timed_hedges_are_not_a_lock_slot_and_must_cover_the_sells():
     # The hedges' own 09:21-15:10 slot never locks: as many slots lock as with untimed hedges.
     assert sum(t.get("slots_locked", 0) for t in r["trades"]) == sum(t.get("slots_locked", 0) for t in plain["trades"])
     assert all(t["exit_date"][11:] == "15:10" for t in r["trades"])          # every leg out by 15:10
-    # A hedge leaving before the afternoon sell is refused.
-    with pytest.raises(ValueError, match="no bought call is open"):
-        optstrat.run_structure("NIFTY", bars, VIX, legs=[hedged[0], hedged[1], *SESSIONS[2:]], **kw)
+    # A hedge leaving before the afternoon sell runs, with a warning in the result.
+    gap = optstrat.run_structure("NIFTY", bars, VIX, legs=[hedged[0], hedged[1], *SESSIONS[2:]], **kw)
+    assert gap["trades"] and any("no bought call is open" in w for w in gap["warnings"])
+    assert r["warnings"] == []

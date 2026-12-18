@@ -4321,6 +4321,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         m = result["metrics"]
         notes = [f"Index candles from {source}.", _premium_note(result.get("pricing"), premiums, mode, underlying,
                                                               _number(payload, "iv_scale", 1.0))]
+        notes += result.get("warnings") or []
         if m["skipped_entries"]:
             notes.append(f"{m['skipped_entries']} entries skipped: equity did not cover the margin.")
         if m.get("legs_stopped"):

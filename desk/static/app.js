@@ -5062,7 +5062,7 @@
         h("label", {}, "Stoploss in ", select("leg_unit", x.unit || "pct", [["points", "₹ on the option price"], ["pct", "% of the entry price"]])),
         box("leg_sl", "Stoploss", num(x.stop_loss)), box("leg_tg", "Target", num(x.target)),
         box("leg_tr_every", "Trailing stoploss: each move of", num(x.trail_every)), box("leg_tr_by", "Move stoploss by", num(x.trail_by))),
-        h("p", { class: "hint", text: "Blank: the strategy's entry and exit time, and the exit rules for every leg. Own times are for intraday only; a hedge must enter no later, and leave no earlier, than the sell it covers." })));
+        h("p", { class: "hint", text: "Blank: the strategy's entry and exit time, and the exit rules for every leg. Own times are for intraday only. A hedge that enters after, or leaves before, the sell it covers is allowed with a warning: the sell is uncovered then, and live it needs Allow naked F&O shorts." })));
     };
     const hasMore = (leg) => !!(leg.entry_time || leg.exit_time || leg.exits);
     const legRow = (leg) => {
