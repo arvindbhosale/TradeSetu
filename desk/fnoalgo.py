@@ -300,6 +300,7 @@ class FnoAlgoEngine:
                 raise AlgoError("Unknown option strategy.")
             try:
                 specs = optstrat.legs_for(structure, 2, 4, own)
+                gaps = optstrat.check_leg_times(specs, str(raw.get("schedule", "intraday")), times[0], times[1])
             except ValueError as exc:
                 raise AlgoError(str(exc).rstrip(".") + ".") from None
             spec = optstrat.STRUCTURES.get(structure, {"name": optstrat.strategy_name(structure, own)})
@@ -319,12 +320,11 @@ class FnoAlgoEngine:
                                 "Run straddles, strangles, condors and flies on a schedule (intraday or positional).")
             out.update(structure=structure, structure_name=optstrat.strategy_name(structure, own), schedule=schedule, direction=None,
                        bias=bias,
-                       legs=None if own is None else [{"side": "BUY" if x["action"] > 0 else "SELL", "type": x["type"],
-                                                       "strikes": x["n"], "lots": x["ratio"], "expiry": x["series"]}
-                                                      for x in specs],
+                       legs=None if own is None else [optstrat.leg_out(x) for x in specs],
                        legs_text=optstrat.legs_text(specs) if own else None,
                        k=number("k", 2, 0, 40, "Short distance (k)", True), w=number("w", spec.get("w", 4), 1, 60, "Wing width (w)", True),
-                       leg_sl_pct=number("leg_sl_pct", 0, 0, 1000, "Stoploss on each sold leg %"), naked=naked(structure, own))
+                       leg_sl_pct=number("leg_sl_pct", 0, 0, 1000, "Stoploss on each sold leg %"), naked=naked(structure, own) or bool(gaps),
+                       leg_gaps=gaps or None)
             try:
                 exits = risk.from_payload(raw.get("leg_exits"), "Each leg", legacy={"stop_loss": out["leg_sl_pct"]})
             except ValueError as exc:
@@ -354,7 +354,7 @@ class FnoAlgoEngine:
                 raise AlgoError("Enter today, exit tomorrow needs one side: Buy (long) or Sell (short).")
             ahead = 0
             out.update(structure=None, structure_name=f"{underlying} futures, {direction}", schedule=schedule,
-                       direction=direction, bias=None, k=0, w=0, leg_sl_pct=0.0, naked=False, legs=None,
+                       direction=direction, bias=None, k=0, w=0, leg_sl_pct=0.0, naked=False, legs=None, leg_gaps=None,
                        leg_exits=risk.NONE.as_dict(), leg_scope="sold", hedge_exit="all")
         weekdays = raw.get("weekdays", [0, 1, 2, 3, 4])
         if (not isinstance(weekdays, list) or not weekdays
@@ -375,6 +375,14 @@ class FnoAlgoEngine:
         out["adds"] = adds.as_dict() if adds.active else None
         # The whole position's stoploss and target in %, as the backtests have them: an option strategy's in % of
         # the premium received or paid at entry (the margin when that is nil), a future's in % of its price.
+        try:
+            lock = risk.lock_from_payload(raw.get("lock"))
+        except ValueError as exc:
+            raise AlgoError(f"{str(exc).rstrip('.')}.") from None
+        if lock.per == "slot" and not any(risk.slot_of(g) for g in (out.get("legs") or [])
+                                          for g in [{"at": g.get("entry_time"), "until": g.get("exit_time")}]):
+            raise AlgoError("Lock profit for each time slot needs legs with their own entry or exit time (Leg settings).")
+        out["lock"] = lock.as_dict() if lock.active else None
         if kind == "structure":
             out["stop_pct"] = number("stop_pct", 0, 0, 1000, "Stoploss, % of premium")
             out["target_pct"] = number("target_pct", 0, 0, 100, "Target, % of premium")
@@ -466,9 +474,9 @@ class FnoAlgoEngine:
 
     # While legs are open, only these can change: they are read afresh on every check and touch no leg's state.
     OPEN_EDITABLE = ("max_loss", "target", "stop_pct", "target_pct", "rr", "hedge_exit", "limit_buffer_pct",
-                     "max_spread_pct", "spread_cost_pct", "leg_exits", "leg_scope",
+                     "max_spread_pct", "spread_cost_pct", "leg_exits", "leg_scope", "lock",
                      "steps", "adds")
-    _DERIVED = ("exchange", "structure_name", "naked", "leg_sl_pct", "strategy_name", "legs_text")
+    _DERIVED = ("exchange", "structure_name", "naked", "leg_sl_pct", "strategy_name", "legs_text", "leg_gaps")
 
     def update(self, algo_id: str, raw: dict) -> dict:
         """Change an algo that is not trading live. The name is fixed (the P&L ledger files every fill under it).
@@ -543,7 +551,8 @@ class FnoAlgoEngine:
             if algo["kind"] == "structure" and algo.get("leg_scope") in ("bought", "all") \
             and self.leg_rules(algo).active else None
         return (f"{what} on {algo['underlying']} ({expiry_text(algo)}), {how}" + (f"; whole position {pct}" if pct else "")
-                + (f"; {steps}" if steps else "") + (f"; {adds}" if adds else "") + (f"; {hedge}" if hedge else ""))
+                + (f"; {steps}" if steps else "") + (f"; {adds}" if adds else "") + (f"; {hedge}" if hedge else "")
+                + (f"; lock profit {risk.ProfitLock(**algo['lock']).text()}" if algo.get("lock") else ""))
 
     def set_enabled(self, algo_id: str, enabled: bool, phrase: str = "", force: bool = False) -> dict:
         with self._lock:
@@ -557,6 +566,9 @@ class FnoAlgoEngine:
                         raise AlgoError("Live orders are switched off in Settings.")
                     if not algo["max_loss"]:
                         raise AlgoError("Set a maximum loss before running this algo live.")
+                    if algo.get("leg_gaps") and not cfg["fno_naked_live"]:
+                        raise AlgoError(f"Your leg times leave a sold option uncovered for a while ({algo['leg_gaps'][0]}) "
+                                        f"Allow naked F&O shorts in Settings to run it live, or change the hedge times.")
                     if algo["naked"] and not cfg["fno_naked_live"]:
                         raise AlgoError(f"{algo['structure_name']} sells options with no bought option to cover them: its loss "
                                         f"is unlimited or very large. Allow naked F&O shorts in Settings to run it live.")
@@ -931,7 +943,9 @@ class FnoAlgoEngine:
                          "freeze": int(contract.get("freeze_quantity") or 0),
                          "tick": float(contract.get("tick_size") or (1.0 if metal else 0.05)),
                          "open_qty": 0, "avg": 0.0, "realized": 0.0, "charges": 0.0, "pending": [], "tries": 0,
-                         "closing": False, "stopped": False, "index": index})
+                         "closing": False, "stopped": False, "index": index,
+                         **({k: v for k, v in (("at", s.get("at")), ("until", s.get("until"))) if v}),
+                         **({"exits": optstrat.leg_settings(s)["exits"]} if s.get("rules") is not None else {})})
         prices = self._prices([g["instrument"] for g in legs])
         missing = [g["tradingsymbol"] for g in legs if not prices.get(g["instrument"])]
         if missing:
@@ -996,7 +1010,8 @@ class FnoAlgoEngine:
                           "type": g["type"], "strike": g["strike"], "expiry": g["expiry"], "quantity": g["quantity"],
                           "lots": g["quantity"] // g["lot_size"], "ltp": g["ltp"], "bid": g.get("bid"),
                           "ask": g.get("ask")} for n, g in enumerate(order)],
-                "warnings": [f"Entry would be held now: {p}." for p in self.entry_problems(algo, plan)]
+                "warnings": list(algo.get("leg_gaps") or [])
+                + [f"Entry would be held now: {p}." for p in self.entry_problems(algo, plan)]
                 + self.exit_checks(algo, [{**g, "price": g["ltp"]} for g in plan["legs"] if g.get("ltp")]),
                 "notes": ["Bought legs are sent first; sold legs only after every bought leg has filled.",
                           (f"Margin is {plan.get('margin_owner') or 'Zerodha'}'s figure for these legs now, with the hedge benefit. "
@@ -1011,18 +1026,21 @@ class FnoAlgoEngine:
         out = []
         if algo["kind"] != "structure" or not legs:
             return out
-        rules = cls.leg_rules(algo) if rules_too else risk.NONE
-        scope = algo.get("leg_scope") or "sold"
-        in_scope = [g for g in legs if g["type"] != "FUT" and (scope == "all" or (g["action"] < 0) == (scope == "sold"))]
-        if rules.stop_loss and algo.get("max_loss"):
+        def rules_of(g):
+            return cls.rules_of(algo, g) if rules_too else risk.NONE
+        in_scope = [g for g in legs if cls._in_scope(algo, g) and rules_of(g).active]
+        if algo.get("max_loss"):
             for g in in_scope:
+                rules = rules_of(g)
+                if not rules.stop_loss:
+                    continue
                 loss = rules.distance(g["price"], rules.stop_loss) * g["quantity"] * g.get("mult", 1)
                 if loss < algo["max_loss"]:
                     out.append(f"The stoploss on the {'sold' if g['action'] < 0 else 'bought'} {g['tradingsymbol']} "
                                f"loses about ₹{loss:,.0f} on that leg at today's price: it comes before your "
                                f"₹{algo['max_loss']:,.0f} maximum loss.")
         sold = any(g["action"] < 0 and g["type"] != "FUT" for g in legs)
-        if rules.active and sold and any(g["action"] > 0 for g in in_scope):
+        if sold and any(g["action"] > 0 for g in in_scope):
             choice = algo.get("hedge_exit") or "all"
             out.append({"all": "A bought leg's own rule closes every leg while a sold leg is open, even when the trade "
                                "as a whole is in profit. Change this under “When a bought leg's own rule is hit”.",
@@ -1342,13 +1360,21 @@ class FnoAlgoEngine:
             raise AlgoError(f"{what} ₹{plan['margin']:,.0f} is more than the ₹{funds:,.0f} available. Entry skipped today")
         today = self._now().strftime("%Y-%m-%d")
         algo["last_entry_day"] = today
+        clock = self._now().strftime("%H:%M")
+        for g in plan["legs"]:
+            if g.get("at") and clock < g["at"]:
+                g["wait"] = True                 # its own entry time is later: its strike is picked then
         algo["book"] = {"phase": "opening", "direction": direction, "opened": self._now().strftime("%Y-%m-%d %H:%M"),
                         "day": today, "spot": round(plan["spot"], 2), "near": plan["near"], "far": plan["far"],
                         "margin": plan["margin"], "legs": plan["legs"], "reason": None, "peak": 0.0,
                         "lots_open": algo["lots"], "steps_done": 0, "partials": [], "adds_done": 0, "adds": [],
                         "floor": None}
         legs = ", ".join(f"{'+' if g['action'] > 0 else '−'}{g['quantity']} {g['tradingsymbol']} @ "
-                         f"{(g['ask'] if g['action'] > 0 else g['bid']) or g['ltp']:,.2f}" for g in plan["legs"])
+                         f"{(g['ask'] if g['action'] > 0 else g['bid']) or g['ltp']:,.2f}" for g in plan["legs"]
+                         if not g.get("wait")) or "no leg yet"
+        later = [f"{'buy' if g['action'] > 0 else 'sell'} {g['type']} at {g['at']}" for g in plan["legs"] if g.get("wait")]
+        if later:
+            legs += f"; later: {', '.join(later)}"
         margin = (f"{plan.get('margin_owner') or 'Zerodha'}'s margin ₹{plan['margin']:,.0f}" if plan["margin_source"] == "kite"
                   else f"Margin about ₹{plan['margin']:,.0f} (estimate)")
         self._log(algo, f"Entering at {algo['underlying']} {plan['spot']:,.2f}: {legs}. {margin}.")
@@ -1404,7 +1430,8 @@ class FnoAlgoEngine:
             if adding:
                 return self._give_up_add(algo, "not filled by the exit time")
             return self._begin_close(algo, "entry not complete by the exit time", block=True)
-        for group in ([g for g in book["legs"] if g["action"] > 0], [g for g in book["legs"] if g["action"] < 0]):
+        for group in ([g for g in book["legs"] if g["action"] > 0 and not g.get("wait")],
+                      [g for g in book["legs"] if g["action"] < 0 and not g.get("wait")]):
             todo = [g for g in group if g["open_qty"] < g["quantity"]]
             if not todo:
                 continue
@@ -1428,7 +1455,8 @@ class FnoAlgoEngine:
         if adding:
             return self._added(algo)
         for g in book["legs"]:
-            g.setdefault("first", g["avg"])          # profit levels are measured from the first entry
+            if not g.get("wait"):
+                g.setdefault("first", g["avg"])      # profit levels are measured from the first entry
         book.setdefault("net_open", round(self._net_entry(book), 2))   # the % stoploss and target are of this
         self._log(algo, f"Entered: every leg filled. Premium {'received' if self._net_entry(book) > 0 else 'paid'} "
                         f"₹{abs(self._net_entry(book)):,.0f}.")
@@ -1541,6 +1569,9 @@ class FnoAlgoEngine:
                 why = (f"next-day exit at {algo['exit_time']}" if not late else
                        f"held since {book['day']}: the desk was not running at the next day's exit time")
                 return self._begin_close(algo, why, block=False)
+        timed = self._timed_legs(algo, now)
+        if timed:
+            return timed
         open_legs = [g for g in book["legs"] if g["open_qty"]]
         prices = self._marks([g["instrument"] for g in open_legs])
         for g in open_legs:
@@ -1557,6 +1588,16 @@ class FnoAlgoEngine:
         if book.get("floor") is not None and pnl <= book["floor"]:
             return self._begin_close(algo, f"stoploss moved after adding: ₹{pnl:,.0f} against ₹{book['floor']:,.0f}",
                                      block=True)
+        lock = risk.ProfitLock(**algo["lock"]) if algo.get("lock") else risk.NO_LOCK
+        if lock.per == "slot":
+            slotted = self._slot_locks(algo, lock, prices)
+            if slotted:
+                return slotted
+        elif lock.active:
+            locked = lock.level(book["peak"])
+            if locked is not None and pnl <= locked:
+                return self._begin_close(algo, f"profit lock: ₹{pnl:,.0f} after a best of ₹{book['peak']:,.0f} "
+                                               f"(₹{locked:,.0f} locked)", block=True)
         goal = targets(algo)[1]
         if goal and pnl >= goal:
             return self._begin_close(algo, f"target{rr_word(algo)}: ₹{pnl:,.0f}", block=True)
@@ -1586,11 +1627,11 @@ class FnoAlgoEngine:
             added = self._scale_in(algo, prices)
             if added:
                 return added
-        rules = self.leg_rules(algo)
-        if rules.active:
+        if self.leg_rules(algo).active or any(g.get("exits") for g in book["legs"]):
             hedged = any(g["action"] < 0 and g["type"] != "FUT" for g in book["legs"])
             for g in open_legs:
-                if g["closing"] or g["pending"] or not self._in_scope(algo, g):
+                rules = self.rules_of(algo, g)
+                if g["closing"] or g["pending"] or g.get("late") or not self._in_scope(algo, g) or not rules.active:
                     continue
                 last, side = prices[g["instrument"]], 1 if g["action"] > 0 else -1
                 g["best"] = (max if side > 0 else min)(g.get("best") or g["avg"], last)
@@ -1641,8 +1682,8 @@ class FnoAlgoEngine:
         waiting = self._reentries(algo, prices, now)
         if waiting:
             return waiting
-        if not any(g["open_qty"] or g["pending"] or g.get("rearm") or (g.get("reentry") and g["open_qty"] < g["quantity"])
-                   for g in book["legs"]):
+        if not any(g["open_qty"] or g["pending"] or g.get("rearm") or g.get("wait")
+                   or (g.get("reentry") and g["open_qty"] < g["quantity"]) for g in book["legs"]):
             return self._begin_close(algo, "every leg has exited on its own rules", block=True)
         return f"Running: open, P&L {'−' if pnl < 0 else ''}₹{abs(pnl):,.0f}", True
 
@@ -1868,10 +1909,131 @@ class FnoAlgoEngine:
             return risk.ExitRules(**algo["leg_exits"])
         return risk.ExitRules(unit="pct", stop_loss=algo.get("leg_sl_pct") or 0.0)
 
+    @classmethod
+    def rules_of(cls, algo: dict, g: dict) -> risk.ExitRules:
+        """A leg's exit rules: its own (set on the leg) when it has them, else the rules shared by every leg."""
+        if g.get("exits"):
+            return risk.ExitRules(**g["exits"])
+        return cls.leg_rules(algo)
+
     @staticmethod
     def _in_scope(algo: dict, g: dict) -> bool:
+        if g.get("exits"):
+            return g["type"] != "FUT"                   # its own rules, whichever side it is
         scope = algo.get("leg_scope") or "sold"
         return g["type"] != "FUT" and (scope == "all" or (g["action"] < 0) == (scope == "sold"))
+
+    def _slot_locks(self, algo: dict, lock: risk.ProfitLock, prices: dict) -> tuple[str, bool] | None:
+        """Lock profit for each leg time slot: the legs sharing their own times count on their own (realised plus
+        open, after charges), and only they close when it falls to the locked level. Whole-day legs (no own times,
+        such as the hedges) are left out and stay open."""
+        book = algo["book"]
+        peaks, done = book.setdefault("slot_peak", {}), book.setdefault("slot_done", [])
+        slots: dict = {}
+        for g in book["legs"]:
+            key = risk.slot_of(g)
+            if key is not None and not g.get("wait") and (g["open_qty"] or g["realized"] or g["charges"]):
+                slots.setdefault(key, []).append(g)
+        closing = []
+        sells = any(g["action"] < 0 for g in book["legs"])
+        for key, group in slots.items():
+            if key in done or not any(g["open_qty"] or g.get("rearm") for g in group):
+                continue
+            if sells and all(g["action"] > 0 for g in group):
+                continue                     # hedges with their own times: not a slot of their own, they stay open
+            if any(g["open_qty"] and not prices.get(g["instrument"]) for g in group):
+                continue
+            net = sum(g["realized"] - g["charges"] for g in group) + sum(
+                (prices[g["instrument"]] - g["avg"]) * g["open_qty"] * g.get("mult", 1) * (1 if g["action"] > 0 else -1)
+                for g in group if g["open_qty"])
+            peaks[key] = max(peaks.get(key, 0.0), net)
+            locked = lock.level(peaks[key])
+            if locked is None or net > locked:
+                continue
+            done.append(key)
+            for g in group:
+                g.pop("rearm", None)
+                g["timed_out"] = True                         # no re-entry, no second close at its exit time
+                if g["open_qty"] and not g["closing"]:
+                    g["closing"], g["tries"] = True, 0
+                    g.pop("close_to", None)
+                    closing.append(g["tradingsymbol"])
+            self._log(algo, f"Profit lock on the {key.strip('-')} legs: ₹{net:,.0f} after a best of ₹{peaks[key]:,.0f} "
+                            f"(₹{locked:,.0f} locked). Closing {', '.join(closing) or 'nothing more'}; the other legs stay.")
+        if closing:
+            return self._work_close(algo)
+        return None
+
+    def _timed_legs(self, algo: dict, now) -> tuple[str, bool] | None:
+        """Legs with their own times. A waiting leg whose entry time has come is opened at the strike its rule picks
+        now (bought legs before sold ones; a leg that cannot enter closes the position, so a sale is never left
+        without the hedge planned for it). A leg past its own exit time is closed; the others stay."""
+        book, clock = algo["book"], now.strftime("%H:%M")
+        for g in book["legs"]:
+            if g.get("late") and not g["pending"]:
+                if g["open_qty"] >= g["quantity"]:
+                    g.pop("late")
+                    g.setdefault("first", g["avg"])
+                    if g["type"] != "FUT":
+                        book["net_open"] = round(book.get("net_open", 0.0)
+                                                 - g["action"] * g["avg"] * g["quantity"] * g.get("mult", 1), 2)
+                    self._log(algo, f"{g['tradingsymbol']} entered at its own time: {g['open_qty']} at {g['avg']:,.2f}.")
+                elif g["tries"] >= ENTRY_TRIES:
+                    return self._begin_close(algo, f"{g['tradingsymbol']} did not fill at its own entry time after "
+                                                   f"{ENTRY_TRIES} tries", block=True)
+                else:
+                    try:
+                        self._send(algo, g, "BUY" if g["action"] > 0 else "SELL", g["quantity"] - g["open_qty"], "open")
+                    except OrderRejected as exc:
+                        return self._begin_close(algo, f"{g['tradingsymbol']} refused at its own entry time ({exc})",
+                                                 block=True)
+        due = sorted([g for g in book["legs"] if g.get("wait") and clock >= g["at"]], key=lambda g: g["action"] < 0)
+        if due and any(g.get("late") for g in book["legs"]):
+            return "Running: a leg is entering at its own time, waiting for the fill", True
+        for g in due:
+            if g["action"] < 0 and any(x.get("late") for x in book["legs"]):
+                return "Running: a hedge is entering at its own time, waiting for the fill", True
+            if g.get("until") and clock >= g["until"]:
+                g["wait"] = False
+                self._log(algo, f"The {g['type']} leg's own times ({g['at']}-{g['until']}) went by while the desk was "
+                                f"not watching; it is not entered.")
+                continue
+            try:
+                fresh = self.plan(algo, book["direction"])["legs"][g["index"]]
+            except (AlgoError, IndexError, KeyError) as exc:
+                return self._begin_close(algo, f"the leg due at {g['at']} cannot be priced now ({exc})", block=True)
+            for key in ("mult", "exchange", "tradingsymbol", "instrument", "strike", "expiry", "lot_size", "freeze",
+                        "tick"):
+                if key in fresh:
+                    g[key] = fresh[key]
+            g.update(wait=False, late=True, tries=0, open_qty=0, avg=0.0)
+            self._log(algo, f"Leg entry time {g['at']}: {'buying' if g['action'] > 0 else 'selling'} "
+                            f"{g['quantity']} {g['tradingsymbol']}.")
+            try:
+                self._send(algo, g, "BUY" if g["action"] > 0 else "SELL", g["quantity"], "open")
+            except OrderRejected as exc:
+                return self._begin_close(algo, f"{g['tradingsymbol']} refused at its own entry time ({exc})", block=True)
+            if g["pending"]:
+                return "Running: a leg is entering at its own time, waiting for the fill", True
+            g.pop("late")
+            g.setdefault("first", g["avg"])
+            if g["type"] != "FUT":
+                book["net_open"] = round(book.get("net_open", 0.0)
+                                         - g["action"] * g["avg"] * g["quantity"] * g.get("mult", 1), 2)
+        closing = []
+        for g in book["legs"]:
+            if g.get("until") and clock >= g["until"] and not g.get("timed_out"):
+                g["timed_out"] = True
+                g.pop("rearm", None)
+                g["wait"] = False
+                if g["open_qty"] and not g["closing"]:
+                    g["closing"], g["tries"] = True, 0
+                    g.pop("close_to", None)
+                    closing.append(g["tradingsymbol"])
+        if closing:
+            self._log(algo, f"Leg exit time: closing {', '.join(closing)}; the other legs stay.")
+            return self._work_close(algo)
+        return None
 
     def _reentries(self, algo: dict, prices: dict, now) -> tuple[str, bool] | None:
         """Open again a leg that hit its stoploss, when its rule says so; and keep working a re-entry order."""
@@ -1891,6 +2053,9 @@ class FnoAlgoEngine:
                 self._log(algo, f"Re-entry on {g['tradingsymbol']} refused ({exc}).")
         for g in [x for x in book["legs"] if x.get("rearm") and not x["open_qty"] and not x["pending"]]:
             rearm = g["rearm"]
+            if g.get("until") and now.strftime("%H:%M") >= g["until"]:
+                g["rearm"] = None                         # past the leg's own exit time: no re-entry
+                continue
             if rules.reentry_mode == "at_once":
                 try:
                     fresh = dict(self.plan(algo, book["direction"])["legs"][g["index"]])
@@ -1905,7 +2070,8 @@ class FnoAlgoEngine:
                 if not last or (last - rearm["price"]) * side < 0:
                     continue                                    # not back at the earlier entry price yet
                 fresh = {k: g[k] for k in ("mult", "exchange", "tradingsymbol", "instrument", "type", "strike", "expiry",
-                                           "series", "action", "ratio", "lot_size", "quantity", "freeze", "tick", "index")
+                                           "series", "action", "ratio", "lot_size", "quantity", "freeze", "tick", "index",
+                                           "at", "until", "exits")
                          if k in g}
             g["rearm"] = None
             fresh.update(open_qty=0, avg=0.0, realized=0.0, charges=0.0, pending=[], tries=0, closing=False,
