@@ -11,6 +11,9 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
+import threading
+import time as _time
 from datetime import date, datetime, timedelta, timezone
 
 from ..kite import KiteError
@@ -28,10 +31,46 @@ NATIVE_SEGMENT = {v: k for k, v in SEGMENTS.items()}
 ORDER_TYPES = {"LIMIT": "L", "MARKET": "MKT", "SL": "SL", "SL-M": "SL-M"}
 KITE_ORDER_TYPES = {v: k for k, v in ORDER_TYPES.items()}
 INTERVALS = {1: "1min", 3: "3min", 5: "5min", 10: "10min", 15: "15min", 30: "30min", 60: "60min"}
-# Kotak quotes and candles take an index by its name in place of a token.
+# Days one candle request may span, by Kotak interval (a wider one is refused outright, not cut). One day short of
+# Kotak's published 30/60/90/180, because both ends of the range count.
+CANDLE_SPAN = {1: 29, 3: 29, 5: 29, 10: 59, 15: 59, 30: 89, 60: 89, None: 179}
+CANDLE_YEARS = 5                 # Kotak refuses a from-date five years back or older
+CANDLE_GAP = 1.0                 # seconds between candle requests: Kotak answers 429 to a faster steady pace
+CANDLE_BURST = 3                 # requests let through back to back before the pace applies
+RETRIES_429 = 4                  # tries again after 1, 2, 4 and 8 s (Kotak sends no Retry-After)
+# An empty range (weekend, holiday, today before the open) comes back as a 400 fault with one of these texts.
+NO_DATA = ("no data found", "data not available", "no data is available", "market has not yet opened")
+# Kotak quotes and candles take an index by its name in place of a token. Names are matched case by case: candles
+# sometimes know only the upper-case spelling (INDIA VIX), so that is tried next.
 INDICES = (("NSE", "NIFTY 50", "nse_cm", "Nifty 50"), ("NSE", "NIFTY BANK", "nse_cm", "Nifty Bank"),
-           ("NSE", "NIFTY FIN SERVICE", "nse_cm", "Nifty Fin Service"), ("BSE", "SENSEX", "bse_cm", "SENSEX"))
+           ("NSE", "NIFTY FIN SERVICE", "nse_cm", "Nifty Fin Service"),
+           ("NSE", "NIFTY MID SELECT", "nse_cm", "Nifty Mid Select"), ("NSE", "NIFTY NEXT 50", "nse_cm", "Nifty Next 50"),
+           ("NSE", "INDIA VIX", "nse_cm", "India VIX"), ("BSE", "SENSEX", "bse_cm", "SENSEX"),
+           ("BSE", "BANKEX", "bse_cm", "BANKEX"))
 _IST = timezone(timedelta(hours=5, minutes=30))
+logger = logging.getLogger(__name__)
+
+
+class _Pace:
+    """Kotak's candle requests, kept under its rate for the whole desk (charts, ticker strip and algos share it)."""
+
+    def __init__(self, gap: float, burst: int):
+        self.gap, self.burst = gap, burst
+        self._lock = threading.Lock()
+        self._tokens, self._at = float(burst), _time.monotonic()
+
+    def wait(self) -> None:
+        with self._lock:
+            now = _time.monotonic()
+            self._tokens = min(self.burst, self._tokens + (now - self._at) / self.gap)
+            self._at = now
+            self._tokens -= 1
+            delay = -self._tokens * self.gap if self._tokens < 0 else 0.0
+        if delay > 0:
+            _time.sleep(delay)
+
+
+CANDLE_PACE = _Pace(CANDLE_GAP, CANDLE_BURST)
 
 
 def _expiry(value) -> date | None:
@@ -43,6 +82,10 @@ def _expiry(value) -> date | None:
     if day.year < 2020:
         day = datetime.fromtimestamp(stamp + 315511200, _IST).date()
     return day
+
+
+def ist_now_date() -> date:
+    return datetime.now(_IST).date()
 
 
 def _tick(value) -> float:
@@ -63,6 +106,8 @@ def contracts(text: str, segment: str):
         if not token or not trading:
             continue
         if segment.endswith("_cm"):
+            if "pISIN" in r and not r["pISIN"]:
+                continue        # an index row (no ISIN): indices come from INDICES, by the name Kotak answers to
             group = r.get("pGroup", "").upper()
             if exchange == "NSE":
                 if group not in ("EQ", "BE", "BZ", "SM", "ST"):
@@ -121,12 +166,24 @@ class KotakNeo(RestBroker):
         self.sid: str | None = None
         self.server: str | None = None
         self.feed_url: str | None = None
+        self._local = threading.local()
 
     def headers(self) -> dict:
-        out = {**super().headers(), "Authorization": self.creds.get("consumer_key", ""), "neo-fin-key": FIN_KEY}
-        if self.token:
-            out.update(Auth=self.token, Sid=self.sid or "")
+        """The consumer key, and the session (Auth, Sid) once signed in. Quotes, candles and the symbol files go
+        with the consumer key alone, as Kotak's SDK sends them (:meth:`_market`)."""
+        out = {**super().headers(), "Authorization": self.creds.get("consumer_key", "")}
+        if self.token and not getattr(getattr(self, "_local", None), "market", False):
+            out.update({"Auth": self.token, "Sid": self.sid or "", "neo-fin-key": FIN_KEY})
         return out
+
+    @staticmethod
+    def message(body) -> str:
+        """Kotak's error text: ``emsg``, or ``fault.message`` on the market-data endpoints."""
+        if isinstance(body, dict):
+            fault = body.get("fault")
+            if isinstance(fault, dict) and fault.get("message"):
+                return str(fault["message"])[:300]
+        return RestBroker.message(body)
 
     def token_ends(self, now):
         return next_at(now, 0, 0)
@@ -139,7 +196,8 @@ class KotakNeo(RestBroker):
             or ("token" in text and ("invalid" in text or "expired" in text))
 
     def failed(self, body) -> bool:
-        return isinstance(body, dict) and (str(body.get("stat", "")).lower() == "not_ok" or bool(body.get("error")))
+        return isinstance(body, dict) and (str(body.get("stat", "")).lower() == "not_ok" or bool(body.get("error"))
+                                           or str(body.get("status", "")).lower() == "error" or bool(body.get("fault")))
 
     def connect(self, entry: dict, timeout: float = 60.0) -> dict:
         out = super().connect(entry, timeout)
@@ -167,13 +225,14 @@ class KotakNeo(RestBroker):
             raise KiteError("The Kotak Neo TOTP secret is not valid base32 text.") from exc
         self.token = None
         first = self.request("POST", "/login/1.0/tradeApiLogin", auth=False, base=LOGIN_URL, json_body={
-            "mobileNumber": self.creds["mobile_number"], "ucc": self.creds["ucc"], "totp": code}) or {}
+            "mobileNumber": self.creds["mobile_number"], "ucc": self.creds["ucc"], "totp": code},
+            headers={"neo-fin-key": FIN_KEY}) or {}
         view = first.get("data") or {}
         if not view.get("token"):
             raise KiteError(f"Kotak Neo refused the sign-in: {self.message(first) or 'check mobile number, UCC and TOTP'}")
         second = self.request("POST", "/login/1.0/tradeApiValidate", auth=False, base=LOGIN_URL,
                               json_body={"mpin": self.creds["mpin"]},
-                              headers={"sid": view.get("sid", ""), "Auth": view["token"]}) or {}
+                              headers={"sid": view.get("sid", ""), "Auth": view["token"], "neo-fin-key": FIN_KEY}) or {}
         trade = second.get("data") or {}
         if not trade.get("token"):
             raise KiteError(f"Kotak Neo refused the MPIN: {self.message(second)}")
@@ -198,10 +257,30 @@ class KotakNeo(RestBroker):
         return str(given or FEED_URL)
 
     def _api(self, method: str, path: str, form: dict | None = None, params=None):
+        """An account or order call: the session (Auth, Sid) goes with it."""
         kw = {"params": params, "base": self.server or LOGIN_URL}
         if form is not None:
             kw.update(data={"jData": json.dumps(form)}, headers={"Content-Type": "application/x-www-form-urlencoded"})
         return self.request(method, path, **kw)
+
+    def _market(self, path: str, params=None, base: str | None = None, pace: _Pace | None = None):
+        """A quote, candle or symbol-file call (the consumer key alone, no session needed), tried again after
+        Kotak's "too many requests"."""
+        self._local.market = True
+        try:
+            for attempt in range(RETRIES_429 + 1):
+                if pace:
+                    pace.wait()
+                try:
+                    return self.request("GET", path, params=params, auth=False, base=base or self.server or LOGIN_URL)
+                except KiteError as exc:
+                    text = str(exc).lower()
+                    if attempt == RETRIES_429 or not ("429" in text or "too many" in text):
+                        raise
+                _time.sleep(2 ** attempt)
+            return None
+        finally:
+            self._local.market = False
 
     @staticmethod
     def _rows(body) -> list:
@@ -213,7 +292,7 @@ class KotakNeo(RestBroker):
     # -- instruments ---------------------------------------------------------
 
     def _load_instruments(self):
-        body = self.request("GET", "/script-details/1.0/masterscrip/file-paths", auth=False, base=LOGIN_URL) or {}
+        body = self._market("/script-details/1.0/masterscrip/file-paths", base=LOGIN_URL) or {}
         paths = ((body.get("data") or {}).get("filesPaths") or []) if isinstance(body, dict) else []
         out = list(index_contracts())
         for segment in SEGMENTS:
@@ -287,7 +366,11 @@ class KotakNeo(RestBroker):
                         "buy_value": buy_amt, "sell_value": sell_amt, "product": str(r.get("prod") or "").upper(),
                         "last_price": None, "multiplier": factor, "_cash": sell_amt - buy_amt})
         open_names = [f"{p['exchange']}:{p['tradingsymbol']}" for p in out if p["quantity"]]
-        last = self.ltp(open_names) if open_names else {}
+        try:
+            last = self.ltp(open_names) if open_names else {}
+        except KiteError as exc:          # positions still show, without a live price, when quotes are refused
+            logger.warning("Kotak Neo prices for open positions failed: %s", exc)
+            last = {}
         for p in out:
             price = last.get(f"{p['exchange']}:{p['tradingsymbol']}")
             p["last_price"] = price
@@ -324,19 +407,22 @@ class KotakNeo(RestBroker):
     # -- market data ---------------------------------------------------------
 
     def _native_quotes(self, rows: dict[str, dict]) -> dict[str, dict]:
-        out, names = {}, list(rows)
+        from urllib.parse import quote
+
+        out, names, failure = {}, list(rows), None
         for start in range(0, len(names), 50):
             chunk = {f"{rows[n]['_native']['segment']}|{rows[n]['_native']['token']}": n for n in names[start:start + 50]}
-            from urllib.parse import quote
-
             path = f"/script-details/1.0/quotes/neosymbol/{quote(','.join(chunk), safe='|,')}/all"
-            body = self.request("GET", path, base=self.server or LOGIN_URL)
-            for q in self._rows(body) if not isinstance(body, list) else body:
-                if not isinstance(q, dict):
-                    continue
-                key = f"{str(q.get('exchange') or '').lower()}|{q.get('exchange_token')}"
-                name = chunk.get(key) or next((n for k, n in chunk.items() if k.endswith(f"|{q.get('exchange_token')}")), None)
-                if not name:
+            try:
+                body = self._market(path)
+            except KiteError as exc:      # one refused batch (an unknown code) must not blank every other price
+                logger.warning("Kotak Neo quotes refused for %d instruments: %s", len(chunk), exc)
+                failure = exc
+                continue
+            answers = [q for q in (body if isinstance(body, list) else self._rows(body)) if isinstance(q, dict)]
+            for position, q in enumerate(answers):
+                name = self._quote_owner(q, chunk, position, len(answers))
+                if not name or name in out:
                     continue
                 ohlc, depth = q.get("ohlc") or {}, q.get("depth") or {}
                 out[name] = kite_quote(
@@ -347,13 +433,50 @@ class KotakNeo(RestBroker):
                     q.get("lstup_time"),
                     [{"price": number(d.get("price")), "quantity": int(number(d.get("quantity")))} for d in depth.get("buy") or []],
                     [{"price": number(d.get("price")), "quantity": int(number(d.get("quantity")))} for d in depth.get("sell") or []])
+        if not out and failure is not None:
+            raise failure
         return out
+
+    @staticmethod
+    def _quote_owner(q: dict, chunk: dict[str, str], position: int, answered: int) -> str | None:
+        """Which asked-for instrument a quote row answers. Kotak echoes the segment and token, but for an index it
+        may echo another spelling or a number, so the row's place in the answer settles it when all came back."""
+        segment, token = str(q.get("exchange") or "").lower(), str(q.get("exchange_token") or "")
+        name = chunk.get(f"{segment}|{token}")
+        if name:
+            return name
+        lowered = {k.lower(): n for k, n in chunk.items()}
+        name = lowered.get(f"{segment}|{token}".lower()) or next(
+            (n for k, n in lowered.items() if token and k.endswith(f"|{token.lower()}")), None)
+        if name:
+            return name
+        if answered == len(chunk):
+            return list(chunk.values())[position]
+        return None
 
     def _native_candles(self, row: dict, minutes: int | None, start, end, oi: bool) -> list:
         native = row["_native"]
-        body = self.request("GET", "/market-data/1.0/historical/details", base=self.server or LOGIN_URL, params={
-            "neosymbol": f"{native['segment']}|{native['token']}", "interval": "D" if minutes is None else INTERVALS[minutes],
-            "fromdate": f"{start:%Y-%m-%d}", "todate": f"{end:%Y-%m-%d}"}) or {}
+        earliest = datetime.combine(ist_now_date() - timedelta(days=365 * CANDLE_YEARS), datetime.min.time())
+        if end < earliest:
+            return []
+        start = max(start, earliest)
+        names = [native["token"]]
+        if native.get("index") and str(native["token"]).upper() != str(native["token"]):
+            names.append(str(native["token"]).upper())
+        params = {"interval": "D" if minutes is None else INTERVALS[minutes],
+                  "fromdate": f"{start:%Y-%m-%d}", "todate": f"{end:%Y-%m-%d}"}
+        body, refused = None, None
+        for name in names:
+            try:
+                body = self._market("/market-data/1.0/historical/details", base=self.server or LOGIN_URL,
+                                    params={"neosymbol": f"{native['segment']}|{name}", **params}, pace=CANDLE_PACE) or {}
+                break
+            except KiteError as exc:
+                if any(marker in str(exc).lower() for marker in NO_DATA):
+                    return []           # a weekend, a holiday or today before the open: no candles, not an error
+                refused = exc
+        if body is None:
+            raise refused or KiteError("Kotak Neo sent no candles.")
         data = body.get("data") if isinstance(body, dict) else None
         out = []
         for c in (data or {}).get("candles") or []:
@@ -366,6 +489,9 @@ class KotakNeo(RestBroker):
                     item["date"] = item["date"][:10] + "T00:00:00+0530"
                 out.append(item)
         return out
+
+    def candle_span(self, minutes: int | None) -> int:
+        return CANDLE_SPAN.get(minutes, CANDLE_SPAN[1])
 
     # -- orders --------------------------------------------------------------
 
