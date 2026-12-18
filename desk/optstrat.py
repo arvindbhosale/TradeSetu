@@ -59,6 +59,7 @@ chance of profit, Greeks and margin.
 from __future__ import annotations
 
 import math
+import re
 from datetime import date, timedelta
 
 import numpy as np
@@ -69,7 +70,7 @@ from .charges import futures_charges
 from .fno import BSE_INDICES, exchange_of
 from .futures import monthly_expiries
 from .options import RATE, STRIKE_STEP, bs_greeks, bs_price, implied_vol, option_charges
-from .risk import ExitRules, reward_targets
+from .risk import NO_LOCK, ExitRules, ProfitLock, from_payload, reward_targets
 from .scalein import NONE as NO_ADDS, Adds, floor_after, needs_stop
 from .scaleout import NONE as NO_STEPS, Steps
 
@@ -362,13 +363,115 @@ def own_legs(raw) -> list[dict]:
             raise ValueError(f"Leg {n}: expiry must be near or far.")
         if kind == "FUT":
             strikes, series = 0, "near"
-        out.append({"action": 1 if side == "BUY" else -1, "type": kind, "off": f"{int(strikes):+d}" if strikes else "0",
-                    "n": int(strikes), "ratio": int(lots), "series": series})
+        spec = {"action": 1 if side == "BUY" else -1, "type": kind, "off": f"{int(strikes):+d}" if strikes else "0",
+                "n": int(strikes), "ratio": int(lots), "series": series}
+        spec.update(_leg_own(leg, n, kind))
+        out.append(spec)
     if all(x["type"] == "FUT" for x in out):
         raise ValueError("Add at least one option leg (the Futures backtest trades futures alone).")
     if all(x["series"] == "far" for x in out if x["type"] != "FUT"):
         raise ValueError("At least one option leg must be on the near expiry (the far one is sold back when it expires).")
     return out
+
+
+_HHMM = re.compile(r"([01]?\d|2[0-3]):[0-5]\d")
+
+
+def _leg_own(leg: dict, n: int, kind: str) -> dict:
+    """A leg's own settings, checked: ``at`` / ``until`` (its entry and exit times, "HH:MM"; None for the
+    strategy's) and ``rules`` (its own stoploss, target and trailing stoploss, ``risk.ExitRules``, in place of the
+    shared rules for every leg; None for those). Futures legs follow the strategy."""
+    out = {}
+    for key, name, label in (("entry_time", "at", "entry time"), ("exit_time", "until", "exit time")):
+        value = str(leg.get(key) or "").strip()
+        if not value:
+            continue
+        if not _HHMM.fullmatch(value):
+            raise ValueError(f"Leg {n}: {label} must be a time like 10:30.")
+        out[name] = value.zfill(5)
+    raw = leg.get("exits")
+    if raw:
+        if not isinstance(raw, dict):
+            raise ValueError(f"Leg {n}: its stoploss settings are not readable.")
+        if raw.get("reentry") or raw.get("cost_after"):
+            raise ValueError(f"Leg {n}: re-entry and stoploss to cost are set for every leg together, not one leg.")
+        try:
+            rules = from_payload({"unit": raw.get("unit") or "pct", "stop_loss": raw.get("stop_loss"),
+                                  "target": raw.get("target"), "trail_every": raw.get("trail_every"),
+                                  "trail_by": raw.get("trail_by")}, f"Leg {n}")
+        except ValueError as exc:
+            raise ValueError(f"{str(exc).rstrip('.')}.") from None
+        if rules.active:
+            out["rules"] = rules
+    if kind == "FUT" and out:
+        raise ValueError(f"Leg {n}: own times and stoplosses are for option legs; a futures leg follows the strategy.")
+    return out
+
+
+def rules_words(r: ExitRules) -> str:
+    """A leg's own rules in short words: stoploss ₹30, target 50%, trail every ₹10 by ₹5."""
+    def v(x):
+        return f"{x:g}%" if r.unit == "pct" else f"₹{x:g}"
+    parts = [f"stoploss {v(r.stop_loss)}" if r.stop_loss else "", f"target {v(r.target)}" if r.target else "",
+             f"trail every {v(r.trail_every)} by {v(r.trail_by)}" if r.trail_every else ""]
+    return ", ".join(p for p in parts if p)
+
+
+def leg_settings(x: dict) -> dict:
+    """A leg spec's own settings as sent and saved (``entry_time``, ``exit_time``, ``exits``), only those it has."""
+    out = {}
+    if x.get("at"):
+        out["entry_time"] = x["at"]
+    if x.get("until"):
+        out["exit_time"] = x["until"]
+    if x.get("rules") is not None:
+        r = x["rules"]
+        out["exits"] = {"unit": r.unit, "stop_loss": r.stop_loss, "target": r.target, "trail_every": r.trail_every,
+                        "trail_by": r.trail_by}
+    return out
+
+
+def leg_out(x: dict) -> dict:
+    """A leg spec as the leg builder sends it (side, type, strikes, lots, expiry, and its own settings)."""
+    return {"side": "BUY" if x["action"] > 0 else "SELL", "type": x["type"], "strikes": x["n"], "lots": x["ratio"],
+            "expiry": x["series"], **leg_settings(x)}
+
+
+def leg_time(text):
+    """"HH:MM" as a time of day; None stays None."""
+    return pd.Timestamp(f"2000-01-01 {text}").time() if text else None
+
+
+def check_leg_times(specs: list[dict], mode: str, entry_time: str, exit_time: str) -> None:
+    """Leg entry and exit times: intraday only, inside the strategy's own times, and never leaving a sold option
+    leg without the bought legs that cover it (a hedge entering after the sale, or leaving before it)."""
+    timed = [x for x in specs if x.get("at") or x.get("until")]
+    if not timed:
+        return
+    if mode != "intraday":
+        raise ValueError("Leg entry and exit times are for intraday strategies. A positional or signal strategy "
+                         "runs on day candles, and enter today, exit tomorrow spans two days: leave the leg times blank.")
+    for n, x in enumerate(specs, 1):
+        start, end = x.get("at") or entry_time, x.get("until") or exit_time
+        if not entry_time <= start < exit_time:
+            raise ValueError(f"Leg {n}: its entry time {start} must be from the strategy's entry time {entry_time} "
+                             f"and before its exit time {exit_time}.")
+        if not start < end <= exit_time:
+            raise ValueError(f"Leg {n}: its exit time {end} must be after its entry time {start} and at most the "
+                             f"strategy's exit time {exit_time}.")
+    window = [(x.get("at") or entry_time, x.get("until") or exit_time) for x in specs]
+    for n, x in enumerate(specs):
+        if x["action"] > 0 or x["type"] == "FUT":
+            continue
+        cover = [m for m, y in enumerate(specs) if y["action"] > 0 and y["type"] == x["type"]]
+        if not cover:
+            continue                     # sold with no hedge of its type: nothing to keep in step
+        start, end = window[n]
+        if not any(window[m][0] <= start and window[m][1] >= end for m in cover):
+            kind = "call" if x["type"] == "CE" else "put"
+            raise ValueError(f"Leg {n + 1} sells a {kind} that the bought {kind} legs cover, but no bought {kind} is "
+                             f"open for all of {start}-{end}. A hedge must enter at or before the sale and exit at or "
+                             f"after it, or the sold leg is uncovered and needs much more margin.")
 
 
 def legs_for(structure: str, k: int, w: int, legs=None) -> list[dict]:
@@ -391,8 +494,13 @@ def legs_text(specs: list[dict]) -> str:
     parts = []
     for x in specs:
         what = "Futures" if x["type"] == "FUT" else f"{strike_words(x['n'])} {x['type']}"
+        own = []
+        if x.get("at") or x.get("until"):
+            own.append(f"{x.get('at') or 'start'}-{x.get('until') or 'end'}")
+        if x.get("rules") is not None:
+            own.append(rules_words(x["rules"]))
         parts.append(f"{'Buy' if x['action'] > 0 else 'Sell'} {str(x['ratio']) + '× ' if x['ratio'] > 1 else ''}{what}"
-                     f"{' (far)' if x['series'] == 'far' else ''}")
+                     f"{' (far)' if x['series'] == 'far' else ''}{' [' + '; '.join(own) + ']' if own else ''}")
     return ", ".join(parts)
 
 
@@ -566,7 +674,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                   slippage_pct: float = 1.0, slippage_pts: float = 0.0, holidays=frozenset(),
                   risk_free_rate_pct: float = 6.5, leg_exits: ExitRules | None = None, leg_scope: str = "sold", history=None, legs=None,
                   stop_rs: float = 0.0, target_rs: float = 0.0, expiry_ahead: int = 0, steps: Steps = NO_STEPS,
-                  adds: Adds = NO_ADDS, rr: float = 0.0, hedge_exit: str = "all", dte=()) -> dict:
+                  adds: Adds = NO_ADDS, rr: float = 0.0, hedge_exit: str = "all", dte=(), lock: ProfitLock = NO_LOCK) -> dict:
     """Backtest one structure. ``leg_exits`` are each option leg's own exit rules (stoploss, target, trailing,
     stoploss to cost, re-entry; ``risk.ExitRules``, distances on the leg's premium) for the legs ``leg_scope``
     names: ``sold``, ``bought`` or ``all``. Without them ``leg_sl_pct`` is a % stoploss on each sold leg.
@@ -585,9 +693,13 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
     ``hedge_exit``: what a bought leg's own exit rule does while it covers a sold leg (``HEDGE_EXITS``).
     ``dte``: enter only this many trading days before the nearest expiry (``check_dte``; 0 is expiry day), the way
     "DTE 1-4" strategies run whatever weekday the expiry falls on. Empty: every day.
-    Averaging down (``adds`` with ``direction`` ``down``) needs a whole-position stoploss and covered sold legs."""
+    Averaging down (``adds`` with ``direction`` ``down``) needs a whole-position stoploss and covered sold legs.
+    ``lock``: lock profit on the whole position (``risk.ProfitLock``), on its profit after charges at each candle's
+    close."""
     legs, ahead = expiry_shift(legs, expiry_ahead)
     specs = legs_for(structure, k, w, legs)
+    check_leg_times(specs, mode, entry_time, exit_time)
+    own_rules = any(x.get("rules") is not None for x in specs)
     dte = check_dte(list(dte))
     if dte and mode == "signal":
         raise ValueError("Days to expiry is for calendar entries (intraday, overnight, positional), not signal mode.")
@@ -714,6 +826,42 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                 return listed[0]
         return expiry_after(underlying, after, expiry_kind, least, holidays)
 
+    def rules_of(g) -> ExitRules:
+        """A leg's exit rules: its own when it has them, else the rules shared by every leg."""
+        return g.get("rules") or leg_exits
+
+    def timed_legs(i, stamp, after_stops: bool) -> None:
+        """Leg entry times (before the stops: a waiting leg is bought or sold at this candle's open, at the strike
+        its entry rule picks now) and leg exit times (after them: closed at this candle's close)."""
+        nonlocal cash, total_charges
+        moment = stamp.time()
+        for g in list(book["legs"]):
+            if not after_stops and g.get("wait") and moment >= g["at"]:
+                if g["until"] is not None and moment >= g["until"]:
+                    g["wait"] = False                   # its whole time went by inside one candle: never opened
+                    continue
+                atm = round(opens[i] / step) * step
+                if g["type"] != "FUT":
+                    g["strike"] = float(max(atm + g["n"] * step, step))
+                mid = pricer.price(g, opens[i], stamp, g["expiry"])
+                if g["type"] != "FUT":
+                    pricer.count()
+                    g["source"] = pricer.source
+                g.update(entry=fill_at(mid, g["action"] > 0, g["type"]), mid=mid, best=mid, open=True, wait=False,
+                         reopened_i=i)
+                fee = leg_fee(g, "BUY" if g["action"] > 0 else "SELL", g["entry"])
+                cash -= fee
+                total_charges += fee
+                book["fees"] += fee
+                if g["type"] != "FUT":
+                    book["net_open"] += -g["action"] * g["ratio"] * g["entry"] * book["qty"]
+            elif after_stops and g["until"] is not None and moment >= g["until"]:
+                g["rearm"] = None
+                if g["open"]:
+                    close_leg(g, pricer.price(g, closes[i], stamp, g["expiry"]))
+                    if g["type"] != "FUT":
+                        pricer.count()
+
     def open_book(i, spot, stamp):
         nonlocal cash, total_charges, skipped, book
         # Overnight: an expiry at least a day away, so the legs are still there at tomorrow's exit time.
@@ -728,30 +876,36 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
             kind = x["type"]
             strike = max(atm + x["n"] * step, step) if kind != "FUT" else 0.0
             leg = {"action": x["action"], "type": kind, "strike": float(strike), "ratio": x["ratio"], "series": x["series"],
-                   "expiry": far if x["series"] == "far" else expiry, "open": True, "n": x["n"]}
+                   "expiry": far if x["series"] == "far" else expiry, "open": True, "n": x["n"],
+                   "rules": x.get("rules"), "at": leg_time(x.get("at")), "until": leg_time(x.get("until"))}
             mid = pricer.price(leg, spot, stamp, leg["expiry"])
-            if kind != "FUT":
+            # A leg with a later entry time waits: its strike is picked, and its price paid, when that time comes.
+            leg["wait"] = leg["at"] is not None and stamp.time() < leg["at"]
+            if kind != "FUT" and not leg["wait"]:
                 pricer.count()
                 leg["source"] = pricer.source
             leg["entry"] = fill_at(mid, x["action"] > 0, kind)
             leg["mid"] = leg["best"] = mid
-            leg["reentries_left"] = leg_exits.reentry
+            leg["reentries_left"] = rules_of(leg).reentry
+            if leg["wait"]:
+                leg["open"] = False
             legs.append(leg)
         margin = estimate_margin(legs, spot, qty, margin_pct)
         if margin > cash:
             skipped += 1
             if pricer.used is not None:             # nothing was filled
                 for g in legs:
-                    if g["type"] != "FUT":
+                    if g["type"] != "FUT" and not g["wait"]:
                         pricer.used[g.get("source", "model")] -= 1
             return
-        fees = sum(leg_fee(g, "BUY" if g["action"] > 0 else "SELL", g["entry"], qty) for g in legs)
+        fees = sum(leg_fee(g, "BUY" if g["action"] > 0 else "SELL", g["entry"], qty) for g in legs if not g["wait"])
         cash -= fees
         total_charges += fees
-        net = sum(-g["action"] * g["ratio"] * g["entry"] for g in legs if g["type"] != "FUT") * qty     # + credit, − debit
+        net = sum(-g["action"] * g["ratio"] * g["entry"] for g in legs
+                  if g["type"] != "FUT" and not g["wait"]) * qty     # + credit, − debit
         book = {"legs": legs, "expiry": expiry, "opened_i": i, "margin": margin, "net_open": net, "fees": fees,
                 "realised": 0.0, "stopped": 0, "reentries": 0, "spot": spot, "qty": qty, "lots": lots, "done": 0,
-                "partials": [], "bought": lots, "adds_done": 0, "adds": [], "floor": None,
+                "partials": [], "bought": lots, "adds_done": 0, "adds": [], "floor": None, "peak": 0.0,
                 # the loss the first entry's whole-position stoploss planned, in rupees (0: none set)
                 "risk": max(stop_rs, stop_pct / 100 * (abs(net) or margin)) if (stop_rs or stop_pct) else 0.0}
 
@@ -931,7 +1085,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                     if g["type"] != "FUT":
                         pricer.count()
         pnl = book["realised"] - book["fees"]
-        strikes = _label(book["legs"], book["expiry"])
+        strikes = _label([g for g in book["legs"] if not g.get("wait")] or book["legs"], book["expiry"])
         fmt = "%Y-%m-%d %H:%M" if intraday else "%Y-%m-%d"
         trades.append({"contract": f"{underlying} {book['expiry']:%d %b} {strikes}", "entry_date": stamps[book["opened_i"]].strftime(fmt),
                        "exit_date": stamp.strftime(fmt), "quantity": qty, "lots": lots, "entry_price": round(book["net_open"] / qty, 2),
@@ -946,6 +1100,8 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
         book = None
 
     def in_scope(g) -> bool:
+        if g.get("rules") is not None:
+            return g["type"] != "FUT"          # its own rules, whichever side it is
         return g["type"] != "FUT" and (leg_scope == "all" or (g["action"] < 0) == (leg_scope == "sold"))
 
     def premium_range(g, i, stamp) -> tuple[float, float, float]:
@@ -974,7 +1130,10 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
             rearm = g.get("rearm")
             if not rearm or rearm["after"] >= i:
                 continue
-            if leg_exits.reentry_mode == "at_once":
+            if g.get("until") is not None and stamp.time() >= g["until"]:
+                g["rearm"] = None                   # past the leg's own exit time: no re-entry
+                continue
+            if rules_of(g).reentry_mode == "at_once":
                 # Straight away: the entry rule picks the strike again, from the index now.
                 atm = round(opens[i] / step) * step
                 fresh = {**g, "strike": float(max(atm + g["n"] * step, step))}
@@ -1072,13 +1231,13 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
 
     def check_stops(i, stamp):
         """Each leg's own exit rules (at the candle's worst point), then the whole position's stop and target."""
-        if leg_exits.active:
+        if leg_exits.active or own_rules:
             for g in list(book["legs"]):
-                if not (g["open"] and in_scope(g)) or g.get("reopened_i") == i:
+                if not (g["open"] and in_scope(g) and rules_of(g).active) or g.get("reopened_i") == i:
                     continue
                 side = g["action"]
                 first, low, high = premium_range(g, i, stamp)
-                stop, kind, goal = leg_exits.levels(g["mid"], g["best"], side)
+                stop, kind, goal = rules_of(g).levels(g["mid"], g["best"], side)
                 worst, best_now = (low, high) if side > 0 else (high, low)
                 stop_hit = stop is not None and (worst - stop) * side <= 0
                 goal_hit = not stop_hit and goal is not None and (best_now - goal) * side >= 0
@@ -1117,13 +1276,21 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                     close_leg(g, first if gapped else goal)
                 else:
                     g["best"] = max(g["best"], high) if side > 0 else min(g["best"], low)
-        if book and (stop_pct or target_pct or stop_rs or target_rs or steps.active or book["floor"] is not None):
+        if book and (stop_pct or target_pct or stop_rs or target_rs or steps.active or book["floor"] is not None
+                     or lock.active):
             base = abs(book["net_open"]) or book["margin"]
             # Inside the candle: the stoploss always; the target once no profit step is left to take on the way up.
             why = path_exit(i, stamp, base, targets=book["done"] >= len(plan))
             if why:
                 return why
             running = book["realised"] + mtm(closes[i], stamp)
+            if lock.active:
+                # After the charges paid so far, as the live algo counts it.
+                net = running - book["fees"]
+                book["peak"] = max(book["peak"], net)
+                locked = lock.level(book["peak"])
+                if locked is not None and net <= locked:
+                    return "profit lock"
             if stop_rs and running <= -stop_rs:
                 return "stoploss in ₹"
             if stop_pct and running <= -stop_pct / 100 * base:
@@ -1151,8 +1318,9 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
         return None
 
     def live(b) -> bool:
-        """Whether the position still has an open leg, or a stopped leg waiting to re-enter."""
-        return any(g["open"] or g.get("rearm") for g in b["legs"])
+        """Whether the position still has an open leg, a stopped leg waiting to re-enter, or a leg waiting for its
+        own entry time."""
+        return any(g["open"] or g.get("rearm") or g.get("wait") for g in b["legs"])
 
     days_index = stamps.normalize()
     # "Exit days before expiry" counts trading sessions to the expiry day, holidays left out, as the F&O algo does.
@@ -1202,12 +1370,16 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                 open_book(i, opens[i], stamp)
             if book is not None:
                 if moment < t_exit:
+                    timed_legs(i, stamp, after_stops=False)
                     check_reentries(i, stamp)
                 reason = check_stops(i, stamp)
+                if book is not None and not reason:
+                    timed_legs(i, stamp, after_stops=True)
                 last_of_day = i + 1 == len(bars) or days_index[i + 1] != days_index[i]
                 expired = stamp >= book["expiry"]
                 if reason or moment >= t_exit or last_of_day or expired or not live(book):
-                    close_book(i, spot, stamp, reason or ("expiry" if expired else "time exit"), at_expiry=expired)
+                    close_book(i, spot, stamp, reason or ("expiry" if expired else "time exit" if live(book) else
+                                                          "every leg exited on its own rules"), at_expiry=expired)
         else:
             if book is not None:
                 expiry_day = book["expiry"].normalize()
@@ -1264,8 +1436,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                    adds_made=adds_made, adds_skipped=adds_skipped,
                    avg_margin=round(float(np.mean([t["margin"] for t in trades])), 0) if trades else None)
     return {"strategy": {"name": f"{name} · {mode}"}, "structure": structure, "mode": mode,
-            "legs": [{"side": "BUY" if x["action"] > 0 else "SELL", "type": x["type"], "strikes": x["n"], "lots": x["ratio"],
-                      "expiry": x["series"]} for x in specs], "legs_text": legs_text(specs),
+            "legs": [leg_out(x) for x in specs], "legs_text": legs_text(specs),
             "params": {"capital": capital, "risk_free_rate_pct": risk_free_rate_pct,
                        "exchange": exchange, **_schedule_params(mode, entry_time, exit_time, weekdays, dte, min_days,
                                                                 exit_days_before),
@@ -1274,7 +1445,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                        "stop_rs": stop_rs, "target_rs": target_rs, "steps": steps.as_dict() if steps.active else None,
                        "adds": adds.as_dict() if adds.active else None,
                        "leg_exits": leg_exits.as_dict(), "leg_scope": leg_scope, "rr": rr or 0.0,
-                       "hedge_exit": hedge_exit, "slippage_pct": slippage_pct, "slippage_pts": slip_pts},
+                       "hedge_exit": hedge_exit, "lock": lock.as_dict() if lock.active else None, "slippage_pct": slippage_pct, "slippage_pts": slip_pts},
             "simulated": pricer.used is None or pricer.used["model"] > 0, "pricing": pricer.used,
             "symbol": underlying, "skipped_entries": skipped,
             "period": {"start": curve.index[0].strftime("%Y-%m-%d"), "end": curve.index[-1].strftime("%Y-%m-%d"),

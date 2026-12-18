@@ -1056,7 +1056,7 @@
           expiry_kind: body.expiry_kind, ...readExpiryPick($("#bt-deploy-expiry")), schedule: body.mode, entry_time: body.entry_time, exit_time: body.exit_time,
           exit_days_before: body.exit_days_before, min_days: body.min_days, strategy: body.strategy, weekdays: body.weekdays, dte: body.dte || [], k: body.k, w: body.w,
           legs: body.legs, lots: body.lots, leg_exits: body.leg_exits, leg_scope: body.leg_scope, hedge_exit: body.hedge_exit || "all", max_loss: maxLoss, target: Number(body.target_rs || 0),
-          stop_pct: Number(body.stop_pct || 0), target_pct: Number(body.target_pct || 0), rr: Number(body.rr || 0), margin_pct: body.margin_pct, mode, steps: body.steps, adds: body.adds } });
+          stop_pct: Number(body.stop_pct || 0), target_pct: Number(body.target_pct || 0), rr: Number(body.rr || 0), margin_pct: body.margin_pct, mode, steps: body.steps, adds: body.adds, lock: body.lock || null } });
         made.push(name); await refreshFnoAlgos();
       } else if (kind === "options") {
         // Bought calls lean bullish (on while the strategy is long); bought puts bearish (on once it has turned flat),
@@ -2014,9 +2014,10 @@
     $("#fno-steps").load(a.steps);
     $("#fno-adds").load(a.adds);
     ["stop_pct", "target_pct"].forEach((key) => { form.elements[key].value = a[key] || 0; });
+    loadLock(form, a.lock);
     const note = a.book ? `“${a.name}” has open legs, so only the whole position's stoploss and target, each leg's exit rules, the profit steps, the adds and the limit buffer can change. Exit, or clear the legs, to change the rest.`
       : `Editing “${a.name}”. ${a.enabled ? "It keeps running with the new settings." : "It stays stopped."} Changing Paper/Live stops it.`;
-    beginAlgoEdit("fno", a, note, a.book ? ["max_loss", "target", "stop_pct", "target_pct", "rr", "hedge_exit", "leg_rules", "limit_buffer_pct", "max_spread_pct", "spread_cost_pct", "leg_scope", "exits", "steps", "adds"] : null);
+    beginAlgoEdit("fno", a, note, a.book ? ["max_loss", "target", "stop_pct", "target_pct", "rr", "hedge_exit", "leg_rules", "limit_buffer_pct", "max_spread_pct", "spread_cost_pct", "leg_scope", "exits", "steps", "adds", "lock_at", "lock_keep", "lock_every", "lock_by"] : null);
     if (form.rrSync) form.rrSync();                    // the target boxes stay off while a risk:reward is set
     fnoLegs.lock(Boolean(a.book));                     // open legs cannot change; Add leg and Remove are off too
   }
@@ -2802,6 +2803,16 @@
   setInterval(() => { if (!$("#algo-overnight").hidden && !$("#tab-algos").hidden && !document.hidden) refreshOvernight(false); }, 10000);
 
   let fnoLegs = null;                                  // the F&O algo form's leg editor, made in startFnoAlgos
+  // Lock profit on the whole position, as sent: null when its first box is 0.
+  function lockOf(form) {
+    const n = (name) => Number(form[name].value || 0);
+    return n("lock_at") ? { at: n("lock_at"), keep: n("lock_keep"), every: n("lock_every"), by: n("lock_by") } : null;
+  }
+  function loadLock(form, lock) {
+    const x = lock || {};
+    [["lock_at", "at"], ["lock_keep", "keep"], ["lock_every", "every"], ["lock_by", "by"]].forEach(([name, key]) => { form[name].value = x[key] || 0; });
+  }
+
   function fnoBody(form) {
     const num = (name) => Number(form[name].value || 0);
     const params = {};
@@ -2814,7 +2825,7 @@
       exit_days_before: num("exit_days_before"), min_days: num("min_days"), strategy: form.strategy.value, strategy_params: params,
       weekdays: $$("input[name=fwd]", form).filter((c) => c.checked).map((c) => Number(c.value)),
       dte: form.kind.value === "structure" ? dteOf(form, "fdte") : [],
-      k: num("k"), w: num("w"), lots: num("lots"), leg_exits: legExitsOf(form, "fno-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, max_loss: num("max_loss"), target: num("target"),
+      lock: lockOf(form), k: num("k"), w: num("w"), lots: num("lots"), leg_exits: legExitsOf(form, "fno-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, max_loss: num("max_loss"), target: num("target"),
       stop_pct: num("stop_pct"), target_pct: num("target_pct"), ...rrFields(form, ["target", "target_pct"]), limit_buffer_pct: num("limit_buffer_pct"), margin_pct: num("margin_pct"), max_spread_pct: num("max_spread_pct"), spread_cost_pct: num("spread_cost_pct"), mode: form.mode.value, steps: $("#fno-steps").read(), adds: $("#fno-adds").read(),
       ...(form.kind.value === "structure" && fnoLegs ? { legs: fnoLegs.own() || null } : {}),
       ...(form.kind.value === "structure" && form.structure.value === "custom" ? { bias: form.bias.value || null } : {}),
@@ -5019,7 +5030,7 @@
   // A leg's strike in words, counted from the money: ATM, ATM+2, ATM−3.
   function strikeWords(n) { return !n ? "ATM" : `ATM${n > 0 ? "+" : "−"}${Math.abs(n)}`; }
   function legsWords(legs) {
-    return legs.map((g) => `${g.side === "BUY" ? "Buy" : "Sell"} ${g.lots > 1 ? g.lots + "× " : ""}${g.type === "FUT" ? "Futures" : `${strikeWords(g.strikes)} ${g.type}`}${g.expiry === "far" && g.type !== "FUT" ? " (expiry after)" : ""}`).join(", ");
+    return legs.map((g) => `${g.side === "BUY" ? "Buy" : "Sell"} ${g.lots > 1 ? g.lots + "× " : ""}${g.type === "FUT" ? "Futures" : `${strikeWords(g.strikes)} ${g.type}`}${g.expiry === "far" && g.type !== "FUT" ? " (expiry after)" : ""}${g.entry_time || g.exit_time ? ` ${g.entry_time || "start"}-${g.exit_time || "end"}` : ""}${g.exits ? " (own stoploss)" : ""}`).join(", ");
   }
   // Option strategy picker: presets grouped by market view, then "Your own strategy".
   function structureOptions(select, list) {
@@ -5039,27 +5050,64 @@
     const presetLegs = (x) => x.legs.map(([action, type, off, ratio, series]) => ({ side: action > 0 ? "BUY" : "SELL", type, strikes: type === "FUT" ? 0 : offsetOf(off), lots: ratio || 1, expiry: series || "near" }));
     const strikeText = (n) => strikeWords(n) + (spotNow && spotNow.atm ? ` (${inr.format(spotNow.atm + n * spotNow.step)})` : "");
     const select = (name, value, options) => h("select", { name, "aria-label": name.slice(4) }, ...options.map(([v, t]) => h("option", { value: v, text: t, selected: String(v) === String(value) })));
+    // A leg's own settings, under its row: entry and exit time, stoploss, target and trailing stoploss in ₹ (on the
+    // option's price) or %. Blank boxes mean the strategy's times and the shared rules for every leg.
+    const moreRow = (leg) => {
+      const x = leg.exits || {}, num = (v) => (v ? String(v) : "");
+      const box = (name, label, value, hint) => h("label", {}, label + " ", h("input", { name, value, inputmode: "decimal", placeholder: hint || "", style: "width:5.5em" }));
+      const time = (name, label, value) => h("label", {}, label + " ", h("input", { name, value: value || "", placeholder: "strategy's", pattern: "\\d{1,2}:\\d{2}", style: "width:6em" }));
+      return h("tr", { class: "leg-more" }, h("td", { colspan: "6" }, h("div", { class: "row leg-more-row" },
+        time("leg_at", "Entry time", leg.entry_time), time("leg_until", "Exit time", leg.exit_time),
+        h("label", {}, "Stoploss in ", select("leg_unit", x.unit || "pct", [["points", "₹ on the option price"], ["pct", "% of the entry price"]])),
+        box("leg_sl", "Stoploss", num(x.stop_loss)), box("leg_tg", "Target", num(x.target)),
+        box("leg_tr_every", "Trailing stoploss: each move of", num(x.trail_every)), box("leg_tr_by", "Move stoploss by", num(x.trail_by))),
+        h("p", { class: "hint", text: "Blank: the strategy's entry and exit time, and the exit rules for every leg. Own times are for intraday only; a hedge must enter no later, and leave no earlier, than the sell it covers." })));
+    };
+    const hasMore = (leg) => !!(leg.entry_time || leg.exit_time || leg.exits);
     const legRow = (leg) => {
       const lo = Math.min(-40, leg.strikes), hi = Math.max(40, leg.strikes), strikes = [];
       for (let n = hi; n >= lo; n -= 1) strikes.push([n, strikeText(n)]);
-      const row = h("tr", {},
+      const more = moreRow(leg);
+      more.hidden = !hasMore(leg);
+      const toggle = h("button", { type: "button", text: hasMore(leg) ? "Leg settings ✓" : "Leg settings", title: "This leg's own entry and exit time, stoploss, target and trailing stoploss",
+        onclick: () => { more.hidden = !more.hidden; } });
+      const row = h("tr", { class: "leg-main" },
         h("td", {}, select("leg_side", leg.side, [["BUY", "Buy"], ["SELL", "Sell"]])),
         h("td", {}, select("leg_type", leg.type, [["CE", "Call (CE)"], ["PE", "Put (PE)"], ["FUT", "Futures"]])),
         h("td", {}, select("leg_strikes", leg.strikes, strikes)),
         h("td", {}, h("input", { name: "leg_lots", type: "number", min: "1", max: "10", step: "1", value: leg.lots, style: "width:4.5em", "aria-label": "lots" })),
         h("td", {}, select("leg_expiry", leg.expiry, [["near", "Chosen expiry"], ["far", "The expiry after"]])),
-        h("td", {}, h("button", { type: "button", text: "Remove", onclick: () => { row.remove(); legsChanged(); } })));
-      const futures = () => { $("select[name=leg_strikes]", row).disabled = $("select[name=leg_type]", row).value === "FUT"; $("select[name=leg_expiry]", row).disabled = $("select[name=leg_type]", row).value === "FUT"; };
+        h("td", { class: "leg-buttons" }, toggle, h("button", { type: "button", text: "Remove", onclick: () => { row.remove(); more.remove(); legsChanged(); } })));
+      const futures = () => {
+        const fut = $("select[name=leg_type]", row).value === "FUT";
+        $("select[name=leg_strikes]", row).disabled = fut; $("select[name=leg_expiry]", row).disabled = fut;
+        toggle.disabled = fut; if (fut) more.hidden = true;               // a futures leg follows the strategy
+      };
       row.addEventListener("change", () => { futures(); legsChanged(); });
+      more.addEventListener("change", () => {
+        toggle.textContent = hasMore(readMore(more)) ? "Leg settings ✓" : "Leg settings"; legsChanged();
+      });
       futures();
-      return row;
+      return [row, more];
     };
-    const readLegs = () => $$("tr", body).map((row) => {
-      const type = $("select[name=leg_type]", row).value;
+    // A leg's own settings as sent: only the boxes filled in.
+    function readMore(more) {
+      const val = (name) => ($(`input[name=${name}]`, more).value || "").trim(), n = (name) => Number(val(name) || 0);
+      const out = {};
+      if (val("leg_at")) out.entry_time = val("leg_at");
+      if (val("leg_until")) out.exit_time = val("leg_until");
+      if (n("leg_sl") || n("leg_tg") || n("leg_tr_every") || n("leg_tr_by")) {
+        out.exits = { unit: $("select[name=leg_unit]", more).value, stop_loss: n("leg_sl"), target: n("leg_tg"), trail_every: n("leg_tr_every"), trail_by: n("leg_tr_by") };
+      }
+      return out;
+    }
+    const readLegs = () => $$("tr.leg-main", body).map((row) => {
+      const type = $("select[name=leg_type]", row).value, more = row.nextElementSibling;
       return { side: $("select[name=leg_side]", row).value, type, strikes: type === "FUT" ? 0 : Number($("select[name=leg_strikes]", row).value),
-        lots: Number($("input[name=leg_lots]", row).value || 1), expiry: type === "FUT" ? "near" : $("select[name=leg_expiry]", row).value };
+        lots: Number($("input[name=leg_lots]", row).value || 1), expiry: type === "FUT" ? "near" : $("select[name=leg_expiry]", row).value,
+        ...(type !== "FUT" && more && more.classList.contains("leg-more") ? readMore(more) : {}) };
     });
-    const fillLegs = (legs) => body.replaceChildren(...legs.map(legRow));
+    const fillLegs = (legs) => body.replaceChildren(...legs.flatMap(legRow));
     function legsChanged() { edited = true; changed(); }
     const resetLegs = () => { const x = current(); edited = false; if (!x.custom) fillLegs(presetLegs(x)); changed(); };
     // Locked while an algo holds the legs: nothing in the table can change, and Add leg / Reset are off.
@@ -5074,7 +5122,7 @@
       const locked = add.disabled; fillLegs(readLegs()); if (locked) lock(true);
       spot.textContent = spotNow && spotNow.spot ? `${form.underlying.value} ${inr2.format(spotNow.spot)} now, ATM ${inr.format(spotNow.atm)} (${spotNow.source}).` : "Log in to Kite to see today's strike prices.";
     };
-    add.addEventListener("click", () => { body.append(legRow({ side: "SELL", type: "CE", strikes: 0, lots: 1, expiry: "near" })); legsChanged(); });
+    add.addEventListener("click", () => { body.append(...legRow({ side: "SELL", type: "CE", strikes: 0, lots: 1, expiry: "near" })); legsChanged(); });
     reset.addEventListener("click", resetLegs);
     form.k.addEventListener("input", () => { if (!edited) resetLegs(); });
     form.w.addEventListener("input", () => { if (!edited) resetLegs(); });
@@ -5145,7 +5193,7 @@
         expiry_kind: form.expiry_kind.value, expiry_ahead: Number(form.expiry_ahead.value || 0), interval: form.interval.value, entry_time: form.entry_time.value, exit_time: form.exit_time.value,
         min_days: num("min_days"), exit_days_before: num("exit_days_before"), strategy: form.strategy.value, weekdays, dte,
         k: num("k"), w: num("w"), legs: ownLegs(), leg_exits: legExitsOf(form, "sbt-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, stop_pct: num("stop_pct"), target_pct: num("target_pct"),
-        stop_rs: num("stop_rs"), target_rs: num("target_rs"), ...rrFields(form, ["target_pct", "target_rs"]), lots: num("lots"),
+        stop_rs: num("stop_rs"), target_rs: num("target_rs"), ...rrFields(form, ["target_pct", "target_rs"]), lots: num("lots"), lock: lockOf(form),
         margin_pct: num("margin_pct"), iv_scale: num("iv_scale"), skew: num("skew"), slippage_pct: num("slippage_pct"), slippage_pts: num("slippage_pts"), capital: num("capital"),
         premiums: form.premiums.value, steps: $("#sbt-steps").read(), adds: $("#sbt-adds").read() };
       try { const r = await api("/backtest/structure", { method: "POST", body }); $("#bt-structures").append($("#bt-result")); renderBacktest(r); offerDeploy("structure", body, r); }

@@ -4315,7 +4315,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             leg_scope=str(payload.get("leg_scope") or "sold"), legs=payload.get("legs") or None,
             stop_rs=_number(payload, "stop_rs", 0), target_rs=_number(payload, "target_rs", 0),
             expiry_ahead=_number(payload, "expiry_ahead", 0), rr=_number(payload, "rr", 0),
-            hedge_exit=str(payload.get("hedge_exit") or "all"), dte=payload.get("dte") or ()),
+            hedge_exit=str(payload.get("hedge_exit") or "all"), dte=payload.get("dte") or (),
+            lock=risk.lock_from_payload(payload.get("lock"))),
             scaleout.from_payload(payload.get("steps"), "structure", lots), scalein.from_payload(payload.get("adds"), "structure", lots))
         m = result["metrics"]
         notes = [f"Index candles from {source}.", _premium_note(result.get("pricing"), premiums, mode, underlying,
