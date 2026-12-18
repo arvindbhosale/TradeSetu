@@ -168,3 +168,77 @@ def reward_targets(rr, stop_pct: float, stop_rs: float, target_pct: float, targe
     if stop_pct:
         return round(rr * stop_pct, 4), 0.0
     return 0.0, round(rr * stop_rs, 2)
+
+
+@dataclass(frozen=True)
+class ProfitLock:
+    """Lock profit on a whole option strategy, in rupees: once its profit reaches ``at``, close everything if it
+    falls back to ``keep``; then for every ``every`` more profit, raise the locked amount by ``by``. Reach ₹2,000,
+    lock ₹750, every ₹500 more lock ₹250 more: at a ₹3,000 best the position closes if it falls to ₹1,250."""
+    at: float = 0.0
+    keep: float = 0.0
+    every: float = 0.0
+    by: float = 0.0
+    per: str = "position"       # "slot": each group of legs with the same own times counts and closes on its own
+
+    @property
+    def active(self) -> bool:
+        return self.at > 0
+
+    def level(self, peak: float) -> float | None:
+        """The locked profit for a best profit so far of ``peak``; None until it reaches ``at``."""
+        if not self.active or peak < self.at:
+            return None
+        steps = math.floor((peak - self.at) / self.every + 1e-9) if self.every else 0
+        return self.keep + steps * self.by
+
+    def text(self) -> str:
+        out = f"at ₹{self.at:,.0f} profit lock ₹{self.keep:,.0f}"
+        if self.every:
+            out += f", then every ₹{self.every:,.0f} more lock ₹{self.by:,.0f} more"
+        if self.per == "slot":
+            out += ", each leg time slot on its own"
+        return out
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+NO_LOCK = ProfitLock()
+LOCK_PER = ("position", "slot")
+
+
+def slot_of(g: dict):
+    """The time slot a leg belongs to for a per-slot lock: its own entry and exit time, None for a leg with neither
+    (a whole-day leg such as a hedge, left out of the lock)."""
+    at, until = g.get("at"), g.get("until")
+    if at is None and until is None:
+        return None
+    return f"{at or ''}-{until or ''}"
+
+
+def lock_from_payload(raw) -> ProfitLock:
+    """A ProfitLock from ``{"at", "keep", "every", "by"}`` (rupees), checked; empty or None is off."""
+    if not raw:
+        return NO_LOCK
+    if not isinstance(raw, dict):
+        raise ValueError("Lock profit must be an object")
+    lock = ProfitLock(*(_number(raw, k, label) for k, label in (
+        ("at", "Lock profit: profit reaches"), ("keep", "Lock profit: lock"), ("every", "Lock profit: every"),
+        ("by", "Lock profit: lock more by"))), per=str(raw.get("per") or "position"))
+    if lock.per not in LOCK_PER:
+        raise ValueError("Lock profit counts the whole position or each leg time slot")
+    for label, value in (("reaches", lock.at), ("lock", lock.keep), ("every", lock.every), ("more by", lock.by)):
+        if not 0 <= value <= 1e8:
+            raise ValueError(f"Lock profit: {label} must be between ₹0 and ₹10 crore")
+    if not lock.at:
+        if lock.keep or lock.every or lock.by:
+            raise ValueError("Lock profit needs the profit that starts it (When profit reaches ₹)")
+        return NO_LOCK
+    if lock.keep >= lock.at:
+        raise ValueError("Lock profit: the amount locked must be below the profit that starts it")
+    if bool(lock.every) != bool(lock.by):
+        raise ValueError("Lock profit: fill both 'every ₹ more' and 'lock ₹ more', or neither")
+    if lock.by > lock.every:
+        raise ValueError("Lock profit: the lock cannot rise by more than the profit did")
+    return lock

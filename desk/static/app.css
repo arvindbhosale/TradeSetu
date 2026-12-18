@@ -384,6 +384,12 @@ table.legs-edit { width: auto; min-width: 100%; }
 table.legs-edit td { padding: 4px 6px; }
 table.legs-edit select, table.legs-edit input { width: 100%; min-width: 6em; }
 table.legs-edit td:last-child { width: 1%; }
+table.legs-edit td.leg-buttons { white-space: nowrap; }
+table.legs-edit tr[hidden] { display: none !important; }
+table.legs-edit tr.leg-more td { width: auto; padding: 2px 6px 10px; border-top: 0; white-space: normal; }
+table.legs-edit tr.leg-more .leg-more-row { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+table.legs-edit tr.leg-more .leg-more-row input, table.legs-edit tr.leg-more .leg-more-row select { width: auto; min-width: 0; }
+table.legs-edit tr.leg-more .hint { margin: 6px 0 0; }
 @media (max-width: 640px) {
   .legs-wrap { max-height: none; overflow: visible; }
   table.legs-edit thead { display: none; }
@@ -391,6 +397,12 @@ table.legs-edit td:last-child { width: 1%; }
   table.legs-edit tr { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--line, #ddd); }
   table.legs-edit td { display: block; padding: 0; border: 0; width: auto !important; }
   table.legs-edit select, table.legs-edit input { min-width: 0; }
+  table.legs-edit tr.leg-main:has(+ tr.leg-more:not([hidden])) { border-bottom: 0; }
+  table.legs-edit tr.leg-more { display: block; padding: 0 0 8px; }
+  table.legs-edit tr.leg-more td { display: block; padding: 0; }
+  table.legs-edit tr.leg-more .leg-more-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  table.legs-edit tr.leg-more .leg-more-row input, table.legs-edit tr.leg-more .leg-more-row select { width: 100% !important; }
+  table.legs-edit td.leg-buttons { grid-column: 1 / -1; display: flex; gap: 6px; }
 }
 
 .exit-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
