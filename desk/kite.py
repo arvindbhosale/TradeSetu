@@ -20,7 +20,10 @@ import os
 import re
 import shutil
 import threading
+import time
 from concurrent.futures import TimeoutError as FutureTimeout
+
+from . import callstats
 
 logger = logging.getLogger(__name__)
 
@@ -222,16 +225,27 @@ class KiteMCP:
         if tool not in self.tools:
             raise KiteError(f'the connected Kite server has no "{tool}" tool')
         future = asyncio.run_coroutine_threadsafe(session.call_tool(tool, arguments or {}), loop)
-        try:
-            result = future.result(timeout)
-        except FutureTimeout:
-            future.cancel()
-            raise KiteError(f"{tool} timed out after {timeout:.0f}s") from None
-        except KiteError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - transport and protocol errors
-            raise KiteError(f"{tool} failed: {_describe(exc)}") from exc
-        return _parse(result)
+        started = time.monotonic()
+        with callstats.kind(callstats.METHOD_KINDS.get(tool, "other")):
+            try:
+                result = future.result(timeout)
+            except FutureTimeout:
+                future.cancel()
+                callstats.record("kite", 0, time.monotonic() - started, message="timed out")
+                raise KiteError(f"{tool} timed out after {timeout:.0f}s") from None
+            except KiteError as exc:
+                callstats.record("kite", 0, time.monotonic() - started, message=str(exc))
+                raise
+            except Exception as exc:  # noqa: BLE001 - transport and protocol errors
+                callstats.record("kite", 0, time.monotonic() - started, message=_describe(exc))
+                raise KiteError(f"{tool} failed: {_describe(exc)}") from exc
+            try:
+                parsed = _parse(result)
+            except KiteError as exc:
+                callstats.record("kite", 400, time.monotonic() - started, message=str(exc))
+                raise
+            callstats.record("kite", 200, time.monotonic() - started)
+        return parsed
 
     def login(self) -> dict:
         """Ask the server for a Kite login link. The user opens it and signs in."""

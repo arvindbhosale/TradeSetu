@@ -37,6 +37,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
 
+from . import callstats
 from .kite import KiteError, KiteMCP, _resampled_rows
 
 logger = logging.getLogger(__name__)
@@ -256,8 +257,15 @@ class KiteDirect:
                                 needs_login=True)
             headers["Authorization"] = f"token {self.api_key}:{self.token}"
         url = API + path
+        started = time.monotonic()
         if self._http is not None:
-            status, body, _ = self._http(method, url, params=params, data=form, json=json_body, headers=headers)
+            try:
+                status, body, _ = self._http(method, url, params=params, data=form, json=json_body, headers=headers)
+            except Exception as exc:
+                callstats.record("kite", 0, time.monotonic() - started, message=str(exc))
+                raise
+            callstats.record("kite", status, time.monotonic() - started,
+                             message=str(body.get("message") or "") if status >= 400 and isinstance(body, dict) else "")
         else:
             import httpx
 
@@ -265,8 +273,11 @@ class KiteDirect:
                 response = httpx.request(method, url, params=params, data=form, json=json_body, headers=headers,
                                          timeout=timeout)
             except httpx.HTTPError as exc:
+                callstats.record("kite", 0, time.monotonic() - started, message=str(exc))
                 raise KiteError(f"Kite did not answer: {exc}") from exc
             status = response.status_code
+            callstats.record("kite", status, time.monotonic() - started,
+                             message=response.text[:200] if status >= 400 else "")
             if raw and status < 400:
                 return response.content
             try:
@@ -562,6 +573,9 @@ def resume(kite, settings, redirect_uri: str = "") -> bool:
         logger.warning("Kite not reconnected at start: %s", exc)
         return False
     return bool(status.get("signed_in"))
+
+
+callstats.track_methods(KiteDirect)
 
 
 class KiteLink:

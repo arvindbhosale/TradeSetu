@@ -19,6 +19,7 @@ import time as _time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .. import callstats
 from ..kite import KiteError, _resampled_rows
 from .instruments import Master, MasterCache
 from .localgtt import LocalGtt
@@ -61,6 +62,10 @@ def ist_now() -> datetime:
 
 class RestBroker:
     """Base for a broker reached over its own REST API. Subclasses set the class attributes below."""
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        callstats.track_methods(cls)          # requests a subclass method sends are counted under its kind
 
     name = ""                 # registry key, e.g. "upstox"
     label = ""                # shown to the user, e.g. "Upstox"
@@ -263,9 +268,14 @@ class RestBroker:
             raise KiteError(f"Not signed in to {self.label}. Press Log in on the Trade tab.", needs_login=True)
         url = (base or self.base_url) + path
         sent = {**self.headers(), **(headers or {})}
+        started = _time.monotonic()
         if self._http is not None:
             extra = {"content": content} if content is not None else {}
-            status, body = self._http(method, url, params=params, json=json_body, data=data, headers=sent, **extra)
+            try:
+                status, body = self._http(method, url, params=params, json=json_body, data=data, headers=sent, **extra)
+            except Exception as exc:
+                callstats.record(self.name, 0, _time.monotonic() - started, message=str(exc))
+                raise
         else:
             import httpx
 
@@ -273,12 +283,15 @@ class RestBroker:
                 response = httpx.request(method, url, params=params, json=json_body, data=data, headers=sent,
                                          timeout=timeout, content=content)
             except httpx.HTTPError as exc:
+                callstats.record(self.name, 0, _time.monotonic() - started, message=str(exc))
                 raise KiteError(f"{self.label} did not answer: {exc}") from exc
             status = response.status_code
             try:
                 body = response.json()
             except ValueError:
                 body = {"message": response.text[:300]}
+        callstats.record(self.name, status, _time.monotonic() - started,
+                         message=self.message(body) if status >= 400 or status == 200 and self.failed(body) else "")
         if status == 401 or (status == 403 and self.forbidden_means_session(body)) or self.session_expired(status, body):
             self.token = None
             if auth and retry and self.auto_login():
@@ -521,6 +534,9 @@ class RestBroker:
     def _native_cancel(self, order_id: str) -> dict: raise NotImplementedError
     def _native_modify(self, order_id: str, changes: dict) -> dict: raise NotImplementedError
     def _native_candles(self, row: dict, minutes: int | None, start, end, oi: bool) -> list: raise NotImplementedError
+
+
+callstats.track_methods(RestBroker)
 
 
 def margins_shape(equity_available: float | None, equity_used: float | None = None,

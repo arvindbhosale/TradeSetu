@@ -148,3 +148,12 @@ def _isolate_config():
     config_module._config = copy.deepcopy(default_config.DEFAULT_CONFIG)
     yield
     config_module._config = copy.deepcopy(default_config.DEFAULT_CONFIG)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _broker_call_counts_in_tmp(tmp_path_factory):
+    """Broker call counts (desk/callstats.py) are saved to a temporary folder, never the real desk home."""
+    from desk import callstats
+
+    callstats.STATS._folder = tmp_path_factory.mktemp("broker-calls")
+    yield
