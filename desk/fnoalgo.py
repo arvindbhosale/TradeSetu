@@ -1930,9 +1930,12 @@ class FnoAlgoEngine:
             if key is not None and not g.get("wait") and (g["open_qty"] or g["realized"] or g["charges"]):
                 slots.setdefault(key, []).append(g)
         closing = []
+        sells = any(g["action"] < 0 for g in book["legs"])
         for key, group in slots.items():
             if key in done or not any(g["open_qty"] or g.get("rearm") for g in group):
                 continue
+            if sells and all(g["action"] > 0 for g in group):
+                continue                     # hedges with their own times: not a slot of their own, they stay open
             if any(g["open_qty"] and not prices.get(g["instrument"]) for g in group):
                 continue
             net = sum(g["realized"] - g["charges"] for g in group) + sum(

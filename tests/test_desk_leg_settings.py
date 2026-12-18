@@ -175,3 +175,23 @@ def test_a_slot_lock_closes_only_its_own_legs_and_the_afternoon_still_opens():
     assert same["contract"].count("CE") == 3 > day["contract"].count("CE")
     with pytest.raises(ValueError, match="own entry or exit time"):
         run([{"side": "SELL", "type": "CE", "strikes": 0}], lock=lock_from_payload({"at": 10, "keep": 5, "per": "slot"}))
+
+
+def test_timed_hedges_are_not_a_lock_slot_and_must_cover_the_sells():
+    from desk.risk import ExitRules, lock_from_payload
+    hedged = [{**SESSIONS[0], "entry_time": "09:21", "exit_time": "15:10"},
+              {**SESSIONS[1], "entry_time": "09:21", "exit_time": "15:10"},
+              *SESSIONS[2:4], *[{**g, "exit_time": "15:10"} for g in SESSIONS[4:]]]
+    kw = {"structure": "custom", "mode": "intraday", "lot_size": 65, "lots": 13, "capital": 5_000_000,
+          "expiry_kind": "weekly", "entry_time": "09:21", "exit_time": "15:20",
+          "leg_exits": ExitRules(unit="pct", stop_loss=50),
+          "lock": lock_from_payload({"at": 2000, "keep": 750, "every": 20, "by": 10, "per": "slot"})}
+    bars = straddle_bars(10)
+    r = optstrat.run_structure("NIFTY", bars, VIX, legs=hedged, **kw)
+    plain = optstrat.run_structure("NIFTY", bars, VIX, legs=SESSIONS, **kw)
+    # The hedges' own 09:21-15:10 slot never locks: as many slots lock as with untimed hedges.
+    assert sum(t.get("slots_locked", 0) for t in r["trades"]) == sum(t.get("slots_locked", 0) for t in plain["trades"])
+    assert all(t["exit_date"][11:] == "15:10" for t in r["trades"])          # every leg out by 15:10
+    # A hedge leaving before the afternoon sell is refused.
+    with pytest.raises(ValueError, match="no bought call is open"):
+        optstrat.run_structure("NIFTY", bars, VIX, legs=[hedged[0], hedged[1], *SESSIONS[2:]], **kw)

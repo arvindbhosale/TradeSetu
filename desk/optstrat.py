@@ -1249,9 +1249,12 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
             if key is not None and not g.get("wait") and ("paid" in g):
                 slots.setdefault(key, []).append(g)
         peaks, done = book.setdefault("slot_peak", {}), book.setdefault("slot_done", set())
+        sells = any(g["action"] < 0 for g in book["legs"])
         for key, group in slots.items():
             if key in done or not any(g["open"] or g.get("rearm") for g in group):
                 continue
+            if sells and all(g["action"] > 0 for g in group):
+                continue                     # hedges with their own times: not a slot of their own, they stay open
             net = sum(g.get("pnl", 0.0) - g.get("paid", 0.0) for g in group) + sum(
                 g["action"] * (pricer.price(g, closes[i], stamp, g["expiry"]) - g["entry"]) * units(g)
                 for g in group if g["open"])
