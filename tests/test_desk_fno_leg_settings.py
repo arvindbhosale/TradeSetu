@@ -122,3 +122,36 @@ def test_profit_lock_closes_the_algo_when_profit_falls_back(tmp_path):
     assert out["algo"]["book"] is None and out["algo"]["history"][-1]["reason"].startswith("profit lock")
     edited = engine.update(algo["id"], {**CONDOR, "lock": None})
     assert edited["lock"] is None
+
+
+def test_a_slot_lock_closes_the_morning_sells_and_keeps_the_hedges(tmp_path):
+    clock = Clock("2026-11-17 09:35")
+    engine, desk, prices = setup(tmp_path, clock)
+    legs = [{"side": "BUY", "type": "CE", "strikes": 8}, {"side": "BUY", "type": "PE", "strikes": -8},
+            {"side": "SELL", "type": "CE", "strikes": 0, "entry_time": "09:35", "exit_time": "10:30"},
+            {"side": "SELL", "type": "PE", "strikes": 0, "entry_time": "09:35", "exit_time": "10:30"},
+            {"side": "SELL", "type": "CE", "strikes": 0, "entry_time": "13:35"},
+            {"side": "SELL", "type": "PE", "strikes": 0, "entry_time": "13:35"}]
+    with pytest.raises(AlgoError, match="own entry or exit time"):
+        engine.create({**CONDOR, "name": "x", "lock": {"at": 2000, "keep": 750, "per": "slot"}})
+    algo = engine.create({**CONDOR, "structure": "custom", "legs": legs,
+                          "lock": {"at": 2000, "keep": 750, "every": 20, "by": 10, "per": "slot"}})
+    engine.set_enabled(algo["id"], True)
+    book = engine.evaluate(algo["id"])["algo"]["book"]
+    morning = [g for g in book["legs"] if g["action"] < 0 and not g.get("wait")]
+    assert len(morning) == 2
+    clock.set("2026-11-17 09:50")
+    for g in morning:
+        prices.override[g["instrument"]] = g["avg"] - 25            # about ₹3,250 on the morning straddle
+    engine.evaluate(algo["id"])
+    clock.set("2026-11-17 09:55")
+    for g in morning:
+        prices.override[g["instrument"]] = g["avg"] - 5
+    out = engine.evaluate(algo["id"])
+    legs_now = out["algo"]["book"]["legs"]
+    assert all(g["open_qty"] == 0 for g in legs_now[2:4])                     # the morning sells closed
+    assert all(g["open_qty"] == 65 for g in legs_now[:2])                     # the hedges stay
+    assert any("Profit lock on the 09:35-10:30 legs" in x["message"] for x in out["algo"]["log"])
+    clock.set("2026-11-17 13:35")
+    out = engine.evaluate(algo["id"])
+    assert all(g["open_qty"] == 65 for g in out["algo"]["book"]["legs"][4:6])  # the afternoon straddle opens

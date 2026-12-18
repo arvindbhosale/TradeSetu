@@ -179,6 +179,7 @@ class ProfitLock:
     keep: float = 0.0
     every: float = 0.0
     by: float = 0.0
+    per: str = "position"       # "slot": each group of legs with the same own times counts and closes on its own
 
     @property
     def active(self) -> bool:
@@ -195,6 +196,8 @@ class ProfitLock:
         out = f"at ₹{self.at:,.0f} profit lock ₹{self.keep:,.0f}"
         if self.every:
             out += f", then every ₹{self.every:,.0f} more lock ₹{self.by:,.0f} more"
+        if self.per == "slot":
+            out += ", each leg time slot on its own"
         return out
 
     def as_dict(self) -> dict:
@@ -202,6 +205,16 @@ class ProfitLock:
 
 
 NO_LOCK = ProfitLock()
+LOCK_PER = ("position", "slot")
+
+
+def slot_of(g: dict):
+    """The time slot a leg belongs to for a per-slot lock: its own entry and exit time, None for a leg with neither
+    (a whole-day leg such as a hedge, left out of the lock)."""
+    at, until = g.get("at"), g.get("until")
+    if at is None and until is None:
+        return None
+    return f"{at or ''}-{until or ''}"
 
 
 def lock_from_payload(raw) -> ProfitLock:
@@ -212,7 +225,9 @@ def lock_from_payload(raw) -> ProfitLock:
         raise ValueError("Lock profit must be an object")
     lock = ProfitLock(*(_number(raw, k, label) for k, label in (
         ("at", "Lock profit: profit reaches"), ("keep", "Lock profit: lock"), ("every", "Lock profit: every"),
-        ("by", "Lock profit: lock more by"))))
+        ("by", "Lock profit: lock more by"))), per=str(raw.get("per") or "position"))
+    if lock.per not in LOCK_PER:
+        raise ValueError("Lock profit counts the whole position or each leg time slot")
     for label, value in (("reaches", lock.at), ("lock", lock.keep), ("every", lock.every), ("more by", lock.by)):
         if not 0 <= value <= 1e8:
             raise ValueError(f"Lock profit: {label} must be between ₹0 and ₹10 crore")

@@ -70,7 +70,7 @@ from .charges import futures_charges
 from .fno import BSE_INDICES, exchange_of
 from .futures import monthly_expiries
 from .options import RATE, STRIKE_STEP, bs_greeks, bs_price, implied_vol, option_charges
-from .risk import NO_LOCK, ExitRules, ProfitLock, from_payload, reward_targets
+from .risk import NO_LOCK, ExitRules, ProfitLock, from_payload, reward_targets, slot_of
 from .scalein import NONE as NO_ADDS, Adds, floor_after, needs_stop
 from .scaleout import NONE as NO_STEPS, Steps
 
@@ -699,6 +699,8 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
     legs, ahead = expiry_shift(legs, expiry_ahead)
     specs = legs_for(structure, k, w, legs)
     check_leg_times(specs, mode, entry_time, exit_time)
+    if lock.active and lock.per == "slot" and not any(slot_of(x) for x in specs):
+        raise ValueError("Lock profit for each time slot needs legs with their own entry or exit time (Leg settings)")
     own_rules = any(x.get("rules") is not None for x in specs)
     dte = check_dte(list(dte))
     if dte and mode == "signal":
@@ -850,6 +852,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                 g.update(entry=fill_at(mid, g["action"] > 0, g["type"]), mid=mid, best=mid, open=True, wait=False,
                          reopened_i=i)
                 fee = leg_fee(g, "BUY" if g["action"] > 0 else "SELL", g["entry"])
+                g["paid"] = g.get("paid", 0.0) + fee
                 cash -= fee
                 total_charges += fee
                 book["fees"] += fee
@@ -898,7 +901,9 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                     if g["type"] != "FUT" and not g["wait"]:
                         pricer.used[g.get("source", "model")] -= 1
             return
-        fees = sum(leg_fee(g, "BUY" if g["action"] > 0 else "SELL", g["entry"], qty) for g in legs if not g["wait"])
+        for g in legs:
+            g["paid"] = 0.0 if g["wait"] else leg_fee(g, "BUY" if g["action"] > 0 else "SELL", g["entry"], qty)
+        fees = sum(g["paid"] for g in legs)
         cash -= fees
         total_charges += fees
         net = sum(-g["action"] * g["ratio"] * g["entry"] for g in legs
@@ -923,6 +928,8 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
         total_charges += fee
         book["fees"] += fee
         book["realised"] += pnl
+        g["pnl"] = g.get("pnl", 0.0) + pnl
+        g["paid"] = g.get("paid", 0.0) + fee
         return fill
 
     def close_leg(g, price, side_fee=True):
@@ -990,6 +997,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
         else:
             fee = option_charges("BUY" if g["action"] > 0 else "SELL", add_units, fill, exchange)
             pricer.count()
+        g["paid"] = g.get("paid", 0.0) + fee
         cash -= fee
         total_charges += fee
         book["fees"] += fee
@@ -1093,6 +1101,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                        "return_pct": round(pnl / book["margin"] * 100, 2) if book["margin"] else None,
                        "days": int((stamp - stamps[book["opened_i"]]).days), "exit": reason, "legs_stopped": book["stopped"],
                        "reentries": book["reentries"], "margin": round(book["margin"], 0), "open": False,
+                       **({"slots_locked": book["slot_locks"]} if book.get("slot_locks") else {}),
                        **({"partials": book["partials"]} if book["partials"] else {}),
                        **({"adds": book["adds"]} if book["adds"] else {})})
         if book["bought"] != lots:
@@ -1111,12 +1120,13 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
     def reopen(g, i, stamp, price_mid):
         """Open the leg again (a re-entry), as a new leg of the same book."""
         nonlocal cash, total_charges
-        leg = {k: v for k, v in g.items() if k not in ("exit", "rearm", "first", "extra", "adds_done")}
+        leg = {k: v for k, v in g.items() if k not in ("exit", "rearm", "first", "extra", "adds_done", "pnl", "paid")}
         leg["entry"] = fill_at(price_mid, g["action"] > 0, g["type"])
         leg["mid"] = leg["best"] = price_mid
         leg["open"], leg["reentries_left"] = True, g["rearm"]["left"] - 1
         leg["reopened_i"] = i
         fee = leg_fee(leg, "BUY" if leg["action"] > 0 else "SELL", leg["entry"])
+        leg["paid"] = fee
         cash -= fee
         total_charges += fee
         book["fees"] += fee
@@ -1229,6 +1239,34 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
             return hi
         return closes[i]
 
+    def slot_locks(i, stamp) -> None:
+        """Lock profit for each leg time slot: the legs sharing their own times count on their own (realised plus
+        open, after charges), and only they close when their profit falls to the locked level. Whole-day legs (no
+        own times, such as hedges) are left out and stay open."""
+        slots: dict = {}
+        for g in book["legs"]:
+            key = slot_of(g)
+            if key is not None and not g.get("wait") and ("paid" in g):
+                slots.setdefault(key, []).append(g)
+        peaks, done = book.setdefault("slot_peak", {}), book.setdefault("slot_done", set())
+        for key, group in slots.items():
+            if key in done or not any(g["open"] or g.get("rearm") for g in group):
+                continue
+            net = sum(g.get("pnl", 0.0) - g.get("paid", 0.0) for g in group) + sum(
+                g["action"] * (pricer.price(g, closes[i], stamp, g["expiry"]) - g["entry"]) * units(g)
+                for g in group if g["open"])
+            peaks[key] = max(peaks.get(key, 0.0), net)
+            locked = lock.level(peaks[key])
+            if locked is not None and net <= locked:
+                done.add(key)
+                book["slot_locks"] = book.get("slot_locks", 0) + 1
+                for g in group:
+                    g["rearm"] = None
+                    if g["open"]:
+                        close_leg(g, pricer.price(g, closes[i], stamp, g["expiry"]))
+                        if g["type"] != "FUT":
+                            pricer.count()
+
     def check_stops(i, stamp):
         """Each leg's own exit rules (at the candle's worst point), then the whole position's stop and target."""
         if leg_exits.active or own_rules:
@@ -1276,15 +1314,18 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                     close_leg(g, first if gapped else goal)
                 else:
                     g["best"] = max(g["best"], high) if side > 0 else min(g["best"], low)
+        if book and lock.active and lock.per == "slot":
+            slot_locks(i, stamp)
+        whole_lock = lock.active and lock.per == "position"
         if book and (stop_pct or target_pct or stop_rs or target_rs or steps.active or book["floor"] is not None
-                     or lock.active):
+                     or whole_lock):
             base = abs(book["net_open"]) or book["margin"]
             # Inside the candle: the stoploss always; the target once no profit step is left to take on the way up.
             why = path_exit(i, stamp, base, targets=book["done"] >= len(plan))
             if why:
                 return why
             running = book["realised"] + mtm(closes[i], stamp)
-            if lock.active:
+            if whole_lock:
                 # After the charges paid so far, as the live algo counts it.
                 net = running - book["fees"]
                 book["peak"] = max(book["peak"], net)

@@ -1749,6 +1749,8 @@ Blank boxes mean the strategy's times and the shared **Exit rules for each leg**
 
 Under **Exit rules for the whole position**, **Lock profit** keeps part of a good day: reach ₹2,000 profit, lock ₹750, and the whole position closes if its profit falls back to ₹750. Add **Then for every ₹ more … lock ₹ more** to raise it as the profit grows: every ₹500 more, lock ₹250 more, so at a best of ₹3,000 it closes at ₹1,250. The profit is after charges, the same in the backtest (checked at each candle's close, so a fast fall inside a candle can close below the lock) and in the algo (checked on every price update). Once it closes, legs waiting for a later entry time are not opened that day.
 
+**Counts: Each leg time slot on its own** is for strategies with sessions, such as a hedge bought for the whole day, a straddle sold 09:22-10:30 and another sold from 13:35. Legs with the same own times (Leg settings) form a slot. Each slot counts its own profit after charges, from ₹0, with its own lock, and only its legs close when it falls to the lock: the morning straddle's lock does not stop the afternoon one. Legs with no own times, such as the hedges, are left out of the lock and stay open until the strategy's exit time.
+
 #### Payoff now
 
 ![Payoff of an iron condor](img/43-option-payoff.png)

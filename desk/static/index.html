@@ -502,8 +502,9 @@
           <label>lock ₹ <input name="lock_keep" type="number" min="0" step="any" value="0"></label>
           <label>Then for every ₹ more <input name="lock_every" type="number" min="0" step="any" value="0"></label>
           <label>lock ₹ more <input name="lock_by" type="number" min="0" step="any" value="0"></label>
+          <label>Counts <select name="lock_per"><option value="position">The whole position</option><option value="slot">Each leg time slot on its own (hedges stay open)</option></select></label>
         </div>
-        <p class="hint">Lock profit: reach ₹2,000, lock ₹750: the whole position closes if its profit falls back to ₹750. With every ₹500 more, lock ₹250 more: at a best of ₹3,000 it closes at ₹1,250. 0 is off.</p>
+        <p class="hint">Lock profit: reach ₹2,000, lock ₹750: the whole position closes if its profit falls back to ₹750. With every ₹20 more, lock ₹10 more: at a best of ₹2,040 it closes at ₹770; a fall never lowers it. <b>Each leg time slot</b>: legs with the same own times (say a 09:22-10:30 straddle and a 13:35 one) count and close on their own; legs with no own times, such as the hedges, are left out and stay open. 0 is off.</p>
         <div id="fno-steps"></div>
         <details class="advanced"><summary>Advanced settings</summary>
         <div class="row">
@@ -1015,8 +1016,9 @@
           <label>lock ₹ <input name="lock_keep" type="number" min="0" step="any" value="0"></label>
           <label>Then for every ₹ more <input name="lock_every" type="number" min="0" step="any" value="0"></label>
           <label>lock ₹ more <input name="lock_by" type="number" min="0" step="any" value="0"></label>
+          <label>Counts <select name="lock_per"><option value="position">The whole position</option><option value="slot">Each leg time slot on its own (hedges stay open)</option></select></label>
         </div>
-        <p class="hint">Lock profit: reach ₹2,000, lock ₹750: the whole position closes if its profit falls back to ₹750. With every ₹500 more, lock ₹250 more: at a best of ₹3,000 it closes at ₹1,250. 0 is off.</p>
+        <p class="hint">Lock profit: reach ₹2,000, lock ₹750: the whole position closes if its profit falls back to ₹750. With every ₹20 more, lock ₹10 more: at a best of ₹2,040 it closes at ₹770; a fall never lowers it. <b>Each leg time slot</b>: legs with the same own times (say a 09:22-10:30 straddle and a 13:35 one) count and close on their own; legs with no own times, such as the hedges, are left out and stay open. 0 is off.</p>
         <div id="sbt-steps"></div>
         <details class="advanced"><summary>Advanced settings</summary>
         <div class="row">

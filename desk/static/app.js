@@ -2017,7 +2017,7 @@
     loadLock(form, a.lock);
     const note = a.book ? `“${a.name}” has open legs, so only the whole position's stoploss and target, each leg's exit rules, the profit steps, the adds and the limit buffer can change. Exit, or clear the legs, to change the rest.`
       : `Editing “${a.name}”. ${a.enabled ? "It keeps running with the new settings." : "It stays stopped."} Changing Paper/Live stops it.`;
-    beginAlgoEdit("fno", a, note, a.book ? ["max_loss", "target", "stop_pct", "target_pct", "rr", "hedge_exit", "leg_rules", "limit_buffer_pct", "max_spread_pct", "spread_cost_pct", "leg_scope", "exits", "steps", "adds", "lock_at", "lock_keep", "lock_every", "lock_by"] : null);
+    beginAlgoEdit("fno", a, note, a.book ? ["max_loss", "target", "stop_pct", "target_pct", "rr", "hedge_exit", "leg_rules", "limit_buffer_pct", "max_spread_pct", "spread_cost_pct", "leg_scope", "exits", "steps", "adds", "lock_at", "lock_keep", "lock_every", "lock_by", "lock_per"] : null);
     if (form.rrSync) form.rrSync();                    // the target boxes stay off while a risk:reward is set
     fnoLegs.lock(Boolean(a.book));                     // open legs cannot change; Add leg and Remove are off too
   }
@@ -2806,11 +2806,12 @@
   // Lock profit on the whole position, as sent: null when its first box is 0.
   function lockOf(form) {
     const n = (name) => Number(form[name].value || 0);
-    return n("lock_at") ? { at: n("lock_at"), keep: n("lock_keep"), every: n("lock_every"), by: n("lock_by") } : null;
+    return n("lock_at") ? { at: n("lock_at"), keep: n("lock_keep"), every: n("lock_every"), by: n("lock_by"), per: form.lock_per.value } : null;
   }
   function loadLock(form, lock) {
     const x = lock || {};
     [["lock_at", "at"], ["lock_keep", "keep"], ["lock_every", "every"], ["lock_by", "by"]].forEach(([name, key]) => { form[name].value = x[key] || 0; });
+    form.lock_per.value = x.per || "position";
   }
 
   function fnoBody(form) {

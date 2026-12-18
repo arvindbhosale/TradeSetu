@@ -148,4 +148,30 @@ def test_profit_lock_closes_the_backtest_position():
     locked = run(straddle, lock=lock_from_payload({"at": 20, "keep": 5}))
     assert best > 20
     assert any(t["exit"] == "profit lock" for t in locked["trades"])
-    assert locked["params"]["lock"] == {"at": 20.0, "keep": 5.0, "every": 0.0, "by": 0.0}
+    assert locked["params"]["lock"] == {"at": 20.0, "keep": 5.0, "every": 0.0, "by": 0.0, "per": "position"}
+
+
+SESSIONS = [{"side": "BUY", "type": "CE", "strikes": 20}, {"side": "BUY", "type": "PE", "strikes": -20},
+            {"side": "SELL", "type": "CE", "strikes": 0, "entry_time": "09:22", "exit_time": "10:16"},
+            {"side": "SELL", "type": "PE", "strikes": 0, "entry_time": "09:22", "exit_time": "10:16"},
+            {"side": "SELL", "type": "CE", "strikes": 0, "entry_time": "14:17"},
+            {"side": "SELL", "type": "PE", "strikes": 0, "entry_time": "14:17"}]
+
+
+def test_a_slot_lock_closes_only_its_own_legs_and_the_afternoon_still_opens():
+    from desk.risk import ExitRules, lock_from_payload
+    bars = straddle_bars(10)
+    kw = {"structure": "custom", "mode": "intraday", "lot_size": 65, "lots": 13, "capital": 5_000_000,
+          "expiry_kind": "weekly", "legs": SESSIONS, "entry_time": "09:21", "exit_time": "15:20",
+          "leg_exits": ExitRules(unit="pct", stop_loss=50)}
+    whole = optstrat.run_structure("NIFTY", bars, VIX, **kw, lock=lock_from_payload({"at": 2000, "keep": 750}))
+    slot = optstrat.run_structure("NIFTY", bars, VIX, **kw, lock=lock_from_payload(
+        {"at": 2000, "keep": 750, "every": 20, "by": 10, "per": "slot"}))
+    locked = [t for t in slot["trades"] if t.get("slots_locked")]
+    assert locked and all(t["exit"] == "time exit" for t in locked)        # the day runs on to the exit time
+    # The day the whole-position lock ended early, the slot lock still opened the afternoon straddle.
+    day = next(t for t in whole["trades"] if t["exit"] == "profit lock")
+    same = next(t for t in slot["trades"] if t["entry_date"] == day["entry_date"])
+    assert same["contract"].count("CE") == 3 > day["contract"].count("CE")
+    with pytest.raises(ValueError, match="own entry or exit time"):
+        run([{"side": "SELL", "type": "CE", "strikes": 0}], lock=lock_from_payload({"at": 10, "keep": 5, "per": "slot"}))
