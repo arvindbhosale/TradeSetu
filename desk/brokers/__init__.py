@@ -15,6 +15,7 @@ from .dhan import Dhan
 from .fyers import Fyers
 from .groww import Groww
 from .kotak import KotakNeo
+from .lemonn import Lemonn
 from .noren import Shoonya
 from .sahi import Sahi
 from .upstox import Upstox
@@ -56,6 +57,13 @@ BROKERS: dict[str, dict] = {
                       "No GTT at Sahi: the stoploss of a GTT rests at Sahi as an SL order, the desk watches the "
                       "target. Orders work only from the static IP registered with Sahi. NSE/BSE cash and F&O only "
                       "(Sahi has no MCX yet)."},
+    "lemonn": {"label": "Lemonn", "status": "experimental", "cls": Lemonn,
+               "notes": "Lemonn API Trading (app at lemonn-pro.lemonn.co.in/dashboards: API key, secret key, your "
+                        "client ID, the redirect URL and your static IP). Sign in once a day on Lemonn's page with "
+                        "mobile number, OTP and PIN. Lemonn has no live stream yet: prices update every second. No "
+                        "GTT at Lemonn: the stoploss of a GTT rests at Lemonn as an SL order and the desk watches "
+                        "the target, so targets work only while the desk runs. NSE/BSE cash and F&O only (no MCX). "
+                        "Every call works only from the static IP on the app."},
 }
 
 
