@@ -420,8 +420,12 @@ class KiteStream:
             self._set("connecting", f"Connecting to {label}…")
             try:
                 extra = getattr(feed, "headers", None)          # a feed that signs in on the upgrade (Sahi)
+                own = getattr(feed, "open", None)               # a feed with no WebSocket of its own (Lemonn)
                 url = feed.url(self.kite, creds)
-                self._socket = self._connect(url, headers=extra(self.kite, creds)) if extra else self._connect(url)
+                if own is not None:
+                    self._socket = own(self.kite, creds)
+                else:
+                    self._socket = self._connect(url, headers=extra(self.kite, creds)) if extra else self._connect(url)
                 self._socket_feed = feed
                 hello = getattr(feed, "on_connect", None)
                 if hello is not None:                # a broker that signs in on the socket itself (Kotak Neo)

@@ -292,7 +292,8 @@ class RestBroker:
                 body = {"message": response.text[:300]}
         callstats.record(self.name, status, _time.monotonic() - started,
                          message=self.message(body) if status >= 400 or status == 200 and self.failed(body) else "")
-        if status == 401 or (status == 403 and self.forbidden_means_session(body)) or self.session_expired(status, body):
+        if (status == 401 and self.unauthorized_means_session(body)) or (status == 403 and self.forbidden_means_session(body)) \
+                or self.session_expired(status, body):
             self.token = None
             if auth and retry and self.auto_login():
                 return self.request(method, path, params=params, json_body=json_body, data=data, headers=headers,
@@ -305,6 +306,10 @@ class RestBroker:
 
     def session_expired(self, status: int, body) -> bool:
         return False
+
+    def unauthorized_means_session(self, body) -> bool:
+        """Whether an HTTP 401 means the session ended (almost always) rather than, say, a refused IP."""
+        return True
 
     def forbidden_means_session(self, body) -> bool:
         """Whether an HTTP 403 means the session ended (most brokers) rather than a refused IP or permission."""

@@ -314,7 +314,7 @@
 
   // The broker's short name for the header ("Neo: trading"), from the broker chosen in Settings → Broker.
   const BROKER_SHORT = { kite: "Kite", kotak: "Neo", upstox: "Upstox", dhan: "Dhan", angelone: "Angel", fyers: "Fyers",
-    groww: "Groww", shoonya: "Shoonya", sahi: "Sahi" };
+    groww: "Groww", shoonya: "Shoonya", sahi: "Sahi", lemonn: "Lemonn" };
   // The connected broker's full name for messages ("Kite", "Kotak Neo").
   const bl = () => { const k = state.app.kite || {}; return k.broker && k.broker !== "kite" ? (k.broker_label || "the broker") : "Kite"; };
   function brokerShortName(kite) {
@@ -1507,7 +1507,7 @@
     let account;
     try { account = await api("/kite/account"); }
     catch (err) {
-      if (err.payload && err.payload.needs_login) { const k = state.app.kite, label = k.broker && k.broker !== "kite" ? (k.broker_label || "Kite") : "Kite"; box.replaceChildren(h("div", { class: "warnbox", text: `${label} needs a login. Press “Log in to ${label}”. ${k.broker === "kotak" ? "Kotak Neo signs in again by itself with your TOTP when the session ends." : `One login lasts until ${k.broker === "upstox" ? "3:30 AM" : "6 AM"} the next morning.`}` })); await loadState(); renderKiteInfo(); }
+      if (err.payload && err.payload.needs_login) { const k = state.app.kite, label = k.broker && k.broker !== "kite" ? (k.broker_label || "Kite") : "Kite"; box.replaceChildren(h("div", { class: "warnbox", text: `${label} needs a login. Press “Log in to ${label}”. ${k.broker === "kotak" ? "Kotak Neo signs in again by itself with your TOTP when the session ends." : (k.broker === "lemonn" ? "One Lemonn login lasts the trading day." : `One login lasts until ${k.broker === "upstox" ? "3:30 AM" : "6 AM"} the next morning.`)}` })); await loadState(); renderKiteInfo(); }
       else showError("#kite-error", err);
       return;
     }
