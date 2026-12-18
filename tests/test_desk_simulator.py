@@ -144,6 +144,13 @@ def test_flat_payoff_has_no_breakevens(sim):
     assert r["flat"] and r["breakevens"] == [] and r["pop"] is None and r["rr"] is None
 
 
+def test_price_of_another_strike_at_the_entry_minute(sim):
+    # The page moves a position one strike by asking for the new strike's price at the minute it was entered.
+    r = sim.analyse("NIFTY", "2026-01-07T09:20", legs(strike=26050, exits=[]), lot_size=65)
+    leg = r["legs"][0]
+    assert leg["entered"] and leg["ltp"] > 0
+
+
 def test_find_breakevens_edges():
     from desk.simulator import find_breakevens
     assert find_breakevens([1, 2, 3, 4], [0, 0, 0, 0]) == []

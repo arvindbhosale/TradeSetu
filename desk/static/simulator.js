@@ -153,6 +153,21 @@ function addLeg(side, kind, row) {
   work(analyse);
 }
 
+/** Move a position one strike up or down. Its entry price becomes the new strike's price at the minute it was entered. */
+function shiftStrike(g, dir) {
+  if (g.kind === "FUT" || g.exits.length) return;
+  const strike = g.strike + dir * (S.chain?.step || 50);
+  if (strike <= 0) return;
+  work(async () => {
+    const probe = { id: g.id, side: g.side, lots: g.lots, kind: g.kind, strike, expiry: g.expiry, entry: g.entry, entry_at: g.entry_at, exits: [], on: true };
+    const then = await api("/sim/analyse", { method: "POST", body: { underlying: S.underlying, at: g.entry_at, legs: [probe], lot_size: S.lotSize, multiplier: S.multiplier } });
+    const leg = then.legs[0];
+    if (!leg || !leg.entered) throw new Error(`No ${nf0.format(strike)} ${g.kind} price at ${clockOf(g.entry_at)}.`);
+    g.strike = strike; g.entry = leg.ltp;
+    await analyse();
+  });
+}
+
 function legResult(g) { return S.result ? S.result.legs.find((x) => x.id === g.id) : null; }
 
 function exitLots(g, lots) {
@@ -517,7 +532,12 @@ function positionsTable() {
         onchange: (e) => { const v = Math.max(1, Math.round(Number(e.target.value) || 1)); g.lots = Math.max(v, g.exits.reduce((a, x) => a + x.lots, 0)); work(analyse); } })),
       h("td", {}, nf0.format(open * S.lotSize * S.multiplier)),
       h("td", { title: g.entry_at }, `${dayMonth(g.entry_at)}, ${clockOf(g.entry_at)}`),
-      h("td", {}, g.kind === "FUT" ? "FUT" : `${nf0.format(g.strike)} ${g.kind}`),
+      h("td", {}, g.kind === "FUT" ? "FUT" : h("span", { class: "step strike" },
+        h("button", { type: "button", disabled: g.exits.length > 0, "aria-label": "Lower strike",
+          title: g.exits.length ? "Some lots are closed: add a new position instead" : "Move to the next lower strike", onclick: () => shiftStrike(g, -1) }, "−"),
+        `${nf0.format(g.strike)} ${g.kind}`,
+        h("button", { type: "button", disabled: g.exits.length > 0, "aria-label": "Higher strike",
+          title: g.exits.length ? "Some lots are closed: add a new position instead" : "Move to the next higher strike", onclick: () => shiftStrike(g, 1) }, "+"))),
       h("td", {}, h("select", { "aria-label": "Expiry", onchange: (e) => { g.expiry = e.target.value; work(analyse); } },
         ...options.map((d) => h("option", { value: d, selected: d === g.expiry }, shortDate(d))))),
       h("td", {}, h("input", { class: "price", type: "number", step: "0.05", value: g.entry, "aria-label": "Entry price",
