@@ -134,6 +134,32 @@ def test_positions_pnl_exits_and_later_entries(sim):
     assert [b["k"] for b in r["sigma"]] == [-2, -1, 1, 2] and r["greeks"]["total"]["delta"] > 0
 
 
+def test_flat_payoff_has_no_breakevens(sim):
+    # Before the entry minute nothing is open: a flat line, not a breakeven at every point of it.
+    before = sim.analyse("NIFTY", "2026-01-07T09:18", legs(), lot_size=65)
+    assert before["flat"] and before["breakevens"] == [] and before["pop"] is None and before["max_profit"] is None
+    # A buy and a sell of the same option cancel out.
+    both = legs() + [{**legs()[0], "id": "b", "side": "S"}]
+    r = sim.analyse("NIFTY", "2026-01-07T10:16", both, lot_size=65)
+    assert r["flat"] and r["breakevens"] == [] and r["pop"] is None and r["rr"] is None
+
+
+def test_price_of_another_strike_at_the_entry_minute(sim):
+    # The page moves a position one strike by asking for the new strike's price at the minute it was entered.
+    r = sim.analyse("NIFTY", "2026-01-07T09:20", legs(strike=26050, exits=[]), lot_size=65)
+    leg = r["legs"][0]
+    assert leg["entered"] and leg["ltp"] > 0
+
+
+def test_find_breakevens_edges():
+    from desk.simulator import find_breakevens
+    assert find_breakevens([1, 2, 3, 4], [0, 0, 0, 0]) == []
+    assert find_breakevens([1, 2, 3, 4], [-2, -1, 1, 2]) == [2.5]
+    # A stretch sitting at zero gives its two ends.
+    assert find_breakevens([1, 2, 3, 4, 5], [-1, 0, 0, 0, 1]) == [2, 4]
+    assert find_breakevens([1, 2, 3], [-1, 0, -1]) == [2]
+
+
 def test_mtm_runs_from_the_first_entry(sim):
     out = sim.mtm("NIFTY", "2026-01-07T15:29", legs(), lot_size=65, points=50)
     assert out["points"][0]["at"] == "2026-01-07T09:20" and out["points"][-1]["at"] == "2026-01-07T15:29"

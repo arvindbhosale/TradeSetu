@@ -579,6 +579,35 @@ def _int(value, what: str) -> int:
 # ---------------------------------------------------------------- the simulator
 
 
+
+# P&L moves smaller than this (rupees) are rounding noise: legs that cancel (a buy and a sell of the same option) or no
+# open legs at the chosen minute give a flat line, and a flat line has no breakevens.
+FLAT_RUPEES = 0.5
+
+
+def find_breakevens(grid: list[float], curve: list[float]) -> list[float]:
+    """Spots where the expiry P&L crosses or touches zero. A stretch that sits at zero gives its two ends, once."""
+    if not curve or max(curve) - min(curve) < FLAT_RUPEES:
+        return []
+    out: list[float] = []
+
+    def add(x: float) -> None:
+        if not out or abs(out[-1] - x) > 1e-6:
+            out.append(x)
+
+    zero = [abs(p) < 1e-6 for p in curve]
+    for i in range(len(grid) - 1):
+        a, b, pa, pb = grid[i], grid[i + 1], curve[i], curve[i + 1]
+        if zero[i]:
+            # Edge of a stretch at zero: where it starts and where it ends.
+            if i == 0 or not zero[i - 1] or not zero[i + 1]:
+                add(a)
+        elif not zero[i + 1] and pa * pb < 0:
+            add(a + (b - a) * (-pa) / (pb - pa))
+    if zero[-1] and not zero[-2]:
+        add(grid[-1])
+    return out
+
 class Simulator:
     """Chain and positions at a past minute. ``spot_source(underlying, day)`` returns that day's minute candles
     (DataFrame with open/close, index = candle start, IST) and a label, or ``(None, "")``; ``vix(day)`` returns India
@@ -1019,12 +1048,8 @@ class Simulator:
         grid = sorted(set(np.linspace(low, high, points).round(2).tolist()) | set(strikes) | {round(spot, 2)})
         expiry_curve = [pnl(s, None, True) for s in grid] if live else [realised] * len(grid)
         target_curve = [pnl(s, target, False) for s in grid] if live else [realised] * len(grid)
-        breakevens = []
-        for a, b, pa, pb in zip(grid, grid[1:], expiry_curve, expiry_curve[1:], strict=False):
-            if pa == 0 and (not breakevens or abs(breakevens[-1] - a) > 1e-6):
-                breakevens.append(a)
-            elif pa * pb < 0:
-                breakevens.append(a + (b - a) * (-pa) / (pb - pa))
+        breakevens = find_breakevens(grid, expiry_curve)
+        flat = max(expiry_curve) - min(expiry_curve) < FLAT_RUPEES
         max_profit = max_loss = None
         unlimited_profit = unlimited_loss = False
         if live:
@@ -1035,7 +1060,7 @@ class Simulator:
             max_profit = None if unlimited_profit else max(finite)
             max_loss = None if unlimited_loss else min(finite)
         pop = None
-        if live and t_near > 0:
+        if live and t_near > 0 and not flat:
             sd = atm_vol * math.sqrt(t_near)
             mu = math.log(spot) + (RATE - atm_vol * atm_vol / 2) * t_near
 
@@ -1075,6 +1100,8 @@ class Simulator:
         projected = pnl(ref, target, False) if live else realised
         invested = abs(net) or margin or 1.0
         rr = None
+        if flat:
+            max_profit = max_loss = None
         if max_profit is not None and max_loss is not None and max_loss < 0:
             rr = round(max_profit / -max_loss, 2)
         legs_out = []
@@ -1111,7 +1138,7 @@ class Simulator:
             "max_loss_pct": None if max_loss is None else round(max_loss / invested * 100, 1),
             "unlimited_profit": unlimited_profit, "unlimited_loss": unlimited_loss, "rr": rr, "pop": pop,
             "net": round(net, 2), "credit": net > 0, "margin": round(margin, 2),
-            "breakevens": [round(b, 2) for b in breakevens], "sigma": sigma_levels, "atm_iv": round(atm_vol * 100, 2),
+            "breakevens": [round(b, 2) for b in breakevens], "flat": flat, "sigma": sigma_levels, "atm_iv": round(atm_vol * 100, 2),
             "payoff": [{"spot": s, "expiry": round(e, 2), "target": round(t, 2)}
                        for s, e, t in zip(grid, expiry_curve, target_curve, strict=True)],
             "legs": legs_out, "greeks": {"legs": greeks_legs, "total": {k: round(v, 2) for k, v in totals.items()}},
