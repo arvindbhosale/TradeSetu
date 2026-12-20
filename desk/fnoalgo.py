@@ -74,7 +74,7 @@ from datetime import datetime, timedelta
 import numpy as np
 import pandas as pd
 
-from . import data, market, mcx, optstrat, quotecheck, risk, scalein, scaleout
+from . import data, entryfilter, market, mcx, optstrat, quotecheck, risk, scalein, scaleout
 from .algo import AlgoError
 from .broker import Desk, OrderRejected, fees
 from .fno import INDICES
@@ -200,6 +200,9 @@ class FnoAlgoEngine:
             rules = self.leg_rules(algo)
             algo["leg_exits_text"] = rules.text() if algo["kind"] == "structure" and (rules.active or rules.trail_every) else ""
             algo["expiry_text"] = expiry_text(algo) if algo["kind"] == "structure" else "near month"
+            conditions = entryfilter.from_saved(algo.get("entry_filter"))
+            algo["entry_filter_text"] = (conditions.text(optstrat.SERIES.get(conditions.premium_series, "").lower())
+                                         if conditions.active else "")
         return out
 
     def get(self, algo_id: str) -> dict:
@@ -304,6 +307,18 @@ class FnoAlgoEngine:
                                                 first, last)
             except ValueError as exc:
                 raise AlgoError(str(exc).rstrip(".") + ".") from None
+            weekly_ok = not (metal or stock) and underlying in WEEKLY
+            for n, x in enumerate(specs, 1):
+                if x["type"] != "FUT" and x["series"].startswith("w") and not weekly_ok:
+                    raise AlgoError(f"Leg {n}: {underlying} has no weekly options, so "
+                                    f"{optstrat.SERIES[x['series']].lower()} is not listed. Choose a monthly expiry.")
+            try:
+                conditions = entryfilter.from_payload(
+                    raw.get("entry_filter"),
+                    lambda x: optstrat.check_series(x, underlying if weekly_ok else "MONTHLY-ONLY",
+                                                    "The premium check's expiry"))
+            except ValueError as exc:
+                raise AlgoError(str(exc).replace("MONTHLY-ONLY", underlying)) from None
             spec = optstrat.STRUCTURES.get(structure, {"name": optstrat.strategy_name(structure, own)})
             bias = spec.get("bias")
             if structure == optstrat.CUSTOM and raw.get("bias") not in (None, ""):
@@ -325,7 +340,7 @@ class FnoAlgoEngine:
                        legs_text=optstrat.legs_text(specs) if own else None,
                        k=number("k", 2, 0, 40, "Short distance (k)", True), w=number("w", spec.get("w", 4), 1, 60, "Wing width (w)", True),
                        leg_sl_pct=number("leg_sl_pct", 0, 0, 1000, "Stoploss on each sold leg %"), naked=naked(structure, own) or bool(gaps),
-                       leg_gaps=gaps or None)
+                       leg_gaps=gaps or None, entry_filter=conditions.as_dict() if conditions.active else None)
             try:
                 exits = risk.from_payload(raw.get("leg_exits"), "Each leg", legacy={"stop_loss": out["leg_sl_pct"]})
             except ValueError as exc:
@@ -362,7 +377,7 @@ class FnoAlgoEngine:
             out.update(structure=None, structure_name=f"{underlying} futures, {direction}", schedule=schedule,
                        direction=direction, bias=None, k=0, w=0, leg_sl_pct=0.0, naked=False, legs=None, leg_gaps=None,
                        base_times=None,
-                       leg_exits=risk.NONE.as_dict(), leg_scope="sold", hedge_exit="all")
+                       leg_exits=risk.NONE.as_dict(), leg_scope="sold", hedge_exit="all", entry_filter=None)
         weekdays = raw.get("weekdays", [0, 1, 2, 3, 4])
         if (not isinstance(weekdays, list) or not weekdays
                 or not all(isinstance(d, int) and not isinstance(d, bool) and 0 <= d <= 4 for d in weekdays)):
@@ -481,7 +496,7 @@ class FnoAlgoEngine:
 
     # While legs are open, only these can change: they are read afresh on every check and touch no leg's state.
     OPEN_EDITABLE = ("max_loss", "target", "stop_pct", "target_pct", "rr", "hedge_exit", "limit_buffer_pct",
-                     "max_spread_pct", "spread_cost_pct", "leg_exits", "leg_scope", "lock",
+                     "max_spread_pct", "spread_cost_pct", "leg_exits", "leg_scope", "lock", "entry_filter",
                      "steps", "adds")
     _DERIVED = ("exchange", "structure_name", "naked", "leg_sl_pct", "strategy_name", "legs_text", "leg_gaps")
 
@@ -499,7 +514,7 @@ class FnoAlgoEngine:
                     and str(raw.get("structure", algo.get("structure"))) == algo.get("structure") else {})
             if "bias" not in raw and algo.get("bias") and keep.get("legs"):
                 keep["bias"] = algo["bias"]
-            for key in ("expiry", "expiry_ahead"):               # an edit that does not mention them keeps them
+            for key in ("expiry", "expiry_ahead", "entry_filter"):   # an edit that does not mention them keeps them
                 if key not in raw and algo.get(key) and str(raw.get("kind", algo["kind"])) == "structure":
                     keep[key] = algo[key]
             config = self.validate({**raw, **keep, "name": algo["name"]})
@@ -853,6 +868,65 @@ class FnoAlgoEngine:
                 return c
         return None
 
+    def _series_dates(self, algo: dict, wanted: set) -> dict[str, str]:
+        """The listed expiry of each leg choice in ``wanted`` (``optstrat.SERIES``) for an entry now. "near" is the
+        algo's chosen expiry (exact date, or weekly/monthly so many ahead), "far" the listed one after it; "w2", "m2"
+        and the like count that many weekly or monthly expiries from the nearest one at least the minimum days away
+        (and not today's, entering today to exit tomorrow), so the choice rolls on by itself."""
+        u, metal = algo["underlying"], self._metal(algo)
+        today = self._now().strftime("%Y-%m-%d")
+
+        def usable(kind: str) -> list[str]:
+            listed = self._expiries({**algo, "expiry_kind": kind})
+            if not listed:
+                raise AlgoError(f"No {u} option contracts are loaded. Open F&O and refresh the contract list from Kite.")
+            return [d for d in listed if self._days_left(d, metal) >= algo["min_days"]
+                    and not (overnight(algo) and d <= today)]
+
+        out: dict[str, str] = {}
+        if wanted & {"near", "far"}:
+            fixed, ahead = algo.get("expiry"), int(algo.get("expiry_ahead") or 0)
+            if fixed:
+                if fixed not in {c["expiry"] for c in self._options(algo)}:
+                    raise AlgoError(f"The {_day(fixed)} {u} expiry is not in the contract list. Refresh the contract "
+                                    f"list on the F&O tab, or edit the algo to choose another expiry.")
+                if self._expiry_over(algo):
+                    raise AlgoError(self._expiry_over_text(algo))
+                near = fixed
+            else:
+                # "Second weekly" is the second listed weekly expiry at least the minimum days away, counted as the
+                # backtest counts it: an expiry the exit rule already closes is not skipped (9 Dec 2026: skipping
+                # 15 Dec made "second weekly" 29 Dec instead of 22 Dec). On a day when that expiry is inside the
+                # exit rule, the algo opens nothing.
+                pool = usable(algo["expiry_kind"])
+                if len(pool) <= ahead:
+                    raise AlgoError(f"No {algo['expiry_kind']} {u} expiry is at least {algo['min_days']:g} days away."
+                                    if not pool else
+                                    f"This algo trades the {_ORDINAL[ahead]} {algo['expiry_kind']} {u} expiry, and only "
+                                    f"{len(pool)} usable one(s) are listed. Refresh the contract list on the F&O tab.")
+                near = pool[ahead]
+                if self._exit_due(algo, near):
+                    raise ExpiryInsideExit(
+                        f"The {_ORDINAL[ahead]} {algo['expiry_kind']} {u} expiry, {_day(near)}, is already inside the "
+                        f"exit rule ({self._exit_rule_text(algo)}), so no entry is made today.")
+            out["near"] = near
+            if "far" in wanted:
+                later = [d for d in self._expiries(algo) if d > near]
+                if not later:
+                    raise AlgoError("No later expiry is loaded for the far leg of this calendar or diagonal.")
+                out["far"] = later[0]
+        for series in sorted(wanted - {"near", "far"}):
+            kind, n = optstrat.series_kind(series)
+            if kind == "weekly" and (metal or self._stock(algo) or u not in WEEKLY):
+                raise AlgoError(f"{u} has no weekly options: {optstrat.SERIES[series].lower()} is not listed. "
+                                f"Choose a monthly expiry for that leg.")
+            pool = usable(kind)
+            if len(pool) <= n:
+                raise AlgoError(f"The {optstrat.SERIES[series].lower()} {u} expiry is not in the contract list yet "
+                                f"(only {len(pool)} {kind} expiries are listed). Refresh the contract list on the F&O tab.")
+            out[series] = pool[n]
+        return out
+
     def plan(self, algo: dict, direction: int = 1, exact: bool = False) -> dict:
         """The legs an entry would open now, with their contracts, last prices and the margin: Zerodha's figure when
         ``exact`` and the Kite server has the margin calculator, else the desk's estimate (``margin_source`` says
@@ -871,40 +945,16 @@ class FnoAlgoEngine:
                 raise AlgoError(f"No live price for {u}. Log in to Kite: F&O algos take index, stock and option "
                                 f"prices from Kite, in paper mode too.")
         near = far = None
-        if any(s["type"] != "FUT" for s in specs):
-            expiries = self._expiries(algo)
-            if not expiries:
-                raise AlgoError(f"No {u} option contracts are loaded. Open F&O and refresh the contract list from Kite.")
-            fixed, ahead = algo.get("expiry"), int(algo.get("expiry_ahead") or 0)
-            if fixed:
-                if fixed not in {c["expiry"] for c in self._options(algo)}:
-                    raise AlgoError(f"The {_day(fixed)} {u} expiry is not in the contract list. Refresh the contract "
-                                    f"list on the F&O tab, or edit the algo to choose another expiry.")
-                if self._expiry_over(algo):
-                    raise AlgoError(self._expiry_over_text(algo))
-                near = fixed
-            else:
-                # "Second weekly" is the second listed weekly expiry at least the minimum days away, counted as the
-                # backtest counts it: an expiry the exit rule already closes is not skipped (9 Dec 2026: skipping
-                # 15 Dec made "second weekly" 29 Dec instead of 22 Dec). On a day when that expiry is inside the
-                # exit rule, the algo opens nothing.
-                usable = [d for d in expiries if self._days_left(d, metal) >= algo["min_days"]
-                          and not (overnight(algo) and d <= self._now().strftime("%Y-%m-%d"))]
-                if len(usable) <= ahead:
-                    raise AlgoError(f"No {algo['expiry_kind']} {u} expiry is at least {algo['min_days']:g} days away."
-                                    if not usable else
-                                    f"This algo trades the {_ORDINAL[ahead]} {algo['expiry_kind']} {u} expiry, and only "
-                                    f"{len(usable)} usable one(s) are listed. Refresh the contract list on the F&O tab.")
-                near = usable[ahead]
-                if self._exit_due(algo, near):
-                    raise ExpiryInsideExit(
-                        f"The {_ORDINAL[ahead]} {algo['expiry_kind']} {u} expiry, {_day(near)}, is already inside the "
-                        f"exit rule ({self._exit_rule_text(algo)}), so no entry is made today.")
-            if any(s["series"] == "far" for s in specs):
-                later = [d for d in expiries if d > near]
-                if not later:
-                    raise AlgoError("No later expiry is loaded for the far leg of this calendar or diagonal.")
-                far = later[0]
+        dates: dict[str, str] = {}
+        options = [s for s in specs if s["type"] != "FUT"]
+        if options:
+            dates = self._series_dates(algo, {s["series"] for s in options})
+            # The position's own expiry is its earliest leg's: every leg is closed by that one's exit rule.
+            near, far = min(dates[s["series"]] for s in options), dates.get("far")
+            if self._exit_due(algo, near):
+                raise ExpiryInsideExit(
+                    f"The {_day(near)} {u} expiry of this algo's earliest leg is already inside the exit rule "
+                    f"({self._exit_rule_text(algo)}), so no entry is made today.")
         if metal:
             # MCX options are written on a futures contract, not on spot: that future's price is the "spot" here.
             underlying_future = self._future(algo, after=near)
@@ -938,7 +988,7 @@ class FnoAlgoEngine:
                 contract, strike = future, None
             else:
                 strike = float(atm + s["n"] * step)
-                expiry = far if s["series"] == "far" else near
+                expiry = dates[s["series"]]
                 contract = by_key.get((strike, s["type"], expiry))
                 if contract is None:
                     raise AlgoError(f"Kite lists no {u} {strike:g} {s['type']} for {expiry}. Refresh the contract list, "
@@ -1010,6 +1060,7 @@ class FnoAlgoEngine:
         with self._lock:
             plan = self.plan(algo, direction, exact=True)
             funds = self._funds(algo)
+            held = self._entry_held(algo)
         order = sorted(plan["legs"], key=lambda g: g["action"] < 0)        # bought legs first
         return {"spot": plan["spot"], "atm": plan["atm"], "near_expiry": plan["near"], "far_expiry": plan["far"],
                 "margin": plan["margin"], "funds": funds, "net_premium": plan["net_premium"],
@@ -1022,6 +1073,7 @@ class FnoAlgoEngine:
                           "ask": g.get("ask")} for n, g in enumerate(order)],
                 "warnings": list(algo.get("leg_gaps") or []) + [w for w in [self.window_warning(algo)] if w]
                 + [f"Entry would be held now: {p}." for p in self.entry_problems(algo, plan)]
+                + ([f"Entry would wait now: {held}."] if held else [])
                 + self.exit_checks(algo, [{**g, "price": g["ltp"]} for g in plan["legs"] if g.get("ltp")]),
                 "notes": ["Bought legs are sent first; sold legs only after every bought leg has filled.",
                           (f"Margin is {plan.get('margin_owner') or 'Zerodha'}'s figure for these legs now, with the hedge benefit. "
@@ -1167,7 +1219,65 @@ class FnoAlgoEngine:
         direction = self._wanted(algo, force)
         if not direction:
             return "Running: flat", True
+        held = self._entry_held(algo)
+        if held:
+            if algo.get("held_day") != today:
+                algo["held_day"] = today
+                self._log(algo, f"Entry waiting: {held}. Checking again until {self.entry_until(algo)}.")
+            return f"Running: entry waiting, {held}", True
         return self._enter(algo, direction)
+
+    VIX = "NSE:INDIA VIX"
+
+    def _vix(self) -> float | None:
+        """India VIX now, from the broker's live price; None when there is none."""
+        value = self._prices([self.VIX]).get(self.VIX)
+        return float(value) if value else None
+
+    def _straddle(self, algo: dict, series: str) -> tuple[float | None, str]:
+        """The at-the-money call plus put of one expiry choice (``optstrat.SERIES``), per unit, and that expiry."""
+        u = algo["underlying"]
+        expiry = self._series_dates(algo, {series})[series]
+        if self._metal(algo):
+            future = self._future(algo, after=expiry)
+            name = f"{mcx.EXCHANGE}:{future['tradingsymbol']}" if future else None
+        else:
+            name = spot_name(u)
+        spot = self._prices([name]).get(name) if name else None
+        if not spot:
+            return None, expiry
+        chain = [c for c in self._options(algo) if c["expiry"] == expiry]
+        strikes = sorted({c["strike"] for c in chain})
+        if not strikes:
+            return None, expiry
+        atm = min(strikes, key=lambda k: abs(k - spot))
+        pair = {c["type"]: f"{c['exchange']}:{c['tradingsymbol']}" for c in chain if c["strike"] == atm}
+        if set(pair) != {"CE", "PE"}:
+            return None, expiry
+        marks = self._marks(list(pair.values()))
+        if not all(marks.get(x) for x in pair.values()):
+            return None, expiry
+        return round(sum(marks[x] for x in pair.values()), 2), expiry
+
+    def _entry_held(self, algo: dict) -> str | None:
+        """Why the entry conditions (India VIX range, ATM call + put premium range) hold an entry back now."""
+        rules = entryfilter.from_saved(algo.get("entry_filter"))
+        if not rules.active:
+            return None
+        if rules.vix_entry:
+            why = rules.vix_blocks_entry(self._vix())
+            if why:
+                return why
+        if rules.premium:
+            words = optstrat.SERIES[rules.premium_series].lower()
+            try:
+                premium, expiry = self._straddle(algo, rules.premium_series)
+            except AlgoError as exc:
+                return f"the premium check cannot run ({str(exc).rstrip('.')})"
+            why = rules.premium_blocks_entry(premium, f"{words} ({_day(expiry)})")
+            if why:
+                return why
+        return None
 
     def window_warning(self, algo: dict) -> str | None:
         """A warning when Settings' trade window would hold an entry back: the entry time of enter today, exit
@@ -1583,6 +1693,15 @@ class FnoAlgoEngine:
                 why = (f"next-day exit at {algo['exit_time']}" if not late else
                        f"held since {book['day']}: the desk was not running at the next day's exit time")
                 return self._begin_close(algo, why, block=False)
+        rules = entryfilter.from_saved(algo.get("entry_filter"))
+        if rules.vix_exit:
+            vix = self._vix()
+            why = rules.vix_closes(vix)
+            if why:
+                return self._begin_close(algo, why, block=True)
+            if vix is None:
+                self._log(algo, "No India VIX price from the broker: the close-all India VIX rule is not checked "
+                                "until one comes.")
         timed = self._timed_legs(algo, now)
         if timed:
             return timed
@@ -2323,5 +2442,5 @@ _BLANK = {
     "enabled": False, "exit_requested": False, "status": "Stopped", "log": [], "book": None,
     "last_entry_day": None, "blocked_day": None, "last_signal": None, "ready": False,
     "realized": 0.0, "trades": 0, "history": [], "hold_until": None, "expiry": None, "expiry_ahead": 0, "bias": None,
-    "interval": "1d",
+    "interval": "1d", "entry_filter": None,
 }

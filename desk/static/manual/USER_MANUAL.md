@@ -1745,6 +1745,18 @@ Press **Leg settings** on a leg to give that leg its own:
 
 Blank boxes mean the strategy's times and the shared **Exit rules for each leg**. A leg with its own stoploss uses only its own rules, whatever **Apply to** says; re-entry and stoploss to cost stay shared. When a bought leg's own rule is hit while it covers a sold leg, **When a bought leg's own rule is hit** decides what happens, as for the shared rules. The leg's settings show in the strategy's name line, for example *Sell ATM CE [10:00-13:00; stoploss ₹30]*, and carry over to an algo made from the backtest.
 
+#### Each leg's expiry
+
+The **Expiry** box of a leg is **Chosen expiry** (the strategy's own expiry choice), **The expiry after** (the one listed after it), or an expiry by itself: **Nearest weekly**, **Next weekly**, **Third weekly**, **Fourth weekly**, **Nearest monthly**, **Next monthly**, **Third monthly**. These roll on by themselves, so the algo never needs a new date: on 17 Dec, next monthly is January's monthly expiry; once January's is the nearest monthly, it is February's. A calendar such as *sell next weekly, buy next monthly* is one strategy. The position is closed by its earliest leg's expiry (on that expiry day at the exit time, or **Exit days before expiry** earlier); the later legs are sold then too. Weekly choices are for NIFTY and SENSEX only.
+
+#### India VIX and premium conditions
+
+- **India VIX is from … to …**: enter only while India VIX is inside the range (for example 11 to 19). The algo keeps checking until its last entry time and enters once VIX is inside.
+- **Close every leg when India VIX goes below … or above …**: for example below 10 or above 20. Every leg is closed, nothing opens again that day, and the next entry waits until VIX is back inside the entry range. Keep these levels outside the entry range so a VIX sitting at 19-20 does not open and close the trade again and again.
+- **ATM Call + Put premium of [expiry] is from ₹ … to ₹ …**: enter only while the at-the-money call plus put of that expiry (next monthly by default) costs that much. The premium is **per unit**, as the option chain shows it (₹950 means the ATM call and put add up to 950), not per lot.
+
+Every filled condition must hold to enter. In the backtest India VIX is the day's close: an entry reads the previous session's close and the close-all levels are checked on the day's close, so it reacts later than the live algo, which reads VIX as it trades. The backtest's notes say how many days each rule held an entry back.
+
 #### Lock profit
 
 Under **Exit rules for the whole position**, **Lock profit** keeps part of a good day: reach ₹2,000 profit, lock ₹750, and the whole position closes if its profit falls back to ₹750. Add **Then for every ₹ more … lock ₹ more** to raise it as the profit grows: every ₹500 more, lock ₹250 more, so at a best of ₹3,000 it closes at ₹1,250. The profit is after charges, the same in the backtest (checked at each candle's close, so a fast fall inside a candle can close below the lock) and in the algo (checked on every price update). Once it closes, legs waiting for a later entry time are not opened that day.

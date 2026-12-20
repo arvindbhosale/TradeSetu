@@ -478,6 +478,7 @@
           <div class="row fno-own"><label>Which way your legs lean <select name="bias"><option value="">Neither: trade on a schedule</option><option value="bull">Bullish: they gain when the price rises</option><option value="bear">Bearish: they gain when the price falls</option></select></label>
             <span class="hint">Choose Bullish or Bearish to let a strategy decide when to enter (When to trade → When a strategy says buy).</span></div>
         </div>
+        <div id="fno-conds"></div>
         <div class="fno-structure">
           <h3>Exit rules for each leg</h3>
           <div class="row"><label>Use exit rules for each leg <select name="leg_rules"><option value="off">No: only the whole position's rules close the trade</option><option value="on">Yes: each leg also has its own stoploss or target</option></select></label></div>
@@ -994,6 +995,7 @@
           <button type="button" id="sbt-leg-reset">Reset to the strategy's legs</button>
           <span class="hint" id="sbt-legs-spot"></span>
         </div>
+        <div id="sbt-conds"></div>
         <h3>Exit rules for each leg</h3>
         <div class="row"><label>Use exit rules for each leg <select name="leg_rules"><option value="off">No: only the whole position's rules close the trade</option><option value="on">Yes: each leg also has its own stoploss or target</option></select></label></div>
         <div data-leg-rules>

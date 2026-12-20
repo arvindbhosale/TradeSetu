@@ -51,6 +51,7 @@ from . import (
     data,
     deltaoptions,
     deltatrade,
+    entryfilter,
     indicators,
     jobs as jobs_module,
     margin as zerodha_margin,
@@ -4328,12 +4329,14 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             stop_rs=_number(payload, "stop_rs", 0), target_rs=_number(payload, "target_rs", 0),
             expiry_ahead=_number(payload, "expiry_ahead", 0), rr=_number(payload, "rr", 0),
             hedge_exit=str(payload.get("hedge_exit") or "all"), dte=payload.get("dte") or (),
-            lock=risk.lock_from_payload(payload.get("lock"))),
+            lock=risk.lock_from_payload(payload.get("lock")),
+            entry_filter=entryfilter.from_payload(payload.get("entry_filter"))),
             scaleout.from_payload(payload.get("steps"), "structure", lots), scalein.from_payload(payload.get("adds"), "structure", lots))
         m = result["metrics"]
         notes = [f"Index candles from {source}.", _premium_note(result.get("pricing"), premiums, mode, underlying,
                                                               _number(payload, "iv_scale", 1.0))]
         notes += result.get("warnings") or []
+        notes += result.get("notes") or []
         if m["skipped_entries"]:
             notes.append(f"{m['skipped_entries']} entries skipped: equity did not cover the margin.")
         if m.get("legs_stopped"):
@@ -4499,6 +4502,15 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             far = optstrat.expiry_after(underlying, max(base, near) + pd.Timedelta(minutes=1), expiry_kind, 0.0, holidays)
             far_days = (far - moment).total_seconds() / 86400
             sources.append(f"far expiry {far:%a %d %b}")
+        # Legs that name their own expiry (next weekly, next monthly...): that expiry, counted from now.
+        own_dates, series_days = {}, dict(payload.get("series_days") or {})
+        for series in sorted({x["series"] for x in specs if x["type"] != "FUT"} - {"near", "far"}):
+            optstrat.check_series(series, underlying, "Leg expiry")
+            kind, n = optstrat.series_kind(series)
+            own_dates[series] = optstrat.expiry_ahead_of(underlying, moment, kind, 0.0, n, holidays)
+            if series_days.get(series) in (None, ""):
+                series_days[series] = (own_dates[series] - moment).total_seconds() / 86400
+                sources.append(f"{optstrat.SERIES[series].lower()} expiry {own_dates[series]:%a %d %b}")
         contracts = derivatives.contracts(underlying)
         if not contracts and kite.connected:
             with contextlib.suppress(KiteError):
@@ -4514,7 +4526,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             return optstrat.analyse(
                 underlying, structure, spot=spot, iv=iv_now / 100, days=float(_number({"days": near_days}, "days", 0)),
                 far_days=None if far_now in (None, "") else float(_number({"far_days": far_now}, "far_days", 0)),
-                premiums=given, labels=given_labels, legs=own, **args)
+                premiums=given, labels=given_labels, legs=own, series_days=series_days, **args)
 
         result = work(iv_pct, days, far_days, premiums, labels)
         notes = []
@@ -4526,11 +4538,13 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                     + ". Clear those boxes to fill premiums from Kite.")
             else:
                 live = _kite_premiums(kite, derivatives, underlying, result["legs"], contracts, near,
-                                      None if far_days in (None, "") else moment + pd.Timedelta(days=float(far_days)))
+                                      None if far_days in (None, "") else moment + pd.Timedelta(days=float(far_days)),
+                                      own_dates)
                 notes += live["notes"]
                 if live["premiums"]:
                     days = live["days"] if live["days"] is not None else days
                     far_days = live["far_days"] if live["far_days"] is not None else far_days
+                    series_days.update(live["series_days"])
                     result = work(iv_pct, days, far_days, live["premiums"], live["labels"])
                     implied = [g["iv_pct"] for g in result["legs"] if g.get("iv_implied")]
                     if implied and payload.get("iv_pct") in (None, ""):
@@ -5028,7 +5042,7 @@ def _portfolios() -> list:
 
 
 def _kite_premiums(kite: KiteMCP, derivatives, underlying: str, legs: list, contracts: list,
-                   near, far) -> dict:
+                   near, far, own: dict | None = None) -> dict:
     """Each leg's premium from Kite for the listed contract nearest the near (and far) expiry.
 
     Returns premiums (one per leg, ``None`` where Kite had no price), labels, the days to the listed expiries and
@@ -5037,7 +5051,7 @@ def _kite_premiums(kite: KiteMCP, derivatives, underlying: str, legs: list, cont
     import pandas as pd
 
     from . import options as opt
-    out = {"premiums": None, "labels": None, "days": None, "far_days": None, "notes": [], "source": ""}
+    out = {"premiums": None, "labels": None, "days": None, "far_days": None, "series_days": {}, "notes": [], "source": ""}
     if not kite.connected or "get_quotes" not in kite.tools:
         out["notes"].append("Premiums are modelled. Log in to Kite (Trade, Connect) to fill them with real prices.")
         return out
@@ -5053,7 +5067,7 @@ def _kite_premiums(kite: KiteMCP, derivatives, underlying: str, legs: list, cont
             best = min(listed, key=lambda d: abs(pd.Timestamp(d) - day))
             return best if abs(pd.Timestamp(best) - day) <= pd.Timedelta(days=3) else None
 
-        dates = {"near": nearest(near), "far": nearest(far)}
+        dates = {"near": nearest(near), "far": nearest(far), **{k: nearest(v) for k, v in (own or {}).items()}}
         by_key = {(c["expiry"], float(c["strike"]), c["type"]): c for c in contracts}
         future = next((c for c in derivatives.futures() if c["underlying"] == underlying), None)
         names = []
@@ -5061,7 +5075,7 @@ def _kite_premiums(kite: KiteMCP, derivatives, underlying: str, legs: list, cont
             if g["type"] == "FUT":
                 c = future
             else:
-                expiry = dates["far" if g["expiry"] == "far" else "near"]
+                expiry = dates.get(g["expiry"])
                 c = by_key.get((expiry, float(g["strike"] or 0), g["type"])) if expiry else None
             names.append(f"{c['exchange']}:{c['tradingsymbol']}" if c else None)
         wanted = sorted({n for n in names if n})
@@ -5094,6 +5108,7 @@ def _kite_premiums(kite: KiteMCP, derivatives, underlying: str, legs: list, cont
     for key, which in (("days", "near"), ("far_days", "far")):
         if dates[which]:
             out[key] = opt.years_to(dates[which], moment) * 365
+    out["series_days"] = {k: opt.years_to(v, moment) * 365 for k, v in dates.items() if k not in ("near", "far") and v}
     if not session["open"]:
         out["notes"].append("Market closed: premiums are Kite's last traded prices, from the latest session.")
     if closes:
