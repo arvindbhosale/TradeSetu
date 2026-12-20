@@ -212,7 +212,7 @@ def slot_of(g: dict):
     """The time slot a leg belongs to for a per-slot lock: its own entry and exit time, None for a leg with neither
     (a whole-day leg such as a hedge, left out of the lock)."""
     at, until = g.get("at"), g.get("until")
-    if at is None and until is None:
+    if (at is None and until is None) or g.get("filled"):
         return None
     return f"{at or ''}-{until or ''}"
 

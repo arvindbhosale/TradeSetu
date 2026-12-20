@@ -353,3 +353,37 @@ def test_lemonn_stream_runs_on_the_price_loop(tmp_path):
     finally:
         listener.close()
         stream.stop()
+
+
+def test_lemonn_candles_fall_back_to_one_day_at_a_time_and_say_why(tmp_path, monkeypatch):
+    monkeypatch.setattr(lemonn, "_now_naive", lambda: datetime(2025, 6, 29, 17, 31))      # a Sunday evening
+    asked = []
+
+    class Http:
+        def __call__(self, method, url, **kw):
+            body = kw["json"]
+            asked.append((body["start_time"], body["end_time"]))
+            if body["start_time"][:10] != body["end_time"][:10]:
+                return 400, {"status": "error", "error_code": "VALIDATION_ERROR", "message": "",
+                             "details": {"range": "max 1 day"}}
+            day = body["start_time"][:10]
+            return ok({"points": [{"timestamp": f"{day}T{h:02d}:15:00", "open": "1", "high": "2", "low": "0.5",
+                                   "close": "1.5", "volume": "1"} for h in (9, 10)]})
+
+    broker = lemonn.Lemonn(session_path=tmp_path / "s.json", http=Http())
+    broker.masters = MasterCache(lambda: list(lemonn.contracts(rows())))
+    broker.connect(dict(CREDS))
+    broker.token = "tok"
+    bars = broker.candles("NSE:RELIANCE", "1d", datetime(2025, 6, 19, 17, 31), datetime(2025, 6, 29, 17, 31))
+    assert [b["date"][:10] for b in bars] == ["2025-06-19", "2025-06-20", "2025-06-23", "2025-06-24", "2025-06-25",
+                                              "2025-06-26", "2025-06-27"]
+    assert asked[0] == ("2025-06-19T09:15:00", "2025-06-29T15:30:00")          # the whole range first, refused
+    assert ("2025-06-27T09:15:00", "2025-06-27T15:30:00") in asked and not any("06-28" in a[0] for a in asked)
+    asked.clear()
+    broker.candles("NSE:RELIANCE", "1d", datetime(2025, 6, 26, 9, 0), datetime(2025, 6, 27, 16, 0))
+    assert asked == [("2025-06-26T09:15:00", "2025-06-26T15:30:00"), ("2025-06-27T09:15:00", "2025-06-27T15:30:00")]
+
+
+def test_lemonn_error_shows_lemonns_details():
+    body = {"status": "error", "error_code": "VALIDATION_ERROR", "message": "", "details": {"interval": "bad"}}
+    assert lemonn.Lemonn.message(body) == 'VALIDATION_ERROR {"interval": "bad"}'
