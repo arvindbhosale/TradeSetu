@@ -15,8 +15,9 @@ Prices, best first, and each one says where it came from:
 - **Recorded**: the desk's own chain recorder snapshots (``chainhistory``), at most 10 minutes old.
 - **Bhavcopy**: NSE's day close, at 15:29 and later, when that day was imported.
 - **Model**: Black-Scholes at the volatility the real prices of that minute imply (a smile across the strikes that
-  have one, flat beyond), else India VIX's previous close. Model prices have no real skew, no event crush and no
-  spread: the chain marks them.
+  have one, flat beyond); else that expiry's previous-day bhavcopy smile moved by India VIX; else India VIX's
+  previous close on a term structure (``term_vol``) with a put skew (``skew``). Model prices have no event crush
+  and no spread: the chain marks them.
 
 Times are IST minutes from 09:15 to 15:29 on trading days; 15:29 shows the close.
 """
@@ -60,6 +61,14 @@ WIDTH_DEFAULT, WIDTH_MAX = 15, 40
 KITE_STRIKES = 3                   # strikes either side of the money read from Kite on a chain (3 a second limit)
 STALE_MINUTES = 10                 # a real price older than this at the chosen minute is not used
 MAX_LEGS = 20
+# Model volatility for an expiry with no real prices (calendar-day clock, checked against traded NIFTY prices):
+# the at-the-money volatility is about India VIX a week out and VIX_MONTH x VIX a month out (VIX also counts the
+# wings, so a month-out ATM option trades below it); in between, and from the nearest expiry with real prices to a
+# month, the total variance (vol² x time) runs in a straight line. Puts below the index carry more, calls above
+# less: vol x (1 - SKEW x sqrt(7 days / time to expiry) x ln(strike / index)).
+VIX_WEEK, VIX_MONTH = 1.0, 0.87
+SKEW = 5.0
+DONOR_MIN_DAYS = 1.0               # a nearest real expiry closer than this (expiry day) says nothing about later ones
 MTM_MAX_POINTS = 1500             # points on the P&L-over-time chart at most
 WEEKLY_UNDERLYINGS = ("NIFTY", "SENSEX")
 MONTHLY_ONLY_FROM = date(2024, 11, 20)   # other indices lost their weekly expiries
@@ -609,6 +618,31 @@ def find_breakevens(grid: list[float], curve: list[float]) -> list[float]:
         add(grid[-1])
     return out
 
+
+def term_vol(vix: float, years: float, donor_vol: float | None = None, donor_years: float = 0.0) -> float:
+    """At-the-money model volatility ``years`` out (see VIX_WEEK). ``donor_vol`` is the at-the-money volatility of the
+    nearest expiry with real prices, ``donor_years`` out; it is left out when that expiry is less than a day away."""
+    week, month = 7 / 365, 30 / 365
+    points = [(week, VIX_WEEK * vix), (month, VIX_MONTH * vix)]
+    if donor_vol and donor_years >= DONOR_MIN_DAYS / 365:
+        points = [(donor_years, donor_vol)] + [x for x in points if x[0] > donor_years]
+    if years <= points[0][0]:
+        return points[0][1]
+    for (t0, v0), (t1, v1) in zip(points, points[1:], strict=False):
+        if years <= t1:
+            var = v0 * v0 * t0 + (v1 * v1 * t1 - v0 * v0 * t0) * (years - t0) / (t1 - t0)
+            return math.sqrt(max(var, 1e-8) / years)
+    return points[-1][1]
+
+
+def skew(strike: float, spot: float | None, years: float) -> float:
+    """Model volatility at ``strike`` over at-the-money: puts below the index dearer, calls above cheaper; steeper
+    for near expiries. Between 0.75 and 1.8."""
+    if not spot or strike <= 0 or years <= 0:
+        return 1.0
+    tilt = SKEW * math.sqrt((7 / 365) / max(years, 1 / 365))
+    return min(max(1 - min(tilt, 10.0) * math.log(strike / spot), 0.75), 1.8)
+
 class Simulator:
     """Chain and positions at a past minute. ``spot_source(underlying, day)`` returns that day's minute candles
     (DataFrame with open/close, index = candle start, IST) and a label, or ``(None, "")``; ``vix(day)`` returns India
@@ -625,6 +659,7 @@ class Simulator:
         self.margin_pct = margin_pct
         self._spots: OrderedDict = OrderedDict()
         self._kite_days: OrderedDict = OrderedDict()
+        self._closes: OrderedDict = OrderedDict()
         self._lock = threading.Lock()
 
     # ---- index level
@@ -757,11 +792,12 @@ class Simulator:
             otm = (kind == "CE" and strike >= spot) or (kind == "PE" and strike <= spot)
             if iv and 0.02 <= iv <= 3 and (strike not in smile or otm):
                 smile[strike] = iv
-        return {"real": real, "smile": dict(sorted(smile.items())), "years": years}
+        return {"real": real, "smile": dict(sorted(smile.items())), "years": years, "spot": spot}
 
     def _fallbacks(self, underlying, moment, frames: dict, spot: float, base: float) -> dict:
-        """The model volatility of each expiry with no real price: the at-the-money volatility of the nearest expiry
-        that has real prices (the nearest weekly is loaded for that when needed), else ``base``."""
+        """The model at-the-money volatility of each expiry with no real price, from India VIX (``base``) and the
+        at-the-money volatility of the nearest expiry that has real prices (loaded when needed) by ``term_vol``.
+        An expiry with real prices keeps ``base`` (its own smile prices it)."""
         step = STRIKE_STEP.get(underlying, 50)
         atm = round(spot / step) * step
         real = {e: f for e, f in frames.items() if f["smile"]}
@@ -773,12 +809,61 @@ class Simulator:
                     real[nearest] = f
         out = {}
         for expiry, f in frames.items():
-            if f["smile"] or not real:
+            if not f["smile"]:
+                # This expiry's own prices at the previous close (NSE bhavcopy), when stored: its smile, moved by
+                # India VIX's change since, beats borrowing another expiry's volatility.
+                closing = self.close_smile(underlying, moment, expiry)
+                if closing:
+                    f["smile"], f["from_close"] = closing, True
+            if f["smile"]:
                 out[expiry] = base
-            else:
-                donor = min(real, key=lambda e: abs((e - expiry).days))
-                out[expiry] = self.sigma(real[donor], atm, base)
+                continue
+            donor = min(real, key=lambda e: abs((e - expiry).days)) if real else None
+            donor_vol = self.sigma(real[donor], atm, base) if donor else None
+            donor_years = real[donor]["years"] if donor else 0.0
+            out[expiry] = term_vol(base, f["years"], donor_vol, donor_years)
         return out
+
+    def close_smile(self, underlying: str, moment: pd.Timestamp, expiry: date) -> dict:
+        """{strike: volatility} from ``expiry``'s closing prices on the trading day before ``moment`` (bhavcopy,
+        out-of-the-money side, ATM ± 12 strikes), scaled by India VIX's move from that close to the one before
+        ``moment``'s day. Empty when fewer than 3 strikes have a usable close."""
+        if self.chain_history is None:
+            return {}
+        holidays = self.holidays()
+        prev = prev_trading(moment.date(), holidays)
+        key = (underlying, prev, expiry)
+        with self._lock:
+            if key in self._closes:
+                return self._closes[key]
+        smile: dict = {}
+        close_at = pd.Timestamp(prev) + pd.Timedelta(minutes=LAST_MIN)
+        spot, _ = self.spot_at(underlying, close_at)
+        years = _years(pd.Timestamp(prev) + pd.Timedelta(hours=15, minutes=30), expiry)
+        if spot and years > 0:
+            step = STRIKE_STEP.get(underlying, 50)
+            atm = round(spot / step) * step
+            for i in range(-12, 13):
+                strike = atm + i * step
+                kind = "CE" if strike >= spot else "PE"
+                try:
+                    row = self.chain_history.eod(underlying, prev, expiry, strike, kind)
+                except Exception:          # noqa: BLE001 - no table is no prices
+                    row = None
+                if not row:
+                    continue
+                price = row["close"] if row.get("volume") and row.get("close") else row.get("settle")
+                iv = implied_vol(price, spot, strike, years, kind) if price else None
+                if iv and 0.02 <= iv <= 3:
+                    smile[float(strike)] = iv
+            then, now = self.vix(prev), self.vix(moment.date())
+            move = min(max(now / then, 0.7), 1.5) if then and now else 1.0
+            smile = {k: v * move for k, v in sorted(smile.items())} if len(smile) >= 3 else {}
+        with self._lock:
+            self._closes[key] = smile
+            while len(self._closes) > 200:
+                self._closes.popitem(last=False)
+        return smile
 
     def base_vol(self, moment: pd.Timestamp) -> tuple[float, str]:
         vix = self.vix(moment.date())
@@ -789,7 +874,7 @@ class Simulator:
     def sigma(self, frame: dict, strike: float, fallback: float) -> float:
         smile = frame["smile"]
         if not smile:
-            return fallback
+            return fallback * skew(strike, frame.get("spot"), frame.get("years", 0.0))
         keys = list(smile)
         if strike <= keys[0]:
             return smile[keys[0]]
@@ -895,8 +980,10 @@ class Simulator:
         frame = self.frame(underlying, moment, chosen, spot, kite_strikes)
         if not frame["smile"]:
             borrowed = self._fallbacks(underlying, moment, {chosen: frame}, spot, fallback)[chosen]
-            if borrowed != fallback:
-                fallback, vol_label = borrowed, "at-the-money volatility of the nearest expiry with real prices"
+            if frame.get("from_close"):
+                vol_label = "this expiry's previous closing prices, moved with India VIX"
+            elif borrowed != fallback:
+                fallback, vol_label = borrowed, "India VIX and the nearest expiry with real prices (term structure)"
         monthly = [d for d in expiries if _is_monthly(d, expiries)]
         fut_expiry = monthly[0] if monthly else expiries[-1]
         fut = self.price(underlying, moment, fut_expiry, 0.0, "FUT", spot, {"years": _years(moment, fut_expiry), "real": {}}, fallback)

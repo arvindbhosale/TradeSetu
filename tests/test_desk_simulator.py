@@ -104,6 +104,48 @@ def test_chain_marks_real_and_model_prices(sim):
     assert "nearest expiry with real prices" in far["volatility"]
 
 
+def test_model_volatility_term_structure_and_skew():
+    from desk.simulator import skew, term_vol
+    vix = 0.15
+    week = 7 / 365
+    assert term_vol(vix, week) == pytest.approx(0.15) and term_vol(vix, 60 / 365) == pytest.approx(0.87 * 0.15)
+    assert 0.87 * 0.15 < term_vol(vix, 14 / 365) < 0.15
+    # A hot nearest expiry (event day) lifts the next week, not a two-month option.
+    hot = term_vol(vix, 5 / 365, donor_vol=0.26, donor_years=1.2 / 365)
+    assert 0.15 < hot < 0.2 and term_vol(vix, 56 / 365, 0.26, 1.2 / 365) == pytest.approx(0.87 * 0.15)
+    # An expiry-day donor (hours away) is not used.
+    assert term_vol(vix, 8 / 365, donor_vol=0.6, donor_years=0.2 / 365) == pytest.approx(term_vol(vix, 8 / 365))
+    assert skew(24600, 24878, 8 / 365) > 1 > skew(25200, 24878, 8 / 365)
+    assert skew(24600, 24878, 56 / 365) < skew(24600, 24878, 8 / 365)
+    assert skew(25000, None, 0.1) == 1.0
+
+
+def test_two_month_model_price_is_not_priced_at_the_weekly_volatility(sim):
+    # The nearest weekly's real smile is ~12%: a far month gets VIX's term structure, not a copy of the weekly.
+    far = sim.chain("NIFTY", "2026-01-07T10:16", expiry="2026-02-24", width=3)
+    atm = next(r for r in far["rows"] if r["strike"] == far["atm"])
+    assert atm["CE"]["src"] == "model" and atm["CE"]["iv"] == pytest.approx(0.87 * 12, abs=0.6)
+
+
+def test_previous_close_gives_the_expiry_its_own_smile(history):
+    class Closes:
+        def expiries(self, u, d): return []
+        def snapshot(self, *a, **k): return None
+        def eod(self, u, day, expiry, strike, kind):
+            from desk.options import bs_price
+            from desk.simulator import _years
+            years = _years(pd.Timestamp(day) + pd.Timedelta(hours=15, minutes=30), expiry)
+            return {"close": bs_price(25990.0, strike, years, 0.2, kind), "volume": 10, "settle": 0}
+    day_before = pd.DataFrame({"open": [25990.0] * 375, "close": [25990.0] * 375},
+                              index=pd.date_range("2026-01-06 09:15", periods=375, freq="min"))
+    src = lambda u, d: (day_before, "test") if d == date(2026, 1, 6) else (None, "")  # noqa: E731
+    sim = Simulator(history, chain_history=Closes(), spot_source=src, now=lambda: NOW, vix=lambda d: 0.12)
+    smile = sim.close_smile("NIFTY", pd.Timestamp("2026-01-07 10:16"), date(2026, 1, 20))
+    assert len(smile) >= 3 and all(v == pytest.approx(0.2, abs=0.01) for v in smile.values())
+    far = sim.chain("NIFTY", "2026-01-07T10:16", expiry="2026-01-20", width=3)
+    assert "previous closing prices" in far["volatility"]
+
+
 def test_chain_without_any_index_price_says_how_to_get_one(sim):
     with pytest.raises(ValueError, match="Log in to Kite"):
         sim.chain("NIFTY", "2026-01-05T10:00")
