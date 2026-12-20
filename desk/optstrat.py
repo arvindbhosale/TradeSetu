@@ -468,10 +468,28 @@ def leg_time(text):
     return pd.Timestamp(f"2000-01-01 {text}").time() if text else None
 
 
-def check_leg_times(specs: list[dict], mode: str, entry_time: str, exit_time: str) -> list[str]:
-    """Leg entry and exit times: intraday only and inside the strategy's own times. Returns warnings (not refusals:
-    your choice) where a sold option leg is open while none of the bought legs of its type that cover it is (a
-    hedge entering after the sale, or leaving before it): it is uncovered then and needs far more margin."""
+def fill_leg_times(specs: list[dict], entry_time: str, exit_time: str) -> tuple[list[dict], str, str]:
+    """With leg times, every leg gets its own: a blank one takes the strategy's entry or exit time (marked
+    ``filled``, so it is still a whole-day leg for a per-slot lock). The position then runs from the first leg's
+    entry to the last leg's exit: the strategy's own times matter only for legs without their own. Without leg
+    times the legs and times are returned as they are."""
+    if not any(x.get("at") or x.get("until") for x in specs):
+        return specs, entry_time, exit_time
+    out = []
+    for x in specs:
+        y = {**x, "at": x.get("at") or entry_time, "until": x.get("until") or exit_time}
+        if not (x.get("at") or x.get("until")):
+            y["filled"] = True
+        out.append(y)
+    return out, min(y["at"] for y in out), max(y["until"] for y in out)
+
+
+def check_leg_times(specs: list[dict], mode: str, entry_time: str, exit_time: str, first: str = "09:15",
+                    last: str = "15:29") -> list[str]:
+    """Leg entry and exit times: intraday only, inside market hours (``first``-``last``), each leg's exit after its
+    entry. A leg's times may fall outside the strategy's own: they replace them for that leg. Returns warnings (not
+    refusals: your choice) where a sold option leg is open while none of the bought legs of its type that cover it
+    is (a hedge entering after the sale, or leaving before it): it is uncovered then and needs far more margin."""
     timed = [x for x in specs if x.get("at") or x.get("until")]
     if not timed:
         return []
@@ -480,12 +498,9 @@ def check_leg_times(specs: list[dict], mode: str, entry_time: str, exit_time: st
                          "runs on day candles, and enter today, exit tomorrow spans two days: leave the leg times blank.")
     for n, x in enumerate(specs, 1):
         start, end = x.get("at") or entry_time, x.get("until") or exit_time
-        if not entry_time <= start < exit_time:
-            raise ValueError(f"Leg {n}: its entry time {start} must be from the strategy's entry time {entry_time} "
-                             f"and before its exit time {exit_time}.")
-        if not start < end <= exit_time:
-            raise ValueError(f"Leg {n}: its exit time {end} must be after its entry time {start} and at most the "
-                             f"strategy's exit time {exit_time}.")
+        if not first <= start < end <= last:
+            raise ValueError(f"Leg {n}: its entry time {start} must be before its exit time {end}, both between "
+                             f"{first} and {last} (market hours). A blank time is the strategy's.")
     window = [(x.get("at") or entry_time, x.get("until") or exit_time) for x in specs]
     gaps = []
     for n, x in enumerate(specs):
@@ -735,6 +750,8 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
     legs, ahead = expiry_shift(legs, expiry_ahead)
     specs = legs_for(structure, k, w, legs)
     gaps = check_leg_times(specs, mode, entry_time, exit_time)
+    shown, given_times = specs, (entry_time, exit_time)
+    specs, entry_time, exit_time = fill_leg_times(specs, entry_time, exit_time)
     if lock.active and lock.per == "slot" and not any(slot_of(x) for x in specs):
         raise ValueError("Lock profit for each time slot needs legs with their own entry or exit time (Leg settings)")
     own_rules = any(x.get("rules") is not None for x in specs)
@@ -832,6 +849,8 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
         return max(mid * (1 - slip) - pts, min(mid, 0.05)) if pts else mid * (1 - slip)
 
     t_entry, t_exit = (pd.Timestamp(f"2000-01-01 {t}").time() for t in (entry_time, exit_time))
+    # The strategy's own exit time: legs without their own times still close there, and that is a "time exit".
+    t_given_exit = pd.Timestamp(f"2000-01-01 {given_times[1]}").time() if given_times[1] else t_exit
     params = BacktestParams(capital=capital, risk_free_rate_pct=risk_free_rate_pct, intraday=intraday)
     stamps = bars.index
     opens, highs, lows, closes = (bars[c].to_numpy(float) for c in ("Open", "High", "Low", "Close"))
@@ -983,7 +1002,8 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
             strike = max(atm + x["n"] * step, step) if kind != "FUT" else 0.0
             leg = {"action": x["action"], "type": kind, "strike": float(strike), "ratio": x["ratio"], "series": x["series"],
                    "expiry": dates[x["series"]] if kind != "FUT" else expiry, "open": True, "n": x["n"],
-                   "rules": x.get("rules"), "at": leg_time(x.get("at")), "until": leg_time(x.get("until"))}
+                   "rules": x.get("rules"), "at": leg_time(x.get("at")), "until": leg_time(x.get("until")),
+                   "filled": x.get("filled", False)}
             mid = pricer.price(leg, spot, stamp, leg["expiry"])
             # A leg with a later entry time waits: its strike is picked, and its price paid, when that time comes.
             leg["wait"] = leg["at"] is not None and stamp.time() < leg["at"]
@@ -1526,7 +1546,8 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                 last_of_day = i + 1 == len(bars) or days_index[i + 1] != days_index[i]
                 expired = stamp >= book["expiry"]
                 if reason or moment >= t_exit or last_of_day or expired or not live(book):
-                    close_book(i, spot, stamp, reason or ("expiry" if expired else "time exit" if live(book) else
+                    close_book(i, spot, stamp, reason or ("expiry" if expired else "time exit" if live(book) or (
+                        moment >= t_given_exit and any(g.get("filled") for g in book["legs"])) else
                                                           "every leg exited on its own rules"), at_expiry=expired)
         else:
             if book is not None:
@@ -1588,9 +1609,9 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                    days_held_vix=len(held["vix"]), days_held_premium=len(held["premium"]),
                    avg_margin=round(float(np.mean([t["margin"] for t in trades])), 0) if trades else None)
     return {"strategy": {"name": f"{name} · {mode}"}, "structure": structure, "mode": mode,
-            "legs": [leg_out(x) for x in specs], "legs_text": legs_text(specs),
+            "legs": [leg_out(x) for x in shown], "legs_text": legs_text(shown),
             "params": {"capital": capital, "risk_free_rate_pct": risk_free_rate_pct,
-                       "exchange": exchange, **_schedule_params(mode, entry_time, exit_time, weekdays, dte, min_days,
+                       "exchange": exchange, **_schedule_params(mode, *given_times, weekdays, dte, min_days,
                                                                 exit_days_before),
                        "margin_pct": margin_pct, "skew": skew, "lots": lots, "lot_size": lot_size, "k": k, "w": w, "expiry_kind": expiry_kind,
                        "expiry_ahead": ahead, "leg_sl_pct": leg_sl_pct, "stop_pct": stop_pct, "target_pct": target_pct, "iv_scale": iv_scale,

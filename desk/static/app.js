@@ -2048,6 +2048,7 @@
     ["stop_pct", "target_pct"].forEach((key) => { form.elements[key].value = a[key] || 0; });
     loadLock(form, a.lock);
     $("#fno-conds").load(a.entry_filter);
+    if (a.base_times) { form.entry_time.value = a.base_times[0]; form.exit_time.value = a.base_times[1]; }   // the strategy's own, not the legs' window
     const note = a.book ? `“${a.name}” has open legs, so only the whole position's stoploss and target, each leg's exit rules, the profit steps, the adds and the limit buffer can change. Exit, or clear the legs, to change the rest.`
       : `Editing “${a.name}”. ${a.enabled ? "It keeps running with the new settings." : "It stays stopped."} Changing Paper/Live stops it.`;
     beginAlgoEdit("fno", a, note, a.book ? ["max_loss", "target", "stop_pct", "target_pct", "rr", "hedge_exit", "leg_rules", "limit_buffer_pct", "max_spread_pct", "spread_cost_pct", "leg_scope", "exits", "steps", "adds", "lock_at", "lock_keep", "lock_every", "lock_by", "lock_per", ...CONDITION_FIELDS] : null);
@@ -5098,7 +5099,7 @@
         h("label", {}, "Stoploss in ", select("leg_unit", x.unit || "pct", [["points", "₹ on the option price"], ["pct", "% of the entry price"]])),
         box("leg_sl", "Stoploss", num(x.stop_loss)), box("leg_tg", "Target", num(x.target)),
         box("leg_tr_every", "Trailing stoploss: each move of", num(x.trail_every)), box("leg_tr_by", "Move stoploss by", num(x.trail_by))),
-        h("p", { class: "hint", text: "Blank: the strategy's entry and exit time, and the exit rules for every leg. Own times are for intraday only. A hedge that enters after, or leaves before, the sell it covers is allowed with a warning: the sell is uncovered then, and live it needs Allow naked F&O shorts." })));
+        h("p", { class: "hint", text: "Blank: the strategy's entry and exit time, and the exit rules for every leg. A leg's own times replace the strategy's for that leg, earlier or later; when every leg has its own, the strategy's times are not used. Intraday only, 09:15-15:29. A hedge that enters after, or leaves before, the sell it covers is allowed with a warning: the sell is uncovered then, and live it needs Allow naked F&O shorts." })));
     };
     const hasMore = (leg) => !!(leg.entry_time || leg.exit_time || leg.exits);
     const legRow = (leg) => {

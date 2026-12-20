@@ -303,7 +303,8 @@ class FnoAlgoEngine:
                 raise AlgoError("Unknown option strategy.")
             try:
                 specs = optstrat.legs_for(structure, 2, 4, own)
-                gaps = optstrat.check_leg_times(specs, str(raw.get("schedule", "intraday")), times[0], times[1])
+                gaps = optstrat.check_leg_times(specs, str(raw.get("schedule", "intraday")), times[0], times[1],
+                                                first, last)
             except ValueError as exc:
                 raise AlgoError(str(exc).rstrip(".") + ".") from None
             weekly_ok = not (metal or stock) and underlying in WEEKLY
@@ -352,6 +353,11 @@ class FnoAlgoEngine:
                 raise AlgoError("When a bought leg's own rule is hit, close every leg, close its side, or keep it "
                                 "while it covers a sold leg.")
             out.update(leg_exits=exits.as_dict(), leg_scope=scope, leg_sl_pct=0.0, hedge_exit=hedge_exit)
+            # With leg times the position runs from the first leg's entry to the last leg's exit; the strategy's own
+            # times (base_times) are kept for the legs without their own.
+            _, start, end = optstrat.fill_leg_times(specs, times[0], times[1])
+            out["base_times"] = times if any(x.get("at") or x.get("until") for x in specs) else None
+            out["entry_time"], out["exit_time"] = start, end
             if own is None and out["k"] < spec.get("min_k", 0):
                 raise AlgoError(f"{spec['name']} needs its legs at least {spec['min_k']} strike from the money (k).")
         else:
@@ -370,6 +376,7 @@ class FnoAlgoEngine:
             ahead = 0
             out.update(structure=None, structure_name=f"{underlying} futures, {direction}", schedule=schedule,
                        direction=direction, bias=None, k=0, w=0, leg_sl_pct=0.0, naked=False, legs=None, leg_gaps=None,
+                       base_times=None,
                        leg_exits=risk.NONE.as_dict(), leg_scope="sold", hedge_exit="all", entry_filter=None)
         weekdays = raw.get("weekdays", [0, 1, 2, 3, 4])
         if (not isinstance(weekdays, list) or not weekdays
@@ -929,6 +936,8 @@ class FnoAlgoEngine:
             specs = [{"action": direction, "type": "FUT", "off": "0", "n": 0, "ratio": 1, "series": "near"}]
         else:
             specs = optstrat.legs_for(algo["structure"], algo["k"], algo["w"], algo.get("legs"))
+            if algo.get("base_times"):
+                specs = optstrat.fill_leg_times(specs, *algo["base_times"])[0]
         metal = self._metal(algo)
         if not metal:
             spot = self._prices([spot_name(u)]).get(spot_name(u))
@@ -994,7 +1003,8 @@ class FnoAlgoEngine:
                          "tick": float(contract.get("tick_size") or (1.0 if metal else 0.05)),
                          "open_qty": 0, "avg": 0.0, "realized": 0.0, "charges": 0.0, "pending": [], "tries": 0,
                          "closing": False, "stopped": False, "index": index,
-                         **({k: v for k, v in (("at", s.get("at")), ("until", s.get("until"))) if v}),
+                         **({k: v for k, v in (("at", s.get("at")), ("until", s.get("until")),
+                                               ("filled", s.get("filled"))) if v}),
                          **({"exits": optstrat.leg_settings(s)["exits"]} if s.get("rules") is not None else {})})
         prices = self._prices([g["instrument"] for g in legs])
         missing = [g["tradingsymbol"] for g in legs if not prices.get(g["instrument"])]
@@ -1061,7 +1071,7 @@ class FnoAlgoEngine:
                           "type": g["type"], "strike": g["strike"], "expiry": g["expiry"], "quantity": g["quantity"],
                           "lots": g["quantity"] // g["lot_size"], "ltp": g["ltp"], "bid": g.get("bid"),
                           "ask": g.get("ask")} for n, g in enumerate(order)],
-                "warnings": list(algo.get("leg_gaps") or [])
+                "warnings": list(algo.get("leg_gaps") or []) + [w for w in [self.window_warning(algo)] if w]
                 + [f"Entry would be held now: {p}." for p in self.entry_problems(algo, plan)]
                 + ([f"Entry would wait now: {held}."] if held else [])
                 + self.exit_checks(algo, [{**g, "price": g["ltp"]} for g in plan["legs"] if g.get("ltp")]),
@@ -1270,14 +1280,18 @@ class FnoAlgoEngine:
         return None
 
     def window_warning(self, algo: dict) -> str | None:
-        """For enter today, exit tomorrow: a warning when Settings' trade window would hold the entry back."""
+        """A warning when Settings' trade window would hold an entry back: the entry time of enter today, exit
+        tomorrow, or a leg's own entry time."""
         cfg = self.desk.settings.all()
-        if not overnight(algo) or self._metal(algo) or not cfg.get("enforce_trade_window"):
+        if self._metal(algo) or not cfg.get("enforce_trade_window"):
             return None
-        if cfg["trade_start"] <= algo["entry_time"] < cfg["trade_end"]:
+        times = [algo["entry_time"]] if overnight(algo) else []
+        times += [g["entry_time"] for g in algo.get("legs") or [] if g.get("entry_time")]
+        outside = sorted({t for t in times if not cfg["trade_start"] <= t < cfg["trade_end"]})
+        if not outside:
             return None
         return (f"Note: Settings → Trade window ({cfg['trade_start']}-{cfg['trade_end']}) is enforced, so no entry is "
-                f"made at {algo['entry_time']}. Widen the window, turn it off, or choose an entry time inside it.")
+                f"made at {', '.join(outside)}. Widen the window, turn it off, or choose an entry time inside it.")
 
     @staticmethod
     def entry_until(algo: dict) -> str:
@@ -2107,6 +2121,15 @@ class FnoAlgoEngine:
                         return self._begin_close(algo, f"{g['tradingsymbol']} refused at its own entry time ({exc})",
                                                  block=True)
         due = sorted([g for g in book["legs"] if g.get("wait") and clock >= g["at"]], key=lambda g: g["action"] < 0)
+        if due and self.desk.settings.get("enforce_trade_window"):
+            window = self._window(algo)
+            if not window["entries"]:
+                for g in due:                       # Settings' trade window holds new entries, a leg's too
+                    if not g.get("window_noted"):
+                        g["window_noted"] = True
+                        self._log(algo, f"The {g['type']} leg due at {g['at']} waits for the trade window "
+                                        f"({window['trade_start']}-{window['trade_end']}) in Settings.")
+                due = []
         if due and any(g.get("late") for g in book["legs"]):
             return "Running: a leg is entering at its own time, waiting for the fill", True
         for g in due:
@@ -2190,7 +2213,7 @@ class FnoAlgoEngine:
                     continue                                    # not back at the earlier entry price yet
                 fresh = {k: g[k] for k in ("mult", "exchange", "tradingsymbol", "instrument", "type", "strike", "expiry",
                                            "series", "action", "ratio", "lot_size", "quantity", "freeze", "tick", "index",
-                                           "at", "until", "exits")
+                                           "at", "until", "filled", "exits")
                          if k in g}
             g["rearm"] = None
             fresh.update(open_qty=0, avg=0.0, realized=0.0, charges=0.0, pending=[], tries=0, closing=False,
