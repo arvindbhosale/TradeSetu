@@ -3475,7 +3475,19 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     def sim_mtm(payload: dict):
         payload = body_of(payload)
         return simulator.mtm(str(payload.get("underlying", "NIFTY")), payload.get("at"), payload.get("legs") or [],
-                             int(_number(payload, "lot_size", 0)) or None, int(_number(payload, "multiplier", 1)))
+                             int(_number(payload, "lot_size", 0)) or None, int(_number(payload, "multiplier", 1)),
+                             step=int(_number(payload, "step", 0)))
+
+    @app.get("/api/sim/straddle")
+    def sim_straddle(underlying: str = "NIFTY", at: str = "", step: int = 5, expiry: str | None = None):
+        if not at:
+            at = pd_now_ist().strftime("%Y-%m-%dT%H:%M")
+        return simulator.straddle(underlying, at, step, expiry or None)
+
+    @app.post("/api/sim/as-strategy")
+    def sim_as_strategy(payload: dict):
+        payload = body_of(payload)
+        return simulator.as_strategy(str(payload.get("underlying", "NIFTY")), payload.get("legs") or [])
 
     @app.get("/api/sim/saved")
     def sim_saved_list():

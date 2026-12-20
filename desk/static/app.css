@@ -57,6 +57,19 @@ svg { flex: none; }
 .tabs button[aria-selected="true"] { background: var(--side-active); color: #fff; box-shadow: inset 3px 0 0 #5b7cff; }
 .tabs button[hidden] { display: none; }
 [hidden] { display: none !important; }
+.side-toggle { margin-left: auto; flex: none; width: 28px; height: 28px; display: grid; place-items: center; border: 0; border-radius: 8px; background: none; color: var(--side-muted); cursor: pointer; }
+.side-toggle:hover { background: var(--side-active); color: #fff; }
+.side-toggle svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s; }
+@media (min-width: 861px) {
+  body.side-min .shell { grid-template-columns: 64px minmax(0, 1fr); }
+  body.side-min .side { padding: 14px 8px; }
+  body.side-min .brand { flex-direction: column; gap: 8px; padding: 2px 0 12px; }
+  body.side-min .brand > span:not(.logo), body.side-min .tabs button span, body.side-min .side-foot a.navlink span,
+  body.side-min #install-app, body.side-min #theme-toggle, body.side-min #logout { display: none; }
+  body.side-min .side-toggle { margin: 0; }
+  body.side-min .side-toggle svg { transform: rotate(180deg); }
+  body.side-min .tabs button, body.side-min .side-foot a.navlink { justify-content: center; padding: 10px 0; }
+}
 .side-foot { border-top: 1px solid rgba(255, 255, 255, .08); padding-top: 10px; display: flex; flex-direction: column; gap: 2px; }
 .navlink { color: var(--side-muted); font-size: 13px; }
 .content { min-width: 0; display: flex; flex-direction: column; }

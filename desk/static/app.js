@@ -53,6 +53,7 @@
   }
 
   window.deskFetch = deskFetch;       // the Tools modules (open interest, order flow, Pro Scalper) use it too
+  window.deskSaveBlob = (blob, name) => saveResponse(new Response(blob), name);   // a file made in the page (Option Simulator)
 
   async function api(path, { method = "GET", body } = {}) {
     const response = await deskFetch("/api" + path, {
@@ -5174,6 +5175,74 @@
       load: (legs) => { if (legs && legs.length) { fillLegs(legs); edited = true; changed(); } else resetLegs(); } };
   }
 
+  let sbtLegs = null;                                   // Backtest → Option strategy's leg editor, made in startStructures
+
+  // -- Option Simulator hand-off: its positions as an option strategy, in Backtest or as a new F&O algo ----------------
+  // ``plan`` comes from /api/sim/as-strategy: legs as steps from the money, the expiry, times and lots.
+  function handoffNote(form, plan) {
+    $$(".sim-handoff", form).forEach((el) => el.replaceWith());          // only the latest note stays
+    const note = h("div", { class: "hint sim-handoff" }, h("strong", { text: "From the Option Simulator. " }),
+      h("span", { text: (plan.notes || []).join(" ") }), " ");
+    note.append(h("button", { type: "button", class: "link", text: "Hide", onclick: () => { note.hidden = true; } }));
+    form.prepend(note);
+  }
+  window.deskStrategyFrom = (plan, to) => {
+    const fire = (el) => el.dispatchEvent(new Event("change"));
+    if (to === "backtest") {
+      const form = $("#form-sbt");
+      $("#bt-what").value = "structures"; showBacktestPane("structures");
+      form.structure.value = "custom"; fire(form.structure);
+      form.underlying.value = plan.underlying; fire(form.underlying);
+      form.expiry_kind.value = plan.expiry_kind;
+      form.expiry_ahead.value = String(plan.expiry_ahead); fire(form.expiry_ahead);
+      form.mode.value = plan.mode; fire(form.mode);
+      form.entry_time.value = plan.entry_time; form.exit_time.value = plan.exit_time;
+      form.lots.value = plan.lots;
+      sbtLegs.load(plan.legs);
+      handoffNote(form, plan);
+      selectTab("backtest");
+      form.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    selectTab("algos"); $("#algo-kind button[data-kind=fno]").click(); endAlgoEdit("fno");
+    const form = $("#form-fno");
+    form.kind.value = "structure"; fire(form.kind);
+    form.structure.value = "custom"; fire(form.structure);
+    form.underlying.value = plan.underlying; fire(form.underlying);
+    form.expiry_kind.value = plan.expiry_kind; fire(form.expiry_kind);
+    form.expiry_pick.dataset.want = plan.expiry_ahead ? `ahead:${plan.expiry_ahead}` : "";
+    form.expiry_pick.reload();
+    form.schedule.value = plan.mode === "intraday" ? "intraday" : "positional"; fire(form.schedule);
+    form.entry_time.value = plan.entry_time; form.exit_time.value = plan.exit_time;
+    form.lots.value = plan.lots; form.bias.value = "";
+    fnoLegs.load(plan.legs);
+    form.name.value = `${plan.underlying} simulator ${plan.at.slice(5, 10)}`.slice(0, 40);
+    handoffNote(form, { ...plan, notes: [...(plan.notes || []), "Created stopped, in Paper unless you pick Live. Backtest it first if you have not."] });
+    form.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  // -- Sidebar: collapse to icons for more room (desktop); remembered on this device --------------------------------
+  (() => {
+    const KEY = "desk.side.min", button = $("#side-toggle");
+    if (!button) return;
+    const apply = (min) => {
+      document.body.classList.toggle("side-min", min);
+      button.setAttribute("aria-expanded", String(!min));
+      button.title = min ? "Show the sidebar" : "Collapse the sidebar for more room";
+      button.setAttribute("aria-label", button.title);
+      $$(".tabs button, .side-foot a.navlink").forEach((b) => { const t = $("span", b); if (t) b.title = min ? t.textContent : ""; });
+    };
+    let min = false;
+    try { min = localStorage.getItem(KEY) === "1"; } catch { /* private mode */ }
+    apply(min);
+    button.addEventListener("click", () => {
+      min = !document.body.classList.contains("side-min");
+      try { localStorage.setItem(KEY, min ? "1" : "0"); } catch { /* private mode */ }
+      apply(min);
+      window.dispatchEvent(new Event("resize"));             // charts size themselves to the wider page
+    });
+  })();
+
   function startStructures() {
     startChainHistory();
     const form = $("#form-sbt");
@@ -5190,6 +5259,7 @@
     form.start.value = from.toISOString().slice(0, 10); form.end.value = today;
     // -- leg editor: every preset's legs, editable; "custom" starts from whatever legs are on screen --
     const legEd = legEditor({ form, list, body: $("#sbt-legs tbody"), add: $("#sbt-leg-add"), reset: $("#sbt-leg-reset"), spot: $("#sbt-legs-spot"), changed: () => sync() });
+    sbtLegs = legEd;
     const ownLegs = legEd.own;
     const sync = () => {
       const x = list.find((y) => y.key === form.structure.value), mode = form.mode.value, legs = legEd.read(), edited = legEd.edited();
