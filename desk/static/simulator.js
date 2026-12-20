@@ -76,6 +76,9 @@ function lastClose() {
   return `${ist.getFullYear()}-${pad(ist.getMonth() + 1)}-${pad(ist.getDate())}T15:29`;
 }
 
+const KEEP = ["underlying", "at", "expiry", "atm", "legs", "lotSize", "multiplier", "notes", "target", "targetFollows", "ivChange",
+  "mtmStep", "straddleStep", "wheelZoom", "showOi", "sortBy", "view"];
+
 const S = {
   root: /** @type {HTMLElement|null} */ (null), shown: false, busy: false, timer: 0, histTimer: 0,
   underlying: "NIFTY", at: "", expiry: "", atm: "spot", width: 15, legs: /** @type {any[]} */ ([]), lotSize: 0, multiplier: 1,
@@ -83,17 +86,19 @@ const S = {
   chain: /** @type {any} */ (null), result: /** @type {any} */ (null), mtm: /** @type {any} */ (null),
   view: "payoff", lower: "positions", hideChain: false, error: "", drawer: "", saved: /** @type {any[]} */ ([]),
   history: /** @type {any} */ (null), run: false, runStep: "+1m", exitPick: /** @type {Record<string, number>} */ ({}),
+  zoom: /** @type {Record<string, number[]|null>} */ ({}), wheelZoom: false, mtmStep: 5, straddle: /** @type {any} */ (null), straddleStep: 5,
+  showOi: false, sortBy: "",
 };
 
 function load() {
   try {
     const raw = JSON.parse(localStorage.getItem(STORE) || "{}");
-    for (const k of ["underlying", "at", "expiry", "atm", "legs", "lotSize", "multiplier", "notes", "target", "targetFollows", "ivChange"]) if (raw[k] != null) S[k] = raw[k];
+    for (const k of KEEP) if (raw[k] != null) S[k] = raw[k];
   } catch (err) { /* a broken store starts fresh */ }
   if (!S.at) S.at = lastClose();
 }
 function persist() {
-  const keep = {}; for (const k of ["underlying", "at", "expiry", "atm", "legs", "lotSize", "multiplier", "notes", "target", "targetFollows", "ivChange"]) keep[k] = S[k];
+  const keep = {}; for (const k of KEEP) keep[k] = S[k];
   try { localStorage.setItem(STORE, JSON.stringify(keep)); } catch (err) { /* private mode */ }
 }
 
@@ -122,7 +127,59 @@ async function analyse() {
 }
 
 async function loadMtm() {
-  S.mtm = S.legs.length ? await api("/sim/mtm", { method: "POST", body: { underlying: S.underlying, at: S.at, legs: legsBody(), lot_size: S.lotSize, multiplier: S.multiplier } }) : null;
+  S.mtm = S.legs.length ? await api("/sim/mtm", { method: "POST", body: { underlying: S.underlying, at: S.at, legs: legsBody(), lot_size: S.lotSize, multiplier: S.multiplier, step: S.mtmStep } }) : null;
+}
+
+async function loadStraddle() {
+  const q = new URLSearchParams({ underlying: S.underlying, at: S.at, step: String(S.straddleStep) });
+  if (S.expiry) q.set("expiry", S.expiry);
+  S.straddle = await api("/sim/straddle?" + q);
+}
+
+/** The positions as an option strategy, opened in Backtest (to test it over past days) or as a new F&O algo. */
+function handOff(to) {
+  work(async () => {
+    if (!S.legs.some((g) => g.on)) throw new Error("Add a position first.");
+    const go = /** @type {any} */ (window).deskStrategyFrom;
+    if (!go) throw new Error("Open the desk's main page to send these positions to Backtest or Algos.");
+    const plan = await api("/sim/as-strategy", { method: "POST", body: { underlying: S.underlying, legs: legsBody() } });
+    if (S.run) toggleRun(false);
+    go(plan, to);
+  });
+}
+
+/** Positions to a file, and back: to keep a simulation outside the desk or share it with another desk. */
+function exportFile() {
+  const body = JSON.stringify({ kind: "option-simulation", version: 1, underlying: S.underlying, at: S.at, legs: legsBody(),
+    lot_size: S.lotSize, multiplier: S.multiplier, notes: S.notes }, null, 1);
+  saveBlob(new Blob([body], { type: "application/json" }), `simulation-${S.underlying}-${S.at.replace(/[-:T]/g, "")}.json`);
+}
+
+function importFile() {
+  const input = h("input", { type: "file", accept: ".json,application/json", hidden: true });
+  input.addEventListener("change", () => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    work(async () => {
+      let x;
+      try { x = JSON.parse(await file.text()); } catch (err) { throw new Error("That file is not a saved simulation."); }
+      if (!x || x.kind !== "option-simulation" || !Array.isArray(x.legs)) throw new Error("That file is not a saved simulation.");
+      if (!UNDERLYINGS.includes(x.underlying)) throw new Error(`Unknown index in the file: ${x.underlying}.`);
+      Object.assign(S, { underlying: x.underlying, at: x.at, expiry: "", legs: x.legs, lotSize: x.lot_size || 0, multiplier: x.multiplier || 1,
+        notes: x.notes || "", zoom: {}, targetFollows: true, spotRef: null });
+      await loadChain(""); await analyse();
+    });
+  });
+  document.body.append(input); input.click(); setTimeout(() => input.replaceWith(), 60000);
+}
+
+function saveBlob(blob, name) {
+  const save = /** @type {any} */ (window).deskSaveBlob;
+  if (save) { save(blob, name).catch((err) => { S.error = err.message; render(); }); return; }
+  const url = URL.createObjectURL(blob);
+  const link = h("a", { href: url, download: name, hidden: true });
+  document.body.append(link); link.click(); link.replaceWith();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
 /** Run one change (a step, a new leg) and redraw; a failure shows above the page and leaves the last view. */
@@ -133,7 +190,7 @@ async function work(fn) {
   finally { S.busy = false; persist(); render(); }
 }
 
-const move = (step) => work(async () => { await loadChain(step); await analyse(); });
+const move = (step) => work(async () => { await loadChain(step); await analyse(); if (S.view === "straddle") await loadStraddle(); });
 
 // -- actions ---------------------------------------------------------------------------------------------------------
 
@@ -220,7 +277,7 @@ function toolbar() {
   const mins = h("select", { "aria-label": "Minute", onchange: (e) => setClock(day, hh, e.target.value) },
     ...Array.from({ length: 60 }, (_, x) => h("option", { value: pad(x), selected: pad(x) === mm }, pad(x))));
   return h("div", { class: "sim-panel sim-bar" },
-    h("select", { "aria-label": "Index", onchange: (e) => { S.underlying = e.target.value; S.expiry = ""; S.lotSize = 0; S.legs = []; S.result = null; move(""); } },
+    h("select", { "aria-label": "Index", onchange: (e) => { S.underlying = e.target.value; S.expiry = ""; S.lotSize = 0; S.legs = []; S.result = null; S.zoom = {}; move(""); } },
       ...UNDERLYINGS.map((u) => h("option", { value: u, selected: u === S.underlying }, u))),
     ...BACK.map(([k, label]) => h("button", { type: "button", onclick: () => move(k), title: "Move the clock back" }, label)),
     h("span", { class: "sim-clock" },
@@ -231,6 +288,7 @@ function toolbar() {
       ...[["+1m", "1 min / step"], ["+5m", "5 min / step"], ["+15m", "15 min / step"]].map(([v, t]) => h("option", { value: v, selected: v === S.runStep }, t))),
     h("button", { type: "button", class: "sim-run", "aria-pressed": String(S.run), onclick: () => toggleRun() }, S.run ? "❚❚ Pause" : "▶ Auto run"),
     h("button", { type: "button", onclick: () => openDrawer("saved") }, "Saved"),
+    h("button", { type: "button", title: "Open a simulation saved to a file", onclick: importFile }, "Import"),
     h("button", { type: "button", onclick: () => openDrawer("history") }, "History data"));
 }
 
@@ -328,17 +386,18 @@ function rightPanel() {
     stat(r.credit ? "Net credit" : "Net debit", rupees(Math.abs(r.net))),
     stat("Breakevens", r.breakevens.length ? r.breakevens.map((b) => nf0.format(b)).join(" – ") : "—")) : null;
   const views = h("div", { class: "sim-tabs" },
-    ...[["payoff", "Payoff"], ["mtm", "P&L over time"], ["oi", "OI by strike"]].map(([k, t]) => h("button", { type: "button", "aria-pressed": String(S.view === k),
-      onclick: () => { S.view = k; if (k === "mtm") work(loadMtm); else render(); } }, t)),
+    ...[["payoff", "Payoff"], ["mtm", "P&L over time"], ["straddle", "Rolling straddle"], ["oi", "OI by strike"]].map(([k, t]) => h("button", { type: "button", "aria-pressed": String(S.view === k),
+      onclick: () => { S.view = k; if (k === "mtm") work(loadMtm); else if (k === "straddle") work(loadStraddle); else render(); } }, t)),
     h("span", { class: "grow" }),
     S.hideChain ? h("button", { type: "button", class: "link", onclick: () => { S.hideChain = false; render(); } }, "Show chain") : null);
   let body;
   if (S.view === "oi") body = oiChart();
+  else if (S.view === "straddle") body = straddleChart();
   else if (!r) body = h("p", { class: "hint" }, "Buy (B) or sell (S) from the chain to build positions. Step the clock to see them move.");
   else body = S.view === "mtm" ? mtmChart() : [r.flat ? h("p", { class: "hint" }, r.legs.some((x) => x.entered)
     ? "These positions cancel each other (same option bought and sold), so the payoff is flat at the booked P&L."
     : "No position is open at this minute: your entries are later in the day. Step forward to see them.") : null, payoffBlock()];
-  return h("div", { class: "sim-panel" }, views, stats, body, r ? lowerBlock() : null);
+  return h("div", { class: "sim-panel" }, views, S.view === "straddle" || S.view === "oi" ? null : stats, body, r ? lowerBlock() : null);
 }
 
 function payoffBlock() {
@@ -351,8 +410,10 @@ function payoffBlock() {
   return h("div", {},
     h("div", { class: "legend" },
       h("span", {}, h("i", { style: "border-color:var(--good)" }), `At expiry (${dayMonth(r.near_expiry || c.expiry)})`),
-      h("span", {}, h("i", { style: "border-color:var(--sim-target);border-top-style:dashed" }), `On target (${dayMonth(r.target_at)} ${clockOf(r.target_at)})`)),
-    payoffChart(),
+      h("span", {}, h("i", { style: "border-color:var(--sim-target);border-top-style:dashed" }), `On target (${dayMonth(r.target_at)} ${clockOf(r.target_at)})`),
+      c.rows.some((x) => x.CE.oi || x.PE.oi) ? h("label", { class: "check", title: "Open interest by strike behind the payoff" },
+        h("input", { type: "checkbox", checked: S.showOi, onchange: (e) => { S.showOi = e.target.checked; render(); } }), " OI") : null),
+    zoomable("payoff", [r.payoff[0].spot, r.payoff[r.payoff.length - 1].spot], payoffChart, "payoff"),
     h("div", { class: "sim-ctrl" },
       h("span", { class: "step" }, "Change IV:",
         h("button", { type: "button", onclick: () => { S.ivChange -= 1; work(analyse); } }, "−"),
@@ -376,9 +437,9 @@ function payoffBlock() {
 }
 
 /** Line chart helper: x/y scales over the given ranges inside a padded box. */
-function frame(width, height, xs, ys) {
-  const pad = { l: 56, r: 12, t: 14, b: 24 };
-  let [y0, y1] = [Math.min(...ys, 0), Math.max(...ys, 0)];
+function frame(width, height, xs, ys, padding, withZero = true) {
+  const pad = { l: 56, r: 12, t: 14, b: 24, ...(padding || {}) };
+  let [y0, y1] = withZero ? [Math.min(...ys, 0), Math.max(...ys, 0)] : [Math.min(...ys), Math.max(...ys)];
   if (y0 === y1) { y0 -= 1; y1 += 1; }
   const span = y1 - y0; y0 -= span * 0.06; y1 += span * 0.06;
   const [x0, x1] = [Math.min(...xs), Math.max(...xs)];
@@ -394,52 +455,164 @@ function ticks(lo, hi, n) {
   return out;
 }
 
-function payoffChart() {
+/** The payoff between index levels ``range`` (zoomed in or the whole of it). */
+function payoffChart(range) {
   const r = S.result, W = 720, H = 300;
-  const pts = r.payoff;
-  const xs = pts.map((p) => p.spot), ys = pts.flatMap((p) => [p.expiry, p.target]);
-  const f = frame(W, H, xs, ys);
+  const [lo, hi] = range, all = r.payoff;
+  // The points inside, and one either side so the lines reach the edges.
+  const pts = all.filter((p, i) => (p.spot >= lo && p.spot <= hi) || (p.spot < lo && all[i + 1] && all[i + 1].spot > lo) || (p.spot > hi && all[i - 1] && all[i - 1].spot < hi));
+  const inside = pts.filter((p) => p.spot >= lo && p.spot <= hi);
+  const ys = (inside.length ? inside : pts).flatMap((p) => [p.expiry, p.target]);
+  const f = frame(W, H, [lo, hi], ys);
   const svg = s("svg", { class: "sim-chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Payoff chart" });
-  const zero = f.Y(0);
+  const zero = Math.max(f.pad.t, Math.min(H - f.pad.b, f.Y(0)));
   // Profit and loss areas under the expiry line, clipped above and below zero.
   const path = pts.map((p, i) => `${i ? "L" : "M"}${f.X(p.spot).toFixed(1)},${f.Y(p.expiry).toFixed(1)}`).join("");
   const area = `${path}L${f.X(f.x1)},${zero}L${f.X(f.x0)},${zero}Z`;
   const above = s("clipPath", { id: "sim-above" }), below = s("clipPath", { id: "sim-below" });
   above.append(s("rect", { x: 0, y: 0, width: W, height: Math.max(zero, 0) }));
   below.append(s("rect", { x: 0, y: zero, width: W, height: Math.max(H - zero, 0) }));
-  const defs = s("defs"); defs.append(above, below); svg.append(defs);
+  const plot = s("clipPath", { id: "sim-plot" });
+  plot.append(s("rect", { x: f.pad.l, y: 0, width: W - f.pad.l - f.pad.r, height: H }));
+  const defs = s("defs"); defs.append(above, below, plot); svg.append(defs);
   for (const v of ticks(f.y0, f.y1, 5)) {
     svg.append(s("line", { x1: f.pad.l, x2: W - f.pad.r, y1: f.Y(v), y2: f.Y(v), stroke: "var(--line)" }),
       s("text", { x: f.pad.l - 6, y: f.Y(v) + 3, "text-anchor": "end" }, nf0.format(v)));
   }
   for (const v of ticks(f.x0, f.x1, 7)) svg.append(s("text", { x: f.X(v), y: H - 6, "text-anchor": "middle" }, nf0.format(v)));
+  const oi = S.showOi && S.chain ? S.chain.rows.filter((x) => (x.CE.oi || x.PE.oi) && x.strike >= lo && x.strike <= hi) : [];
+  if (oi.length) {
+    // Open interest behind the lines, on its own scale: the biggest bar is a third of the chart's height.
+    const top = Math.max(1, ...oi.flatMap((x) => [x.CE.oi || 0, x.PE.oi || 0])), base = H - f.pad.b, tall = (H - f.pad.t - f.pad.b) / 3;
+    const bw = Math.max(1.5, (f.X(lo + S.chain.step) - f.X(lo)) / 3);
+    for (const x of oi) {
+      const cx = f.X(x.strike), ce = (x.CE.oi || 0) / top * tall, pe = (x.PE.oi || 0) / top * tall;
+      svg.append(s("rect", { x: cx - bw, y: base - ce, width: bw, height: ce, fill: "var(--bad)", opacity: 0.28 }),
+        s("rect", { x: cx, y: base - pe, width: bw, height: pe, fill: "var(--good)", opacity: 0.28 }));
+    }
+  }
   for (const band of r.sigma) {
     if (band.level < f.x0 || band.level > f.x1) continue;
     const x = f.X(band.level);
     svg.append(s("line", { x1: x, x2: x, y1: f.pad.t, y2: H - f.pad.b, stroke: "var(--muted)", "stroke-dasharray": "4 4", "stroke-width": 0.8 }),
       s("text", { x: x + 3, y: f.pad.t + 9 }, `${band.k > 0 ? "+" : "−"}${Math.abs(band.k)}σ`));
   }
-  svg.append(s("path", { d: area, fill: "var(--good)", opacity: 0.18, "clip-path": "url(#sim-above)" }),
-    s("path", { d: area, fill: "var(--bad)", opacity: 0.18, "clip-path": "url(#sim-below)" }),
+  const lines = s("g", { "clip-path": "url(#sim-plot)" });
+  const upper = s("g", { "clip-path": "url(#sim-above)" }), lower = s("g", { "clip-path": "url(#sim-below)" });
+  upper.append(s("path", { d: area, fill: "var(--good)", opacity: 0.18 }));
+  lower.append(s("path", { d: area, fill: "var(--bad)", opacity: 0.18 }));
+  lines.append(upper, lower,
     s("line", { x1: f.pad.l, x2: W - f.pad.r, y1: zero, y2: zero, stroke: "var(--line-strong)" }),
     s("path", { d: path, fill: "none", stroke: "var(--text2)", "stroke-width": 1.6 }),
     s("path", { d: pts.map((p, i) => `${i ? "L" : "M"}${f.X(p.spot).toFixed(1)},${f.Y(p.target).toFixed(1)}`).join(""), fill: "none",
       stroke: "var(--sim-target)", "stroke-width": 1.6, "stroke-dasharray": "6 4" }));
-  const spotX = f.X(r.spot);
-  svg.append(s("line", { x1: spotX, x2: spotX, y1: f.pad.t, y2: H - f.pad.b, stroke: "var(--s2)", "stroke-width": 1 }),
-    s("text", { x: spotX, y: f.pad.t - 3, "text-anchor": "middle", fill: "var(--s2)" }, `Spot ${nf0.format(r.spot)}`));
+  svg.append(lines);
+  if (r.spot >= lo && r.spot <= hi) {
+    const spotX = f.X(r.spot);
+    svg.append(s("line", { x1: spotX, x2: spotX, y1: f.pad.t, y2: H - f.pad.b, stroke: "var(--s2)", "stroke-width": 1 }),
+      s("text", { x: spotX, y: f.pad.t - 3, "text-anchor": "middle", fill: "var(--s2)" }, `Spot ${nf0.format(r.spot)}`));
+  }
   if (r.ref_spot !== r.spot && r.ref_spot >= f.x0 && r.ref_spot <= f.x1) {
     const x = f.X(r.ref_spot);
     svg.append(s("line", { x1: x, x2: x, y1: f.pad.t, y2: H - f.pad.b, stroke: "var(--sim-target)", "stroke-dasharray": "2 3" }));
   }
+  const near = inside.length ? inside : pts;
   hover(svg, f, W, H, (x) => {
     const at = f.x0 + (x - f.pad.l) / (W - f.pad.l - f.pad.r) * (f.x1 - f.x0);
-    let best = pts[0]; for (const p of pts) if (Math.abs(p.spot - at) < Math.abs(best.spot - at)) best = p;
+    let best = near[0]; for (const p of near) if (Math.abs(p.spot - at) < Math.abs(best.spot - at)) best = p;
     const move = (best.spot - r.spot) / r.spot * 100;
     return { x: f.X(best.spot), lines: [`Index at ${nf0.format(best.spot)} (${move >= 0 ? "+" : ""}${move.toFixed(2)}%)`,
       `Expiry ${dayMonth(r.near_expiry || S.chain.expiry)}: ${rupees(best.expiry)}`, `Target ${dayMonth(r.target_at)}: ${rupees(best.target)}`] };
   });
-  return svg;
+  return { svg, f, W };
+}
+
+// -- zoom, pan and snapshot for the charts ----------------------------------------------------------------------------
+
+const ZOOM_MIN = 1 / 60;            // the closest zoom shows this share of the whole range
+
+function clampRange(r, full) {
+  const span = full[1] - full[0];
+  const w = Math.min(span, Math.max(r[1] - r[0], span * ZOOM_MIN));
+  const lo = Math.max(full[0], Math.min(r[0], full[1] - w));
+  return [lo, lo + w];
+}
+
+/** A chart that zooms and pans along its x axis. ``full`` is the whole x range and ``build(range)`` draws the chart
+ *  for a part of it, giving back { svg, f, W }. Ctrl + wheel (any wheel with Scroll zoom on) zooms round the pointer,
+ *  dragging moves along, a double-click shows it all. The range is kept per chart while the page is open. */
+function zoomable(key, full, build, name) {
+  const box = h("div", { class: "sim-zoom", title: "Drag to move along. Ctrl + scroll (or tick Scroll zoom) to zoom. Double-click to see it all." });
+  let drawn = /** @type {any} */ (null);
+  const span = full[1] - full[0] || 1;
+  const get = () => clampRange(S.zoom[key] || full, full);
+  const draw = () => { drawn = build(get()); box.replaceChildren(drawn.svg); };
+  const set = (r) => { const c = clampRange(r, full); S.zoom[key] = c[0] <= full[0] && c[1] >= full[1] ? null : c; draw(); };
+  const plotWidth = () => { const b = box.getBoundingClientRect(); return b.width * (drawn.W - drawn.f.pad.l - drawn.f.pad.r) / drawn.W; };
+  const dataX = (clientX) => {
+    const b = box.getBoundingClientRect(), x = (clientX - b.left) / b.width * drawn.W, r = get();
+    return r[0] + (x - drawn.f.pad.l) / (drawn.W - drawn.f.pad.l - drawn.f.pad.r) * (r[1] - r[0]);
+  };
+  const zoomAt = (at, factor) => {
+    const r = get(), w = Math.min(span, Math.max(span * ZOOM_MIN, (r[1] - r[0]) * factor));
+    const t = Math.max(0, Math.min(1, (at - r[0]) / ((r[1] - r[0]) || 1)));
+    set([at - t * w, at - t * w + w]);
+  };
+  box.addEventListener("wheel", (e) => {
+    if (!drawn || !(e.ctrlKey || S.wheelZoom)) return;
+    e.preventDefault();
+    zoomAt(dataX(e.clientX), e.deltaY > 0 ? 1.25 : 0.8);
+  }, { passive: false });
+  let drag = /** @type {any} */ (null);
+  box.addEventListener("pointerdown", (e) => { if (e.button === 0 && drawn) drag = { x: e.clientX, r: get(), moved: false }; });
+  box.addEventListener("pointermove", (e) => {
+    if (!drag || Math.abs(e.clientX - drag.x) < 3) return;
+    drag.moved = true;
+    const shift = -(e.clientX - drag.x) / plotWidth() * (drag.r[1] - drag.r[0]);
+    set([drag.r[0] + shift, drag.r[1] + shift]);
+  });
+  const stop = () => { drag = null; };
+  box.addEventListener("pointerup", stop);
+  box.addEventListener("pointerleave", stop);
+  box.addEventListener("dblclick", () => set(full));
+  draw();
+  const centre = () => { const r = get(); return (r[0] + r[1]) / 2; };
+  const bar = h("div", { class: "sim-zoombar" },
+    h("button", { type: "button", title: "Zoom out", "aria-label": "Zoom out", onclick: () => zoomAt(centre(), 1.5) }, "−"),
+    h("button", { type: "button", title: "Zoom in", "aria-label": "Zoom in", onclick: () => zoomAt(centre(), 1 / 1.5) }, "+"),
+    h("button", { type: "button", class: "link", onclick: () => set(full) }, "Reset zoom"),
+    h("label", { class: "check", title: "Zoom with the mouse wheel without holding Ctrl" },
+      h("input", { type: "checkbox", checked: S.wheelZoom, onchange: (e) => { S.wheelZoom = e.target.checked; persist(); } }), " Scroll zoom"),
+    h("span", { class: "grow" }),
+    h("button", { type: "button", class: "link", title: "Save this chart as a picture", onclick: () => drawn && snapshot(drawn.svg, name) }, "Snapshot"));
+  return h("div", {}, bar, box);
+}
+
+/** The chart as a PNG file. Colours come from the page's theme, so they are copied onto the picture's own elements. */
+function snapshot(svg, name) {
+  const box = svg.viewBox.baseVal, W = box.width, H = box.height, scale = 2;
+  const copy = /** @type {SVGSVGElement} */ (svg.cloneNode(true));
+  const from = [svg, ...svg.querySelectorAll("*")], to = [copy, ...copy.querySelectorAll("*")];
+  from.forEach((el, i) => {
+    const cs = getComputedStyle(el), style = /** @type {any} */ (to[i]).style;
+    for (const k of ["fill", "stroke", "opacity", "stroke-width", "stroke-dasharray", "font-size", "font-family", "font-weight", "visibility"]) style.setProperty(k, cs.getPropertyValue(k));
+  });
+  copy.setAttribute("xmlns", SVGNS); copy.setAttribute("width", String(W * scale)); copy.setAttribute("height", String(H * scale));
+  const panel = svg.closest(".sim-panel");
+  copy.insertBefore(s("rect", { x: 0, y: 0, width: W, height: H, fill: panel ? getComputedStyle(panel).backgroundColor : "#fff" }), copy.firstChild);
+  const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(copy)], { type: "image/svg+xml" }));
+  const img = new Image();
+  img.onload = () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = W * scale; canvas.height = H * scale;
+    const g = canvas.getContext("2d");
+    if (!g) return;
+    g.drawImage(img, 0, 0, W * scale, H * scale);
+    URL.revokeObjectURL(url);
+    canvas.toBlob((blob) => { if (blob) saveBlob(blob, `${name}-${S.underlying}-${S.at.replace(/[-:T]/g, "")}.png`); }, "image/png");
+  };
+  img.onerror = () => { URL.revokeObjectURL(url); S.error = "The picture could not be made in this browser."; render(); };
+  img.src = url;
 }
 
 /** Crosshair and a tooltip box that follows the pointer. ``at(x)`` gives the snapped x and the lines to show. */
@@ -464,24 +637,81 @@ function hover(svg, f, W, H, at) {
   svg.addEventListener("pointerleave", () => { line.setAttribute("visibility", "hidden"); tip.setAttribute("visibility", "hidden"); });
 }
 
+const STEPS_MIN = [1, 2, 3, 5, 15];
+
+/** Minute buttons for a chart over time; ``key`` is the state field and ``reload`` fetches again. */
+function stepButtons(key, reload) {
+  return h("span", { class: "sim-steps", role: "group", "aria-label": "Minutes between points" },
+    ...STEPS_MIN.map((m) => h("button", { type: "button", "aria-pressed": String(S[key] === m), onclick: () => { S[key] = m; S.zoom[key] = null; work(reload); } }, `${m}m`)));
+}
+
+/** A line over time with the index on its own scale on the right (dotted), for P&L and the rolling straddle. */
+function timeChart(pts, value, range, label, tip, withZero = true) {
+  const W = 720, H = 300;
+  const [lo, hi] = range;
+  const first = Math.max(0, Math.floor(lo)), last = Math.min(pts.length - 1, Math.ceil(hi));
+  const seen = pts.slice(first, last + 1);
+  const f = frame(W, H, [lo, hi], seen.map(value), { r: 58 }, withZero);
+  const spots = seen.map((p) => p.spot), s0 = Math.min(...spots), s1 = Math.max(...spots), sp = (s1 - s0) || 1;
+  const S0 = s0 - sp * 0.06, S1 = s1 + sp * 0.06;
+  const Y2 = (v) => f.pad.t + (S1 - v) / (S1 - S0) * (H - f.pad.t - f.pad.b);
+  const svg = s("svg", { class: "sim-chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": label });
+  const plot = s("clipPath", { id: "sim-plot" });
+  plot.append(s("rect", { x: f.pad.l, y: 0, width: W - f.pad.l - f.pad.r, height: H }));
+  const defs = s("defs"); defs.append(plot); svg.append(defs);
+  for (const v of ticks(f.y0, f.y1, 5)) svg.append(s("line", { x1: f.pad.l, x2: W - f.pad.r, y1: f.Y(v), y2: f.Y(v), stroke: "var(--line)" }),
+    s("text", { x: f.pad.l - 6, y: f.Y(v) + 3, "text-anchor": "end" }, nf0.format(v)));
+  for (const v of ticks(S0, S1, 5)) svg.append(s("text", { x: W - f.pad.r + 6, y: Y2(v) + 3, class: "spot-axis" }, nf0.format(v)));
+  const every = Math.max(1, Math.ceil(seen.length / 6));
+  seen.forEach((p, k) => { if (k % every === 0) svg.append(s("text", { x: f.X(first + k), y: H - 6, "text-anchor": "middle" }, `${dayMonth(p.at)} ${clockOf(p.at)}`)); });
+  const g = s("g", { "clip-path": "url(#sim-plot)" });
+  const line = (fn, Y) => seen.map((p, k) => `${k ? "L" : "M"}${f.X(first + k).toFixed(1)},${Y(fn(p)).toFixed(1)}`).join("");
+  if (f.y0 < 0 && f.y1 > 0) g.append(s("line", { x1: f.pad.l, x2: W - f.pad.r, y1: f.Y(0), y2: f.Y(0), stroke: "var(--line-strong)" }));
+  g.append(s("path", { d: line((p) => p.spot, Y2), fill: "none", stroke: "var(--muted)", "stroke-width": 1.2, "stroke-dasharray": "2 3" }),
+    s("path", { d: line(value, f.Y), fill: "none", stroke: "var(--accent)", "stroke-width": 1.8 }));
+  svg.append(g);
+  hover(svg, f, W, H, (x) => {
+    const at = lo + (x - f.pad.l) / (W - f.pad.l - f.pad.r) * (hi - lo);
+    const i = Math.max(first, Math.min(last, Math.round(at)));
+    return { x: f.X(i), lines: tip(pts[i]) };
+  });
+  return { svg, f, W };
+}
+
 function mtmChart() {
   const pts = S.mtm ? S.mtm.points : [];
   if (pts.length < 2) return h("p", { class: "hint" }, S.busy ? "Working out the P&L over time…" : "Step the clock past the first entry to see the P&L over time.");
-  const W = 720, H = 300;
-  const f = frame(W, H, pts.map((_, i) => i), pts.map((p) => p.pnl));
-  const svg = s("svg", { class: "sim-chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "P&L over time" });
-  for (const v of ticks(f.y0, f.y1, 5)) svg.append(s("line", { x1: f.pad.l, x2: W - f.pad.r, y1: f.Y(v), y2: f.Y(v), stroke: "var(--line)" }),
-    s("text", { x: f.pad.l - 6, y: f.Y(v) + 3, "text-anchor": "end" }, nf0.format(v)));
-  const every = Math.max(1, Math.ceil(pts.length / 6));
-  pts.forEach((p, i) => { if (i % every === 0) svg.append(s("text", { x: f.X(i), y: H - 6, "text-anchor": "middle" }, `${dayMonth(p.at)} ${clockOf(p.at)}`)); });
-  svg.append(s("line", { x1: f.pad.l, x2: W - f.pad.r, y1: f.Y(0), y2: f.Y(0), stroke: "var(--line-strong)" }),
-    s("path", { d: pts.map((p, i) => `${i ? "L" : "M"}${f.X(i).toFixed(1)},${f.Y(p.pnl).toFixed(1)}`).join(""), fill: "none", stroke: "var(--accent)", "stroke-width": 1.7 }));
-  hover(svg, f, W, H, (x) => {
-    const i = Math.max(0, Math.min(pts.length - 1, Math.round((x - f.pad.l) / (W - f.pad.l - f.pad.r) * (pts.length - 1))));
-    return { x: f.X(i), lines: [`${dayMonth(pts[i].at)} ${clockOf(pts[i].at)}`, `P&L ${rupees(pts[i].pnl)}`, `Index ${nf2.format(pts[i].spot)}`] };
-  });
   const best = Math.max(...pts.map((p) => p.pnl)), worst = Math.min(...pts.map((p) => p.pnl));
-  return h("div", {}, svg, h("p", { class: "sim-note" }, `Best ${rupees(best)}, worst ${rupees(worst)} between the first entry and now (closed lots counted at their exit).`));
+  const at = (p) => pts.find((x) => x.pnl === p);
+  return h("div", {},
+    h("div", { class: "sim-ctrl" }, stepButtons("mtmStep", loadMtm),
+      h("span", { class: "legend" }, h("span", {}, h("i", { style: "border-color:var(--accent)" }), "P&L"),
+        h("span", {}, h("i", { style: "border-color:var(--muted);border-top-style:dotted" }), `${S.underlying} (right scale)`)),
+      h("span", { class: "grow" }),
+      h("span", {}, "Max P&L: ", h("b", { class: "up" }, rupees(best)), h("small", { class: "src" }, ` ${clockOf(at(best).at)}`)),
+      h("span", {}, "Min P&L: ", h("b", { class: "down" }, rupees(worst)), h("small", { class: "src" }, ` ${clockOf(at(worst).at)}`))),
+    zoomable("mtmStep", [0, pts.length - 1], (range) => timeChart(pts, (p) => p.pnl, range, "P&L over time against the index",
+      (p) => [`${dayMonth(p.at)} ${clockOf(p.at)}`, `P&L ${rupees(p.pnl)}`, `${S.underlying} ${nf2.format(p.spot)}`]), "pnl"),
+    h("p", { class: "sim-note" }, `From the first entry to now, a point every ${S.mtm.every || S.mtmStep} min. Closed lots count at their exit price.`));
+}
+
+function straddleChart() {
+  const d = S.straddle, pts = d ? d.points : [];
+  if (pts.length < 2) return h("p", { class: "hint" }, S.busy ? "Working out the straddle…" : "Move the clock past 09:16 to see the day's straddle.");
+  const first = pts[0].straddle, now = pts[pts.length - 1].straddle;
+  const hi = Math.max(...pts.map((p) => p.straddle)), lo = Math.min(...pts.map((p) => p.straddle));
+  return h("div", {},
+    h("div", { class: "sim-ctrl" }, stepButtons("straddleStep", loadStraddle),
+      h("span", { class: "legend" }, h("span", {}, h("i", { style: "border-color:var(--accent)" }), `ATM straddle, ${dayMonth(d.expiry)} expiry`),
+        h("span", {}, h("i", { style: "border-color:var(--muted);border-top-style:dotted" }), `${S.underlying} (right scale)`)),
+      h("span", { class: "grow" }),
+      h("span", {}, "Open: ", h("b", {}, nf2.format(first))), h("span", {}, "Now: ", h("b", { class: cls(first - now) }, nf2.format(now))),
+      h("span", {}, "High: ", h("b", {}, nf2.format(hi))), h("span", {}, "Low: ", h("b", {}, nf2.format(lo)))),
+    zoomable("straddleStep", [0, pts.length - 1], (range) => timeChart(pts, (p) => p.straddle, range, "Rolling straddle",
+      (p) => [`${dayMonth(p.at)} ${clockOf(p.at)}`, `${nf0.format(p.strike)} CE ${nf2.format(p.ce)} + PE ${nf2.format(p.pe)}`, `Straddle ${nf2.format(p.straddle)}${p.model ? " (model)" : ""}`,
+        `${S.underlying} ${nf2.format(p.spot)}`], false), "straddle"),
+    h("p", { class: "sim-note" }, "Call + put at the strike nearest the index each minute, so the strike moves with the index. A falling line is decay "
+      + "that straddle sellers keep; a rising one is a move or rising volatility." + (pts.some((p) => p.model) ? " Some points are model prices: download the 1-minute history for real ones." : "")));
 }
 
 function oiChart() {
@@ -514,12 +744,18 @@ function lowerBlock() {
     h("button", { type: "button", class: "link", onclick: exitAll }, "Exit all"),
     h("button", { type: "button", class: "link", onclick: () => { S.legs = []; S.result = null; S.mtm = null; persist(); render(); } }, "Clear"));
   const body = S.lower === "greeks" ? greeksTable() : S.lower === "table" ? targetTable() : positionsTable();
-  return h("div", {}, tabs, body, footer());
+  const actions = h("div", { class: "sim-actions" },
+    h("span", { class: "src" }, "Worth testing? Send these positions to"),
+    h("button", { type: "button", class: "primary", title: "Test these positions over past days in Backtest → Option strategy", onclick: () => handOff("backtest") }, "Backtest"),
+    h("button", { type: "button", title: "Make an F&O algo (paper or live) with these positions", onclick: () => handOff("algo") }, "Create algo"));
+  return h("div", {}, tabs, body, footer(), actions);
 }
 
 function positionsTable() {
   const expiries = (S.chain?.expiries || []).map((e) => e.date);
-  const rows = S.legs.map((g) => {
+  const [sortKey, sortDir] = (S.sortBy || ":").split(":");
+  const order = sortKey ? [...S.legs].sort((a, b) => (sortKey === "strike" ? (a.strike - b.strike) || a.kind.localeCompare(b.kind) : a.entry_at.localeCompare(b.entry_at)) * (sortDir === "down" ? -1 : 1)) : S.legs;
+  const rows = order.map((g) => {
     const r = legResult(g) || { ltp: g.entry, open: 0, closed: 0, pnl: 0, entered: false, src: "", delta: null };
     const open = r.entered ? r.open : g.lots - g.exits.reduce((a, x) => a + x.lots, 0);
     const pick = Math.min(S.exitPick[g.id] || open, open) || 1;
@@ -553,7 +789,13 @@ function positionsTable() {
       h("td", {}, h("button", { type: "button", class: "link", title: "Remove", "aria-label": "Remove", onclick: () => { S.legs = S.legs.filter((x) => x !== g); work(analyse); } }, "✕")));
   });
   return h("div", { class: "sim-pos" }, h("table", {},
-    h("thead", {}, h("tr", {}, ...["", "", "Lots", "Qty", "Entered", "Strike", "Expiry", "Entry", "LTP", "Delta", "P&L", "Lots exit", ""].map((t) => h("th", {}, t)))),
+    h("thead", {}, h("tr", {}, ...["", "", "Lots", "Qty", "Entered", "Strike", "Expiry", "Entry", "LTP", "Delta", "P&L", "Lots exit", ""].map((t) => {
+      const key = t === "Entered" ? "date" : t === "Strike" ? "strike" : "";
+      if (!key) return h("th", {}, t);
+      const on = sortKey === key, next = !on ? `${key}:up` : sortDir === "up" ? `${key}:down` : "";
+      return h("th", {}, h("button", { type: "button", class: "sort", title: "Sort by " + t.toLowerCase(), onclick: () => { S.sortBy = next; persist(); render(); } },
+        t, on ? (sortDir === "up" ? " ▲" : " ▼") : " ↕"));
+    }))),
     h("tbody", {}, ...rows)));
 }
 
@@ -588,6 +830,7 @@ function footer() {
     h("span", {}, "Lot size: ", h("input", { type: "number", min: 1, value: S.lotSize, title: "Today's lot size; change it for older days",
       onchange: (e) => { S.lotSize = Math.max(1, Math.round(Number(e.target.value) || 1)); work(analyse); } })),
     h("button", { type: "button", onclick: () => openDrawer("saved") }, "Save"),
+    h("button", { type: "button", title: "Save these positions to a file you can import later or on another desk", onclick: exportFile }, "Export"),
     h("span", { class: "grow" }),
     h("span", {}, "Delta: ", h("b", {}, String(totalDelta))),
     r ? h("span", {}, "Booked: ", h("b", { class: cls(r.booked) }, rupees(r.booked))) : null,

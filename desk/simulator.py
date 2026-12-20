@@ -60,6 +60,7 @@ WIDTH_DEFAULT, WIDTH_MAX = 15, 40
 KITE_STRIKES = 3                   # strikes either side of the money read from Kite on a chain (3 a second limit)
 STALE_MINUTES = 10                 # a real price older than this at the chosen minute is not used
 MAX_LEGS = 20
+MTM_MAX_POINTS = 1500             # points on the P&L-over-time chart at most
 WEEKLY_UNDERLYINGS = ("NIFTY", "SENSEX")
 MONTHLY_ONLY_FROM = date(2024, 11, 20)   # other indices lost their weekly expiries
 DATA_URL = "https://github.com/Ved-Aghera-15/dhan-nifty-sensex-options-1min/releases/download/data-v1/dhan_rolling_{year}.tar"
@@ -1146,8 +1147,10 @@ class Simulator:
             "model_legs": sum(1 for g in valued if g["src"] == "model"),
         }
 
-    def mtm(self, underlying: str, at, legs, lot_size: int | None = None, multiplier: int = 1, points: int = 150) -> dict:
-        """The position's P&L from its first entry to ``at``, at up to ``points`` evenly spaced trading minutes."""
+    def mtm(self, underlying: str, at, legs, lot_size: int | None = None, multiplier: int = 1, points: int = 150,
+            step: int = 0) -> dict:
+        """The position's P&L from its first entry to ``at``, at up to ``points`` evenly spaced trading minutes, or
+        every ``step`` minutes (1 to 60) when given, at most ``MTM_MAX_POINTS`` of them."""
         underlying = underlying.upper()
         holidays, now = self.holidays(), self.now()
         moment = snap(parse_at(at), holidays, now)
@@ -1166,7 +1169,8 @@ class Simulator:
                 last = minute_of(moment) if day == moment.date() else LAST_MIN
                 minutes += [pd.Timestamp(day) + pd.Timedelta(minutes=m) for m in range(first, last + 1)]
             day += timedelta(days=1)
-        every = max(1, math.ceil(len(minutes) / points))
+        step = max(0, min(int(step or 0), 60))
+        every = max(step, math.ceil(len(minutes) / MTM_MAX_POINTS)) if step else max(1, math.ceil(len(minutes) / points))
         chosen = minutes[::every]
         if chosen[-1] != minutes[-1]:
             chosen.append(minutes[-1])
@@ -1181,7 +1185,117 @@ class Simulator:
                         for g in valued for x in g["exits"] if g["entered"] and x["at"] <= stamp)
             total += sum(g["sign"] * (g["ltp"] - g["entry"]) * g["open"] * unit for g in valued if g["open"] > 0)
             out.append({"at": stamp.strftime("%Y-%m-%dT%H:%M"), "pnl": round(total, 2), "spot": round(spot, 2)})
-        return {"points": out}
+        return {"points": out, "every": every}
+
+    def straddle(self, underlying: str, at, step: int = 5, expiry: str | None = None) -> dict:
+        """The at-the-money straddle (call + put at the strike nearest the index) through the chosen day, from the
+        open to ``at``, every ``step`` minutes. The strike follows the index, so this is the rolling straddle."""
+        underlying = underlying.upper()
+        if underlying not in SPOT:
+            raise ValueError(f"underlying must be one of {', '.join(SPOT)}")
+        holidays, now = self.holidays(), self.now()
+        moment = snap(parse_at(at), holidays, now)
+        step = max(1, min(int(step or 5), 60))
+        listed = self.expiries(underlying, moment)
+        chosen = date.fromisoformat(expiry) if expiry else (listed[0] if listed else None)
+        if chosen is None:
+            raise ValueError(f"No {underlying} expiry found for {moment:%d %b %Y}.")
+        if chosen < moment.date():
+            raise ValueError("That expiry is over on the chosen day.")
+        gap = STRIKE_STEP.get(underlying, 50)
+        day = pd.Timestamp(moment.date())
+        opened = (day + pd.Timedelta(minutes=OPEN_MIN)).strftime("%Y-%m-%dT%H:%M")
+        out = []
+        for m in range(OPEN_MIN, minute_of(moment) + 1, step):
+            stamp = day + pd.Timedelta(minutes=m)
+            spot, _ = self.spot_at(underlying, stamp)
+            if not spot:
+                continue
+            atm = round(spot / gap) * gap
+            legs = check_legs([{"id": k, "side": "B", "lots": 1, "kind": k, "strike": atm, "expiry": chosen.isoformat(),
+                                "entry": 0, "entry_at": opened} for k in ("CE", "PE")])
+            fallback, _ = self.base_vol(stamp)
+            ce, pe = self._value_legs(underlying, stamp, legs, spot, fallback, kite=True)
+            out.append({"at": stamp.strftime("%Y-%m-%dT%H:%M"), "spot": round(spot, 2), "strike": atm,
+                        "ce": round(ce["ltp"], 2), "pe": round(pe["ltp"], 2), "straddle": round(ce["ltp"] + pe["ltp"], 2),
+                        "model": ce["src"] == "model" or pe["src"] == "model"})
+        return {"underlying": underlying, "expiry": chosen.isoformat(), "every": step, "points": out}
+
+    def as_strategy(self, underlying: str, legs) -> dict:
+        """The simulator's positions as an option strategy for Backtest and Algos: each strike as steps from the
+        at-the-money strike at the first entry minute, the expiry as "this one / N ahead" (weekly or monthly) and
+        "the expiry after" for a second expiry, the entry time of the first position and the exit time of the last."""
+        underlying = underlying.upper()
+        if underlying not in SPOT:
+            raise ValueError(f"underlying must be one of {', '.join(SPOT)}")
+        legs = [g for g in check_legs(legs) if g["on"]]
+        if not legs:
+            raise ValueError("Add a position first.")
+        holidays, now = self.holidays(), self.now()
+        start = snap(min(g["entry_at"] for g in legs), holidays, now)
+        spot, _ = self.spot_at(underlying, start)
+        if not spot:
+            raise ValueError(f"No {underlying} prices for {start:%d %b %Y %H:%M}.")
+        gap = STRIKE_STEP.get(underlying, 50)
+        atm = round(spot / gap) * gap
+        listed = self.expiries(underlying, start)
+        options = [g for g in legs if g["kind"] != "FUT"]
+        dates = sorted({g["expiry"] for g in options})
+        notes = []
+        if len(dates) > 2:
+            raise ValueError("A backtest can trade two expiries at most (the chosen one and the one after). "
+                             "Your positions use " + ", ".join(f"{d:%d %b}" for d in dates) + ".")
+        weekly_ok = underlying in ("NIFTY", "SENSEX")
+        monthly = [d for d in listed if _is_monthly(d, listed)]
+        kind, ahead = ("weekly" if weekly_ok else "monthly"), 0
+        if dates:
+            near = dates[0]
+            if weekly_ok and near in listed and near != listed[0] and near in monthly and monthly.index(near) <= 3:
+                kind, ahead = "monthly", monthly.index(near)
+            elif weekly_ok and near in listed and listed.index(near) <= 3:
+                kind, ahead = "weekly", listed.index(near)
+            elif near in monthly and monthly.index(near) <= 3:
+                kind, ahead = "monthly", monthly.index(near)
+            else:
+                raise ValueError(f"The {near:%d %b} expiry is too far out: a backtest picks this expiry or up to 3 "
+                                 f"{'weekly or monthly' if weekly_ok else 'monthly'} expiries ahead.")
+            if len(dates) == 2:
+                series = listed if kind == "weekly" else monthly
+                after = series[series.index(near) + 1] if series.index(near) + 1 < len(series) else None
+                if dates[1] != after:
+                    raise ValueError(f"The second expiry ({dates[1]:%d %b}) must be the {kind} expiry right after "
+                                     f"{near:%d %b}{f' ({after:%d %b})' if after else ''} for a backtest.")
+        out = []
+        for g in legs:
+            strikes = 0 if g["kind"] == "FUT" else int(round((g["strike"] - atm) / gap))
+            out.append({"side": "BUY" if g["sign"] > 0 else "SELL", "type": g["kind"], "strikes": strikes, "lots": g["lots"],
+                        "expiry": "far" if g["kind"] != "FUT" and len(dates) == 2 and g["expiry"] == dates[1] else "near"})
+        common = math.gcd(*[x["lots"] for x in out])
+        for x in out:
+            x["lots"] //= common
+        if any(x["lots"] > 10 for x in out):
+            raise ValueError("A backtest leg can have at most 10 lots for each lot of the strategy. Use fewer lots on the "
+                             "biggest position, or the same lots on every position.")
+        if any(abs(x["strikes"]) > 60 for x in out):
+            raise ValueError("A strike is more than 60 strikes from the money: a backtest cannot use it.")
+        if any(g["entry_at"].date() != start.date() for g in legs):
+            notes.append("Your positions start on different days: the backtest enters all of them together.")
+        later = sorted({g["entry_at"] for g in legs})
+        if len(later) > 1:
+            notes.append("Your positions start at different minutes: the backtest enters all of them at "
+                         f"{start:%H:%M} (Leg settings can give a leg its own entry time).")
+        exits = [x["at"] for g in legs for x in g["exits"]]
+        closed = all(sum(x["lots"] for x in g["exits"]) == g["lots"] for g in legs)
+        last = max(exits) if exits and closed else None
+        same_day = last is not None and last.date() == start.date()
+        exit_time = last.strftime("%H:%M") if same_day else "15:15"
+        if not same_day:
+            notes.append("Exit time is set to 15:15 (intraday). Pick Positional to hold to expiry instead.")
+        notes.append("A backtest picks strikes from the at-the-money strike each day, not the exact strikes you used: "
+                     f"on {start:%d %b} at {start:%H:%M} the index was {spot:,.2f} and ATM {atm:,.0f}.")
+        return {"underlying": underlying, "legs": out, "lots": common, "expiry_kind": kind, "expiry_ahead": ahead,
+                "entry_time": start.strftime("%H:%M"), "exit_time": exit_time, "mode": "intraday",
+                "atm": atm, "spot": round(spot, 2), "at": start.strftime("%Y-%m-%dT%H:%M"), "notes": notes}
 
 
 def _clock(h: int) -> str:

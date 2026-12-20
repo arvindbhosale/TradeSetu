@@ -107,3 +107,15 @@
   #simulator-root svg.sim-chart { height: 240px; }
   #simulator-root .sim-facts { grid-template-columns: repeat(2, auto); }
 }
+#simulator-root .sim-zoombar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 2px; font-size: 12.5px; }
+#simulator-root .sim-zoombar > button:not(.link) { padding: 1px 9px; min-width: 28px; }
+#simulator-root .sim-zoombar .grow { flex: 1; }
+#simulator-root .sim-zoom { cursor: grab; user-select: none; }
+#simulator-root .sim-zoom:active { cursor: grabbing; }
+#simulator-root .sim-chart text.spot-axis { fill: var(--muted); font-size: 10px; }
+#simulator-root .sim-steps { display: inline-flex; gap: 2px; }
+#simulator-root .sim-steps button { padding: 2px 8px; }
+#simulator-root .sim-steps button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+#simulator-root .sim-ctrl .legend { display: inline-flex; gap: 12px; }
+#simulator-root .sim-pos th button.sort { border: 0; background: none; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+#simulator-root .sim-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-end; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }

@@ -166,6 +166,44 @@ def test_mtm_runs_from_the_first_entry(sim):
     assert len(out["points"]) <= 52
 
 
+def test_mtm_every_chosen_minutes(sim):
+    out = sim.mtm("NIFTY", "2026-01-07T10:20", legs(), lot_size=65, step=5)
+    stamps = [p["at"] for p in out["points"]]
+    assert out["every"] == 5 and stamps[:3] == ["2026-01-07T09:20", "2026-01-07T09:25", "2026-01-07T09:30"]
+    assert stamps[-1] == "2026-01-07T10:20" and all("spot" in p for p in out["points"])
+
+
+def test_rolling_straddle_follows_the_index(sim):
+    out = sim.straddle("NIFTY", "2026-01-07T10:15", step=15)
+    pts = out["points"]
+    assert out["expiry"] == "2026-01-13" and pts[0]["at"] == "2026-01-07T09:15" and pts[-1]["at"] == "2026-01-07T10:15"
+    assert pts[0]["strike"] == 26000 and pts[-1]["strike"] == 26050          # the index rose 60 points
+    assert all(p["straddle"] == pytest.approx(p["ce"] + p["pe"], abs=0.02) and p["straddle"] > 0 for p in pts)
+
+
+def test_positions_as_a_backtest_strategy(sim):
+    at = "2026-01-07T09:20"                                          # index 26005, ATM 26000
+    base = {"lots": 2, "expiry": "2026-01-13", "entry": 80.0, "entry_at": at}
+    out = sim.as_strategy("NIFTY", [{**base, "id": "a", "side": "S", "kind": "CE", "strike": 26100},
+                                    {**base, "id": "b", "side": "S", "kind": "PE", "strike": 25900},
+                                    {**base, "id": "c", "side": "B", "kind": "CE", "strike": 26300, "lots": 4}])
+    assert out["atm"] == 26000 and out["expiry_kind"] == "weekly" and out["expiry_ahead"] == 0 and out["lots"] == 2
+    assert out["legs"] == [{"side": "SELL", "type": "CE", "strikes": 2, "lots": 1, "expiry": "near"},
+                           {"side": "SELL", "type": "PE", "strikes": -2, "lots": 1, "expiry": "near"},
+                           {"side": "BUY", "type": "CE", "strikes": 6, "lots": 2, "expiry": "near"}]
+    assert out["entry_time"] == "09:20" and out["exit_time"] == "15:15"
+    from desk.optstrat import own_legs
+    assert len(own_legs(out["legs"])) == 3                           # the backtest accepts them as they are
+    closed = sim.as_strategy("NIFTY", [{**base, "id": "a", "side": "S", "kind": "CE", "strike": 26000,
+                                        "exits": [{"lots": 2, "price": 70, "at": "2026-01-07T14:45"}]}])
+    assert closed["exit_time"] == "14:45"
+    with pytest.raises(ValueError, match="at most 10 lots"):
+        sim.as_strategy("NIFTY", [{**base, "id": "a", "side": "S", "kind": "CE", "strike": 26000, "lots": 1},
+                                  {**base, "id": "b", "side": "B", "kind": "CE", "strike": 26300, "lots": 11}])
+    with pytest.raises(ValueError, match="Add a position"):
+        sim.as_strategy("NIFTY", [])
+
+
 def test_leg_checks():
     with pytest.raises(ValueError, match="more lots closed"):
         check_legs(legs(exits=[{"lots": 3, "price": 1, "at": "2026-01-07T10:00"}]))
@@ -198,6 +236,10 @@ def test_api(tmp_path):
         out = client.post("/api/sim/analyse", json={"underlying": "NIFTY", "at": "2026-01-07T10:16", "legs": legs(), "lot_size": 65}).json()
         assert out["legs"][0]["src"] == "real"
         assert client.post("/api/sim/mtm", json={"underlying": "NIFTY", "at": "2026-01-07T11:00", "legs": legs()}).json()["points"]
+        assert client.post("/api/sim/mtm", json={"underlying": "NIFTY", "at": "2026-01-07T11:00", "legs": legs(), "step": 15}).json()["every"] == 15
+        assert client.get("/api/sim/straddle?underlying=NIFTY&at=2026-01-07T10:00&step=15").json()["points"]
+        assert client.post("/api/sim/as-strategy", json={"underlying": "NIFTY", "legs": legs()}).json()["legs"][0]["side"] == "BUY"
+        assert client.post("/api/sim/as-strategy", json={"underlying": "NIFTY", "legs": []}).status_code == 400
         saved = client.post("/api/sim/saved", json={"name": "x", "legs": legs()}).json()
         assert client.get("/api/sim/saved").json()["items"][0]["id"] == saved["id"]
         assert client.delete(f"/api/sim/saved/{saved['id']}").status_code == 200
