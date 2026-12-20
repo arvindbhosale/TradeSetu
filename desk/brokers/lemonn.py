@@ -66,6 +66,7 @@ SIZES = {1: "1m", 5: "5m", 15: "15m", 30: "30m", 60: "60m"}
 # Exchange tokens of the indices, as the exchanges' broadcast numbers them (used when the instrument file has none).
 INDEX_TOKENS = {"NIFTY 50": "26000", "NIFTY BANK": "26009", "NIFTY FIN SERVICE": "26037", "NIFTY MID SELECT": "26074",
                 "NIFTY NEXT 50": "26013", "INDIA VIX": "26017", "SENSEX": "1", "BANKEX": "12"}
+DAY_BY_DAY_LIMIT = 60                             # most calendar days asked one day at a time
 LOGIN_WAIT = 600.0                                # a redirect back is taken this long after Log in was pressed
 _IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -74,6 +75,12 @@ def _today() -> str:
     from .base import ist_now
 
     return ist_now().strftime("%Y-%m-%d")
+
+
+def _now_naive() -> datetime:
+    from .base import ist_now
+
+    return ist_now().replace(tzinfo=None)
 
 
 def money(value) -> str:
@@ -202,7 +209,11 @@ class Lemonn(RestBroker):
     @staticmethod
     def message(body) -> str:
         if isinstance(body, dict) and body.get("error_code"):
-            return " ".join(str(x) for x in (body.get("error_code"), body.get("message")) if x)[:300]
+            parts = [body.get("error_code"), body.get("message") or body.get("error")]
+            details = body.get("details") or body.get("errors")
+            if details:
+                parts.append(json.dumps(details, ensure_ascii=False, default=str)[:200])
+            return " ".join(str(x) for x in parts if x)[:400]
         return RestBroker.message(body)
 
     def _data(self, method: str, path: str, **kw):
@@ -496,26 +507,68 @@ class Lemonn(RestBroker):
         return out
 
     def _native_candles(self, row: dict, minutes: int | None, start, end, oi: bool) -> list:
-        """Candles from ``/market-data/historical-chart``. Lemonn has no day candles: they are made from hourly ones."""
-        native = row["_native"]
+        """Candles from ``/market-data/historical-chart``. Lemonn has no day candles: they are made from hourly ones.
+
+        Lemonn does not document how long one request may span or whether a range may reach past the close. A
+        request it refuses as invalid is sent again one trading day at a time (09:15 to 15:30, never past now), and
+        from then on this desk asks day by day."""
         size = SIZES[60 if minutes is None else minutes]
-        low = start if isinstance(start, datetime) else datetime(start.year, start.month, start.day, 9, 0)
+        now = _now_naive()
+        low = start if isinstance(start, datetime) else datetime(start.year, start.month, start.day, 9, 15)
         high = end if isinstance(end, datetime) else datetime(end.year, end.month, end.day, 15, 30)
+        if minutes is None:                       # day candles: whole sessions, from the first day to the last
+            low, high = low.replace(hour=9, minute=15, second=0), high.replace(hour=15, minute=30, second=0)
+        high = min(high, now)
+        if high <= low:
+            return []
+        if not getattr(self, "_day_by_day", False):
+            try:
+                return self._shape(self._chart(row, size, low, high), minutes)
+            except KiteError as exc:
+                if "VALIDATION" not in str(exc).upper():
+                    raise
+                self._day_by_day, first = True, exc
+        else:
+            first = None
+        rows, errors = [], []
+        day = max(low.date(), (high - timedelta(days=DAY_BY_DAY_LIMIT)).date())
+        while day <= high.date():
+            if day.weekday() < 5:
+                a = max(low, datetime(day.year, day.month, day.day, 9, 15))
+                b = min(high, datetime(day.year, day.month, day.day, 15, 30))
+                if b > a:
+                    try:
+                        rows.extend(self._chart(row, size, a, b))
+                    except KiteError as exc:
+                        if "VALIDATION" not in str(exc).upper():
+                            raise
+                        errors.append(exc)
+            day += timedelta(days=1)
+        if not rows and (errors or first):
+            raise errors[-1] if errors else first
+        return self._shape(rows, minutes)
+
+    def _chart(self, row: dict, size: str, low: datetime, high: datetime) -> list:
+        native = row["_native"]
         data = self._data("POST", "/market-data/historical-chart", json_body={
             "token": str(native["token"]), "exchange": native["exchange"], "interval": size,
             "start_time": low.strftime("%Y-%m-%dT%H:%M:%S"), "end_time": high.strftime("%Y-%m-%dT%H:%M:%S")})
         points = data
         if isinstance(data, dict):
             points = next((data[k] for k in ("points", "candles", "data") if isinstance(data.get(k), list)), [])
-        rows = []
+        out = []
         for c in points if isinstance(points, list) else []:
             if not isinstance(c, dict):
                 continue
             when = c.get("epochTime") or c.get("timestamp")
             if when in (None, ""):
                 continue
-            rows.append({"date": ist_stamp(when), "open": number(c.get("open")), "high": number(c.get("high")),
-                         "low": number(c.get("low")), "close": number(c.get("close")), "volume": number(c.get("volume"))})
+            out.append({"date": ist_stamp(when), "open": number(c.get("open")), "high": number(c.get("high")),
+                        "low": number(c.get("low")), "close": number(c.get("close")), "volume": number(c.get("volume"))})
+        return out
+
+    @staticmethod
+    def _shape(rows: list, minutes: int | None) -> list:
         if minutes is not None:
             return rows
         days: dict[str, dict] = {}
