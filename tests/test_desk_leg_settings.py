@@ -49,10 +49,10 @@ def test_bad_leg_settings_are_refused(leg, fragment):
 @pytest.mark.parametrize("change, mode, fragment", [
     ({0: {"entry_time": "10:00"}}, "positional", "intraday strategies"),
     ({0: {"entry_time": "10:00"}}, "overnight", "intraday strategies"),
-    ({0: {"entry_time": "09:00"}}, "intraday", "from the strategy's entry time"),
+    ({0: {"entry_time": "09:00"}}, "intraday", "market hours"),
     ({0: {"entry_time": "15:15"}}, "intraday", "before its exit time"),
-    ({0: {"entry_time": "11:00", "exit_time": "10:00"}}, "intraday", "after its entry time"),
-    ({0: {"exit_time": "15:20"}}, "intraday", "at most the strategy's exit time"),
+    ({0: {"entry_time": "11:00", "exit_time": "10:00"}}, "intraday", "before its exit time"),
+    ({0: {"exit_time": "15:30"}}, "intraday", "market hours"),
 ])
 def test_leg_times_are_refused_where_they_do_not_fit(change, mode, fragment):
     legs = [{**g, **change.get(n, {})} for n, g in enumerate(CONDOR)]
@@ -199,3 +199,20 @@ def test_timed_hedges_are_not_a_lock_slot_and_must_cover_the_sells():
     gap = optstrat.run_structure("NIFTY", bars, VIX, legs=[hedged[0], hedged[1], *SESSIONS[2:]], **kw)
     assert gap["trades"] and any("no bought call is open" in w for w in gap["warnings"])
     assert r["warnings"] == []
+
+
+def test_leg_times_replace_the_strategy_times():
+    # Every leg has its own times, all outside the strategy's 09:20-15:15: they are used, the strategy's are not.
+    legs = [{"side": "SELL", "type": "CE", "strikes": 0, "entry_time": "09:16", "exit_time": "15:25"},
+            {"side": "SELL", "type": "PE", "strikes": 0, "entry_time": "09:16", "exit_time": "15:25"}]
+    assert check_leg_times(own_legs(legs), "intraday", "09:20", "15:15") == []
+    r = run(legs)
+    assert r["trades"] and all(t["entry_date"][11:] == "09:20" for t in r["trades"])      # first 5-min candle ≥ 09:16
+    assert all(t["exit_date"][11:] == "15:25" for t in r["trades"])
+    assert r["params"]["entry_time"] == "09:20"                      # what you typed is reported
+    # A blank leg still uses the strategy's times; the position spans both.
+    mixed = run([{**legs[0], "exit_time": "11:00"}, {"side": "SELL", "type": "PE", "strikes": 0}])
+    assert all(t["exit_date"][11:] == "15:15" for t in mixed["trades"])
+    filled, start, end = optstrat.fill_leg_times(own_legs([legs[0], {"side": "BUY", "type": "PE", "strikes": -4}]),
+                                                 "09:20", "15:15")
+    assert (start, end) == ("09:16", "15:25") and filled[1]["filled"] and filled[1]["at"] == "09:20"

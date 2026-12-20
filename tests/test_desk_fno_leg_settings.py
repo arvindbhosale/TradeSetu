@@ -167,3 +167,27 @@ def test_a_live_algo_with_a_hedge_gap_needs_naked_shorts_allowed(tmp_path):
         engine.set_enabled(algo["id"], True, arm_phrase(algo["name"]))
     desk.settings.update({"fno_naked_live": True})
     assert engine.set_enabled(algo["id"], True, arm_phrase(algo["name"]))["enabled"]
+
+
+def test_an_algo_runs_on_its_legs_times(tmp_path):
+    clock = Clock("2026-11-17 09:20")
+    engine, desk, _ = setup(tmp_path, clock)
+    legs = [{"side": "BUY", "type": "CE", "strikes": 8, "entry_time": "09:20", "exit_time": "15:20"},
+            {"side": "SELL", "type": "CE", "strikes": 4, "entry_time": "09:21", "exit_time": "15:20"}]
+    config = {**CONDOR, "structure": "custom", "legs": legs}                  # strategy times 09:35-14:55
+    # Settings' trade window (09:30-15:00) still holds entries back, and says so before the algo runs.
+    assert "no entry is made at 09:20, 09:21" in " ".join(engine.preview(config)["warnings"])
+    algo = engine.create(config)
+    assert (algo["entry_time"], algo["exit_time"]) == ("09:20", "15:20") and algo["base_times"] == ["09:35", "14:55"]
+    engine.set_enabled(algo["id"], True)
+    assert engine.evaluate(algo["id"])["status"].startswith("Running: waiting for the trade window")
+    desk.settings.update({"trade_start": "09:15", "trade_end": "15:25"})
+    assert not [w for w in engine.preview(config)["warnings"] if "Trade window" in w]
+    out = engine.evaluate(algo["id"])
+    assert out["status"].startswith("Running: open") and out["algo"]["book"]["legs"][0]["open_qty"] == 65
+    clock.set("2026-11-17 14:55")
+    assert engine.evaluate(algo["id"])["algo"]["book"] is not None       # the strategy's 14:55 is not used
+    clock.set("2026-11-17 15:20")
+    assert engine.evaluate(algo["id"])["algo"]["book"] is None
+    plain = engine.create({**CONDOR, "name": "Plain"})
+    assert plain["base_times"] is None and plain["entry_time"] == "09:35"
