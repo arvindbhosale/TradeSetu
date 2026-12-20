@@ -67,6 +67,7 @@ import pandas as pd
 
 from .backtest import BacktestParams, _curve_stats, _metrics, _points
 from .charges import futures_charges
+from .entryfilter import NONE as NO_FILTER, EntryFilter
 from .fno import BSE_INDICES, exchange_of
 from .futures import monthly_expiries
 from .options import RATE, STRIKE_STEP, bs_greeks, bs_price, implied_vol, option_charges
@@ -243,6 +244,33 @@ def expiry_after(underlying: str, moment: pd.Timestamp, kind: str, min_days: flo
 
 
 MAX_AHEAD = 3          # trade at most this many expiries after the nearest one
+
+# Which expiry a leg is on. "near" is the strategy's chosen expiry (weekly or monthly, nearest or some ahead), "far"
+# the listed expiry after it (calendars, diagonals). The others name an expiry by itself, counted from the nearest
+# one that suits the entry (minimum days to expiry, the overnight rule), so the choice rolls on by itself: "m2", next
+# monthly, is January's monthly expiry all through December and February's once January's is the nearest. One algo
+# can sell next week's options and buy next month's.
+SERIES = {"near": "Chosen expiry", "far": "The expiry after",
+          "w1": "Nearest weekly", "w2": "Next weekly", "w3": "Third weekly", "w4": "Fourth weekly",
+          "m1": "Nearest monthly", "m2": "Next monthly", "m3": "Third monthly"}
+
+
+def series_kind(series: str) -> tuple[str, int] | None:
+    """("weekly" or "monthly", expiries ahead from the nearest) for an expiry named by itself; None for near/far."""
+    if series in SERIES and series[0] in "wm":
+        return ("weekly" if series[0] == "w" else "monthly"), int(series[1:]) - 1
+    return None
+
+
+def check_series(series, underlying: str | None = None, label: str = "Expiry") -> str:
+    """A leg expiry choice (``SERIES``), checked; weekly ones only where the index has weekly options."""
+    series = str(series or "near")
+    if series not in SERIES:
+        raise ValueError(f"{label} must be one of: {', '.join(SERIES.values())}.")
+    if underlying and series.startswith("w") and underlying not in ("NIFTY", "SENSEX"):
+        raise ValueError(f"{underlying} has had only monthly options since November 2024: {SERIES[series].lower()} "
+                         f"is not listed. Choose a monthly expiry.")
+    return series
 DTE_MAX = 7            # days to expiry choices 0-6, and 7 for "7 or more"
 
 
@@ -337,7 +365,7 @@ MAX_RATIO = 10
 def own_legs(raw) -> list[dict]:
     """Your own legs, checked: a list of {"side": "BUY"|"SELL", "type": "CE"|"PE"|"FUT", "strikes": strikes from the
     at-the-money strike (+ above, − below; ignored for futures), "lots": lots of this leg per lot of the position,
-    "expiry": "near"|"far"}. Returned as leg specs (action, type, off, n, ratio, series).
+    "expiry": one of ``SERIES``}. Returned as leg specs (action, type, off, n, ratio, series).
 
     Strikes are counted from the money, not fixed prices: a backtest opens a fresh position each time over months or
     years while the index moves thousands of points, so "24000 CE" would be deep in or far out of the money on most
@@ -358,9 +386,7 @@ def own_legs(raw) -> list[dict]:
         for label, value, low, high in (("strikes from ATM", strikes, -MAX_STRIKES, MAX_STRIKES), ("lots", lots, 1, MAX_RATIO)):
             if isinstance(value, bool) or not isinstance(value, (int, float)) or value != int(value) or not low <= value <= high:
                 raise ValueError(f"Leg {n}: {label} must be a whole number from {low} to {high}.")
-        series = str(leg.get("expiry") or "near")
-        if series not in ("near", "far"):
-            raise ValueError(f"Leg {n}: expiry must be near or far.")
+        series = check_series(leg.get("expiry"), None, f"Leg {n}: expiry")
         if kind == "FUT":
             strikes, series = 0, "near"
         spec = {"action": 1 if side == "BUY" else -1, "type": kind, "off": f"{int(strikes):+d}" if strikes else "0",
@@ -502,7 +528,7 @@ def legs_text(specs: list[dict]) -> str:
         if x.get("rules") is not None:
             own.append(rules_words(x["rules"]))
         parts.append(f"{'Buy' if x['action'] > 0 else 'Sell'} {str(x['ratio']) + '× ' if x['ratio'] > 1 else ''}{what}"
-                     f"{' (far)' if x['series'] == 'far' else ''}{' [' + '; '.join(own) + ']' if own else ''}")
+                     f"{' (' + SERIES[x['series']].lower() + ')' if x['series'] != 'near' and x['type'] != 'FUT' else ''}{' [' + '; '.join(own) + ']' if own else ''}")
     return ", ".join(parts)
 
 
@@ -554,7 +580,7 @@ def estimate_margin(legs: list[dict], spot: float, qty: int, margin_pct: float) 
     options = [g for g in units if g["type"] != "FUT"]
     paid = sum(g["entry"] for g in options if g["action"] > 0)
     received = sum(g["entry"] for g in options if g["action"] < 0)
-    split = any(g.get("series") == "far" for g in options)
+    split = len({str(g["expiry"]) if g.get("expiry") is not None else g.get("series", "near") for g in options}) > 1
     need += (paid if split else max(paid - received, 0.0)) * qty
     return need
 
@@ -676,7 +702,8 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                   slippage_pct: float = 1.0, slippage_pts: float = 0.0, holidays=frozenset(),
                   risk_free_rate_pct: float = 6.5, leg_exits: ExitRules | None = None, leg_scope: str = "sold", history=None, legs=None,
                   stop_rs: float = 0.0, target_rs: float = 0.0, expiry_ahead: int = 0, steps: Steps = NO_STEPS,
-                  adds: Adds = NO_ADDS, rr: float = 0.0, hedge_exit: str = "all", dte=(), lock: ProfitLock = NO_LOCK) -> dict:
+                  adds: Adds = NO_ADDS, rr: float = 0.0, hedge_exit: str = "all", dte=(), lock: ProfitLock = NO_LOCK,
+                  entry_filter: EntryFilter = NO_FILTER) -> dict:
     """Backtest one structure. ``leg_exits`` are each option leg's own exit rules (stoploss, target, trailing,
     stoploss to cost, re-entry; ``risk.ExitRules``, distances on the leg's premium) for the legs ``leg_scope``
     names: ``sold``, ``bought`` or ``all``. Without them ``leg_sl_pct`` is a % stoploss on each sold leg.
@@ -697,7 +724,14 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
     "DTE 1-4" strategies run whatever weekday the expiry falls on. Empty: every day.
     Averaging down (``adds`` with ``direction`` ``down``) needs a whole-position stoploss and covered sold legs.
     ``lock``: lock profit on the whole position (``risk.ProfitLock``), on its profit after charges at each candle's
-    close."""
+    close.
+
+    ``entry_filter`` (``entryfilter.EntryFilter``): enter only while India VIX and the ATM call + put premium of one
+    expiry are in their ranges, and close everything when VIX leaves its outer band. The backtest has India VIX by
+    the day only: an entry reads the previous session's close (what is known before the open), and the outer band
+    is checked on the day's close at its last candle. An entry held back is tried again at each later candle up to
+    the exit time, as the algo keeps checking. A leg's ``series`` may name its own expiry (``SERIES``, like next
+    monthly): the position settles at its earliest leg's expiry, a later leg sold back then at its price."""
     legs, ahead = expiry_shift(legs, expiry_ahead)
     specs = legs_for(structure, k, w, legs)
     gaps = check_leg_times(specs, mode, entry_time, exit_time)
@@ -766,6 +800,13 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
     exchange = exchange_of(underlying)
     if expiry_kind == "weekly" and underlying not in ("NIFTY", "SENSEX") and bars.index[-1] > pd.Timestamp("2024-11-20"):
         raise ValueError(f"{underlying} has had only monthly options since November 2024. Choose monthly expiry.")
+    if bars.index[-1] > pd.Timestamp("2024-11-20"):
+        for x in specs:
+            if x["type"] != "FUT":
+                check_series(x["series"], underlying, "Leg expiry")
+    if entry_filter.premium:
+        check_series(entry_filter.premium_series, underlying if bars.index[-1] > pd.Timestamp("2024-11-20") else None,
+                     "The premium check's expiry")
     vol = (vix / 100).reindex(pd.DatetimeIndex(bars.index.normalize().unique())).ffill().bfill()
     if vol.isna().all():
         raise ValueError("No India VIX history for this period; it is needed as the volatility.")
@@ -821,14 +862,76 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
         """How much of a leg is open: its share of the position's lots, and lots added to it alone."""
         return book["qty"] * g["ratio"] + g.get("extra", 0)
 
-    def pick_expiry(stamp, after, least):
+    def pick_expiry(stamp, after, least, kind=None):
         """The first expiry ``least`` days after ``after``: one NSE listed that day when the history has the day."""
+        kind = kind or expiry_kind
         if history is not None:
-            listed = [e for e in pricer.expiries(stamp, expiry_kind)
+            listed = [e for e in pricer.expiries(stamp, kind)
                       if e >= after and (e - after).total_seconds() / 86400 >= least]
             if listed:
                 return listed[0]
-        return expiry_after(underlying, after, expiry_kind, least, holidays)
+        return expiry_after(underlying, after, kind, least, holidays)
+
+    def series_expiries(stamp, wanted) -> dict:
+        """The expiry of each leg choice in ``wanted`` (``SERIES``) for an entry at ``stamp``."""
+        # Overnight: an expiry at least a day away, so the legs are still there at tomorrow's exit time.
+        least = max(min_days, 1.0) if night else min_days if not intraday else 0.0
+        out = {}
+        if wanted & {"near", "far"}:
+            near = pick_expiry(stamp, stamp, least)
+            for _ in range(ahead):
+                near = pick_expiry(stamp, near + pd.Timedelta(minutes=1), 0.0)
+            out["near"] = near
+            if "far" in wanted:
+                out["far"] = pick_expiry(stamp, near + pd.Timedelta(minutes=1), 0.0)
+        for series in wanted - {"near", "far"}:
+            kind, n = series_kind(series)
+            at = pick_expiry(stamp, stamp, least, kind)
+            for _ in range(n):
+                at = pick_expiry(stamp, at + pd.Timedelta(minutes=1), 0.0, kind)
+            out[series] = at
+        return out
+
+    held = {"vix": set(), "premium": set()}            # days an entry was held back, by which rule
+    vix_raw = vix.sort_index() if entry_filter.uses_vix else None
+    vix_seen: dict = {}
+
+    def vix_on(day, close: bool) -> float | None:
+        """India VIX known on ``day``: the previous session's close, or (``close``) that day's own close."""
+        key = (day, close)
+        if key not in vix_seen:
+            part = vix_raw[vix_raw.index <= day] if close else vix_raw[vix_raw.index < day]
+            part = part.dropna()
+            vix_seen[key] = float(part.iloc[-1]) if len(part) and (not close or part.index[-1] == day) else None
+        return vix_seen[key]
+
+    premium_words = SERIES.get(entry_filter.premium_series, "").lower()
+
+    def entry_ok(stamp, spot) -> bool:
+        """Whether the entry conditions let a position open at ``stamp`` (index at ``spot``)."""
+        if not entry_filter.active:
+            return True
+        day = stamp.normalize()
+        if entry_filter.vix_entry and entry_filter.vix_blocks_entry(vix_on(day, False)):
+            held["vix"].add(day)
+            return False
+        if entry_filter.premium:
+            series = entry_filter.premium_series
+            expiry = series_expiries(stamp, {series})[series]
+            atm = round(spot / step) * step
+            total = sum(pricer.price({"type": t, "strike": float(atm)}, spot, stamp, expiry) for t in ("CE", "PE"))
+            if entry_filter.premium_blocks_entry(total, premium_words):
+                held["premium"].add(day)
+                return False
+        return True
+
+    def vix_exit(i, stamp) -> str | None:
+        """The outer VIX band's close reason at candle ``i``: on the day's last candle, by that day's VIX close."""
+        if not entry_filter.vix_exit:
+            return None
+        if i + 1 < len(bars) and days_index[i + 1] == days_index[i]:
+            return None
+        return entry_filter.vix_closes(vix_on(days_index[i], True))
 
     def rules_of(g) -> ExitRules:
         """A leg's exit rules: its own when it has them, else the rules shared by every leg."""
@@ -869,19 +972,17 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
 
     def open_book(i, spot, stamp):
         nonlocal cash, total_charges, skipped, book
-        # Overnight: an expiry at least a day away, so the legs are still there at tomorrow's exit time.
-        expiry = pick_expiry(stamp, stamp, max(min_days, 1.0) if night else min_days if not intraday else 0.0)
-        for _ in range(ahead):
-            expiry = pick_expiry(stamp, expiry + pd.Timedelta(minutes=1), 0.0)
-        far = (pick_expiry(stamp, expiry + pd.Timedelta(minutes=1), 0.0)
-               if any(x["series"] == "far" for x in specs) else None)
+        options = [x for x in specs if x["type"] != "FUT"]
+        dates = series_expiries(stamp, {x["series"] for x in options} or {"near"})
+        # The position settles at its earliest leg's expiry; a leg on a later one is sold back then.
+        expiry = min(dates[x["series"]] for x in options) if options else dates["near"]
         atm = round(spot / step) * step
         legs = []
         for x in specs:
             kind = x["type"]
             strike = max(atm + x["n"] * step, step) if kind != "FUT" else 0.0
             leg = {"action": x["action"], "type": kind, "strike": float(strike), "ratio": x["ratio"], "series": x["series"],
-                   "expiry": far if x["series"] == "far" else expiry, "open": True, "n": x["n"],
+                   "expiry": dates[x["series"]] if kind != "FUT" else expiry, "open": True, "n": x["n"],
                    "rules": x.get("rules"), "at": leg_time(x.get("at")), "until": leg_time(x.get("until"))}
             mid = pricer.price(leg, spot, stamp, leg["expiry"])
             # A leg with a later entry time waits: its strike is picked, and its price paid, when that time comes.
@@ -1394,14 +1495,14 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
             if book is not None and moment >= t_entry:
                 tried_day = days_index[i]           # still holding at today's entry time: no second entry today
             if book is None and t_entry <= moment <= t_last and stamp.weekday() in weekdays and tried_day != days_index[i] \
-                    and dte_ok(stamp):
+                    and dte_ok(stamp) and entry_ok(stamp, opens[i]):
                 tried_day = days_index[i]
                 open_book(i, opens[i], stamp)
                 if book is not None:
                     opened_session = session_no[i]
             if book is not None:
                 check_reentries(i, stamp)
-                reason = check_stops(i, stamp)
+                reason = check_stops(i, stamp) or vix_exit(i, stamp)
                 later = session_no[i] > opened_session
                 expired = stamp >= book["expiry"]
                 if reason or expired or not live(book) or (later and (moment >= t_exit or session_no[i] > opened_session + 1)):
@@ -1411,7 +1512,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
         elif intraday:
             moment = stamp.time()
             if book is None and t_entry <= moment < t_exit and stamp.weekday() in weekdays and tried_day != days_index[i] \
-                    and dte_ok(stamp):
+                    and dte_ok(stamp) and entry_ok(stamp, opens[i]):
                 tried_day = days_index[i]                       # one entry a day
                 open_book(i, opens[i], stamp)
             if book is not None:
@@ -1421,6 +1522,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                 reason = check_stops(i, stamp)
                 if book is not None and not reason:
                     timed_legs(i, stamp, after_stops=True)
+                    reason = vix_exit(i, stamp)
                 last_of_day = i + 1 == len(bars) or days_index[i + 1] != days_index[i]
                 expired = stamp >= book["expiry"]
                 if reason or moment >= t_exit or last_of_day or expired or not live(book):
@@ -1435,6 +1537,8 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                 else:
                     check_reentries(i, stamp + pd.Timedelta(hours=15, minutes=30))
                     reason = check_stops(i, stamp + pd.Timedelta(hours=15, minutes=30))
+                    if book is not None and not reason:
+                        reason = vix_exit(i, stamp)
                     days_left = np.busday_count(stamp.date(), expiry_day.date(), holidays=busday_holidays)
                     if reason:
                         close_book(i, spot, stamp + pd.Timedelta(hours=15, minutes=30), reason)
@@ -1452,7 +1556,8 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                 # A stop or target closes the position for the day, as the live algo does: a signal entry waits for
                 # the next candle rather than opening again at this candle's open.
                 if go and stopped_i != i \
-                        and not (trades and trades[-1]["exit_date"] == stamp.strftime("%Y-%m-%d") and mode == "positional"):
+                        and not (trades and trades[-1]["exit_date"] == stamp.strftime("%Y-%m-%d") and mode == "positional") \
+                        and entry_ok(stamp + pd.Timedelta(hours=9, minutes=15), opens[i]):
                     open_book(i, opens[i], stamp + pd.Timedelta(hours=9, minutes=15))
         if book is not None:
             in_market += 1
@@ -1480,6 +1585,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
     metrics.update(skipped_entries=skipped, legs_stopped=sum(t["legs_stopped"] for t in trades),
                    reentries=sum(t.get("reentries", 0) for t in trades), steps_booked=steps_booked,
                    adds_made=adds_made, adds_skipped=adds_skipped,
+                   days_held_vix=len(held["vix"]), days_held_premium=len(held["premium"]),
                    avg_margin=round(float(np.mean([t["margin"] for t in trades])), 0) if trades else None)
     return {"strategy": {"name": f"{name} · {mode}"}, "structure": structure, "mode": mode,
             "legs": [leg_out(x) for x in specs], "legs_text": legs_text(specs),
@@ -1491,8 +1597,12 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                        "stop_rs": stop_rs, "target_rs": target_rs, "steps": steps.as_dict() if steps.active else None,
                        "adds": adds.as_dict() if adds.active else None,
                        "leg_exits": leg_exits.as_dict(), "leg_scope": leg_scope, "rr": rr or 0.0,
-                       "hedge_exit": hedge_exit, "lock": lock.as_dict() if lock.active else None, "slippage_pct": slippage_pct, "slippage_pts": slip_pts},
+                       "hedge_exit": hedge_exit, "lock": lock.as_dict() if lock.active else None, "slippage_pct": slippage_pct, "slippage_pts": slip_pts,
+                       "entry_filter": entry_filter.as_dict() if entry_filter.active else None},
             "simulated": pricer.used is None or pricer.used["model"] > 0, "pricing": pricer.used, "warnings": gaps,
+            "notes": ([f"Entry conditions: {entry_filter.text(premium_words)}. India VIX here is the day's: an entry reads "
+                       f"the previous session's close, the close-all band the day's close. Days an entry was held back: "
+                       f"{len(held['vix'])} by VIX, {len(held['premium'])} by the premium."] if entry_filter.active else []),
             "symbol": underlying, "skipped_entries": skipped,
             "period": {"start": curve.index[0].strftime("%Y-%m-%d"), "end": curve.index[-1].strftime("%Y-%m-%d"),
                        "bars": len(bars), "days": len(curve)},
@@ -1505,7 +1615,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
 def analyse(underlying: str, structure: str, *, spot: float, iv: float, days: float, far_days: float | None = None,
             k: int = 2, w: int = 4, lots: int = 1, lot_size: int = 65, margin_pct: float = 12.0,
             premiums: list | None = None, labels: list | None = None, rate: float = RATE, points: int = 241,
-            legs=None) -> dict:
+            legs=None, series_days: dict | None = None) -> dict:
     """Legs, premiums, payoff, breakevens, maximum profit and loss, Greeks and margin of one structure, now.
 
     Premiums are Black-Scholes at ``iv`` (a fraction, 0.14 for 14%) unless ``premiums`` gives one per leg (for example
@@ -1515,6 +1625,8 @@ def analyse(underlying: str, structure: str, *, spot: float, iv: float, days: fl
     to the near expiry; calendars and diagonals also need ``far_days`` (default ``days`` + 7 for weekly, + 28 beyond).
     The expiry payoff is at the near expiry; a later-expiry leg is valued then at ``iv``. Rupee figures are for
     ``lots`` × ``lot_size``. ``legs``: your own legs (see ``own_legs``) in place of the structure's.
+    ``series_days``: calendar days to the expiry of each leg that names its own (``SERIES``, like "m2"); the payoff
+    is then at the earliest leg's expiry.
     """
     legs, shifted = expiry_shift(legs, 0)
     if shifted:
@@ -1546,10 +1658,21 @@ def analyse(underlying: str, structure: str, *, spot: float, iv: float, days: fl
     step = STRIKE_STEP.get(underlying, 50)
     qty = lots * lot_size
     atm = round(spot / step) * step
-    t_near = days / 365
+    series_days = dict(series_days or {})
+    for x in specs:
+        own = x["type"] != "FUT" and x["series"] not in ("near", "far")
+        if own and (not isinstance(series_days.get(x["series"]), (int, float)) or not 0 <= series_days[x["series"]] <= 400):
+            raise ValueError(f"days to the {SERIES[x['series']].lower()} expiry are needed (0-400)")
+
+    def days_of(series: str) -> float:
+        return far_days if series == "far" else days if series == "near" else float(series_days[series])
+
+    # The payoff is at the earliest leg's expiry; the legs on later ones are valued then.
+    horizon = min((days_of(x["series"]) for x in specs if x["type"] != "FUT"), default=days)
+    t_near = horizon / 365
 
     def years_left(leg, after_near: bool) -> float:
-        total = (far_days if leg["series"] == "far" else days) / 365
+        total = days_of(leg["series"]) / 365
         return max(total - (t_near if after_near else 0.0), 0.0)
 
     def value(leg, s: float, years: float) -> float:
@@ -1579,7 +1702,7 @@ def analyse(underlying: str, structure: str, *, spot: float, iv: float, days: fl
                     leg["implied"] = None
         else:
             leg["entry"], leg["source"] = model, "model"
-        leg["days"] = far_days if x["series"] == "far" else days
+        leg["days"] = days_of(x["series"]) if x["type"] != "FUT" else days
         greeks = (bs_greeks(spot, leg["strike"], years, leg["vol"], leg["type"], rate) if leg["type"] != "FUT"
                   else {"delta": 1.0, "gamma": 0.0, "theta": 0.0, "vega": 0.0})
         leg["greeks"] = greeks
@@ -1596,7 +1719,7 @@ def analyse(underlying: str, structure: str, *, spot: float, iv: float, days: fl
 
     strikes = sorted({g["strike"] for g in legs if g["type"] != "FUT"})
     # Chart range: the strikes plus about four standard deviations of the move to the near expiry (at least 3%).
-    reach = max(4 * spot * iv * math.sqrt(max(days, 1.0) / 365), 0.03 * spot, 2 * step)
+    reach = max(4 * spot * iv * math.sqrt(max(horizon, 1.0) / 365), 0.03 * spot, 2 * step)
     low = max(min(strikes + [spot]) - reach, step)
     high = max(strikes + [spot]) + reach
     grid = sorted(set(np.linspace(low, high, points).round(2).tolist()) | set(strikes) | {round(spot, 2)})
@@ -1673,9 +1796,11 @@ def analyse(underlying: str, structure: str, *, spot: float, iv: float, days: fl
         "structure": structure, "name": strategy_name(structure, legs), "about": spec["about"], "underlying": underlying,
         "legs_text": legs_text(specs),
         "spot": round(spot, 2), "atm": atm, "step": step, "iv_pct": round(iv * 100, 2), "days": days,
-        "far_days": far_days if has_far else None, "lots": lots, "lot_size": lot_size, "quantity": qty,
+        "far_days": far_days if has_far else None, "horizon_days": horizon,
+        "series_days": {x["series"]: days_of(x["series"]) for x in specs if x["type"] != "FUT"
+                        and x["series"] not in ("near", "far")} or None, "lots": lots, "lot_size": lot_size, "quantity": qty,
         "legs": [{"side": "BUY" if g["action"] > 0 else "SELL", "type": g["type"], "strike": g["strike"] or None, "strikes": g["n"],
-                  "lots": g["ratio"] * lots, "quantity": g["ratio"] * qty, "expiry": "far" if g["series"] == "far" else "near",
+                  "lots": g["ratio"] * lots, "quantity": g["ratio"] * qty, "expiry": g["series"],
                   "days": g["days"], "premium": round(g["entry"], 2), "source": g["source"],
                   "iv_pct": None if g["type"] == "FUT" else round(g["vol"] * 100, 2), "iv_implied": g["implied"] is not None,
                   "delta": round(g["greeks"]["delta"], 4), "gamma": round(g["greeks"]["gamma"], 5),
@@ -1695,5 +1820,5 @@ def analyse(underlying: str, structure: str, *, spot: float, iv: float, days: fl
                    "out-of-the-money puts are dearer (skew)."] if any(g["source"] == "model" for g in legs) else [])
                  + ["Margin is an estimate. Check the broker's margin calculator (SPAN + exposure) before trading."]
                  + (["The later-expiry leg is valued at the near expiry at today's volatility; a fall in volatility "
-                     "hurts a calendar or diagonal."] if has_far else []),
+                     "hurts a calendar or diagonal."] if has_far or len({x["series"] for x in specs if x["type"] != "FUT"}) > 1 else []),
     }

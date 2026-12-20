@@ -511,6 +511,38 @@
 
   // -- exit rules: stoploss and target in % or points, trailing in steps, stoploss to cost, re-entry -------
 
+  // Which expiry an option leg is on. Chosen expiry / the expiry after follow the strategy's own expiry choice; the
+  // others name one by itself and roll on by themselves (next monthly is always the month after the nearest monthly).
+  const SERIES_CHOICES = [["near", "Chosen expiry"], ["far", "The expiry after"], ["w1", "Nearest weekly"], ["w2", "Next weekly"],
+    ["w3", "Third weekly"], ["w4", "Fourth weekly"], ["m1", "Nearest monthly"], ["m2", "Next monthly"], ["m3", "Third monthly"]];
+  const seriesWord = (v) => (SERIES_CHOICES.find(([k]) => k === v) || [v, v])[1];
+
+  // Entry conditions of an option strategy (algo and backtest): an India VIX range to enter in, a VIX band that closes
+  // every leg, and a range for the at-the-money call + put premium of one expiry. Blank or 0 is off.
+  function conditionsBox(cls) {
+    const box = (key, label, hint) => h("label", {}, label + " ", h("input", { name: "cond_" + key, type: "number", min: "0", step: "any", value: "", placeholder: hint || "off", style: "width:6em" }));
+    const series = h("select", { name: "cond_premium_series" }, ...SERIES_CHOICES.filter(([k]) => k !== "far").map(([v, t]) => h("option", { value: v, text: t, selected: v === "m2" })));
+    const el = h("div", { class: cls || "" },
+      h("h3", { text: "India VIX and premium conditions" }),
+      h("div", { class: "row" }, box("vix_min", "India VIX is from", "e.g. 11"), box("vix_max", "to", "e.g. 19")),
+      h("div", { class: "row" }, box("vix_exit_below", "Close every leg when India VIX goes below", "e.g. 10"), box("vix_exit_above", "or above", "e.g. 20")),
+      h("div", { class: "row" }, h("label", {}, "ATM Call + Put premium of ", series), box("premium_min", "is from ₹", "e.g. 800"), box("premium_max", "to ₹", "e.g. 1200")),
+      h("p", { class: "hint", text: "All filled conditions must hold to enter; the algo keeps checking until its last entry time. After India VIX closes the legs, nothing opens again that day, and the next entry waits until VIX is back in its range. The premium is per unit (₹ per share, as the option chain shows it), the ATM call plus the ATM put of that expiry. Leave a box blank to switch it off." }));
+    const num = (key) => Number($(`[name=cond_${key}]`, el).value || 0);
+    el.read = () => {
+      const out = { vix_min: num("vix_min"), vix_max: num("vix_max"), vix_exit_below: num("vix_exit_below"), vix_exit_above: num("vix_exit_above"),
+        premium_series: series.value, premium_min: num("premium_min"), premium_max: num("premium_max") };
+      return Object.entries(out).some(([k, v]) => k !== "premium_series" && v) ? out : null;
+    };
+    el.load = (x) => {
+      const f = x || {};
+      ["vix_min", "vix_max", "vix_exit_below", "vix_exit_above", "premium_min", "premium_max"].forEach((k) => { $(`[name=cond_${k}]`, el).value = f[k] ? f[k] : ""; });
+      series.value = f.premium_series || "m2";
+    };
+    return el;
+  }
+  const CONDITION_FIELDS = ["cond_vix_min", "cond_vix_max", "cond_vix_exit_below", "cond_vix_exit_above", "cond_premium_series", "cond_premium_min", "cond_premium_max"];
+
   function exitRulesBox(leg = false) {
     const what = leg ? "premium" : "price";
     const field = (key, label, extra = {}) => h("label", {}, label, h("input", { "data-x": key, type: "number", min: 0, step: "any", value: 0, ...extra }));
@@ -1056,7 +1088,7 @@
           expiry_kind: body.expiry_kind, ...readExpiryPick($("#bt-deploy-expiry")), schedule: body.mode, entry_time: body.entry_time, exit_time: body.exit_time,
           exit_days_before: body.exit_days_before, min_days: body.min_days, strategy: body.strategy, weekdays: body.weekdays, dte: body.dte || [], k: body.k, w: body.w,
           legs: body.legs, lots: body.lots, leg_exits: body.leg_exits, leg_scope: body.leg_scope, hedge_exit: body.hedge_exit || "all", max_loss: maxLoss, target: Number(body.target_rs || 0),
-          stop_pct: Number(body.stop_pct || 0), target_pct: Number(body.target_pct || 0), rr: Number(body.rr || 0), margin_pct: body.margin_pct, mode, steps: body.steps, adds: body.adds, lock: body.lock || null } });
+          stop_pct: Number(body.stop_pct || 0), target_pct: Number(body.target_pct || 0), rr: Number(body.rr || 0), margin_pct: body.margin_pct, mode, steps: body.steps, adds: body.adds, lock: body.lock || null, entry_filter: body.entry_filter || null } });
         made.push(name); await refreshFnoAlgos();
       } else if (kind === "options") {
         // Bought calls lean bullish (on while the strategy is long); bought puts bearish (on once it has turned flat),
@@ -2015,9 +2047,10 @@
     $("#fno-adds").load(a.adds);
     ["stop_pct", "target_pct"].forEach((key) => { form.elements[key].value = a[key] || 0; });
     loadLock(form, a.lock);
+    $("#fno-conds").load(a.entry_filter);
     const note = a.book ? `“${a.name}” has open legs, so only the whole position's stoploss and target, each leg's exit rules, the profit steps, the adds and the limit buffer can change. Exit, or clear the legs, to change the rest.`
       : `Editing “${a.name}”. ${a.enabled ? "It keeps running with the new settings." : "It stays stopped."} Changing Paper/Live stops it.`;
-    beginAlgoEdit("fno", a, note, a.book ? ["max_loss", "target", "stop_pct", "target_pct", "rr", "hedge_exit", "leg_rules", "limit_buffer_pct", "max_spread_pct", "spread_cost_pct", "leg_scope", "exits", "steps", "adds", "lock_at", "lock_keep", "lock_every", "lock_by", "lock_per"] : null);
+    beginAlgoEdit("fno", a, note, a.book ? ["max_loss", "target", "stop_pct", "target_pct", "rr", "hedge_exit", "leg_rules", "limit_buffer_pct", "max_spread_pct", "spread_cost_pct", "leg_scope", "exits", "steps", "adds", "lock_at", "lock_keep", "lock_every", "lock_by", "lock_per", ...CONDITION_FIELDS] : null);
     if (form.rrSync) form.rrSync();                    // the target boxes stay off while a risk:reward is set
     fnoLegs.lock(Boolean(a.book));                     // open legs cannot change; Add leg and Remove are off too
   }
@@ -2829,6 +2862,7 @@
       lock: lockOf(form), k: num("k"), w: num("w"), lots: num("lots"), leg_exits: legExitsOf(form, "fno-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, max_loss: num("max_loss"), target: num("target"),
       stop_pct: num("stop_pct"), target_pct: num("target_pct"), ...rrFields(form, ["target", "target_pct"]), limit_buffer_pct: num("limit_buffer_pct"), margin_pct: num("margin_pct"), max_spread_pct: num("max_spread_pct"), spread_cost_pct: num("spread_cost_pct"), mode: form.mode.value, steps: $("#fno-steps").read(), adds: $("#fno-adds").read(),
       ...(form.kind.value === "structure" && fnoLegs ? { legs: fnoLegs.own() || null } : {}),
+      ...(form.kind.value === "structure" ? { entry_filter: $("#fno-conds").read() } : {}),
       ...(form.kind.value === "structure" && form.structure.value === "custom" ? { bias: form.bias.value || null } : {}),
       ...(form.kind.value === "futures" ? { expiry: null, expiry_ahead: 0 } : readExpiryPick(form.expiry_pick)) };
   }
@@ -2836,6 +2870,7 @@
   function startFnoAlgos() {
     const form = $("#form-fno"), list = state.app.structures;
     $("#fno-exits").replaceWith(Object.assign(exitRulesBox(true), { id: "fno-exits" }));
+    $("#fno-conds").replaceWith(Object.assign(conditionsBox("fno-structure"), { id: "fno-conds" }));
     wireLegRules(form);
     wireRR(form, ["stop_pct", "max_loss"], ["target", "target_pct"], { of: "the premium (a future: of its price)", rs: "maximum loss", selling: "Option selling makes at most the premium it keeps: Preview entry now tells you when a target is out of reach." });
     mountSteps("fno-steps", "structure", form);
@@ -3038,7 +3073,8 @@
       const blocked = /^Blocked/.test(a.status), book = a.book;
       const how = { overnight: `${a.kind === "futures" && a.direction === "short" ? "sell" : "enter"} today at ${a.entry_time}, exit next trading day at ${a.exit_time}`, intraday: `intraday ${a.entry_time}–${a.exit_time}`, positional: `positional from ${a.entry_time}, out ${a.exit_days_before} trading day(s) before expiry at ${a.exit_time}`, signal: `on ${a.strategy_name} (day candles), read at ${a.entry_time}` }[a.schedule];
       const risk = [a.max_loss ? `maximum loss ${rupees(a.max_loss)}` : "no maximum loss", a.target ? `target ${rupees(a.target)}` : null,
-        a.leg_exits_text ? `each ${a.leg_scope === "all" ? "" : a.leg_scope + " "}leg: ${a.leg_exits_text}` : null].filter(Boolean).join(" · ");
+        a.leg_exits_text ? `each ${a.leg_scope === "all" ? "" : a.leg_scope + " "}leg: ${a.leg_exits_text}` : null,
+        a.entry_filter_text || null].filter(Boolean).join(" · ");
       return h("div", { class: "algo" },
         h("div", { class: "head" },
           h("span", {}, pickBox("fno", a, a.book), h("button", { type: "button", class: "name", text: a.name, title: "Each leg's buy and sell prices, P&L and orders", onclick: () => openAlgoDetail("fno", a.id) }), " ",
@@ -5031,7 +5067,7 @@
   // A leg's strike in words, counted from the money: ATM, ATM+2, ATM−3.
   function strikeWords(n) { return !n ? "ATM" : `ATM${n > 0 ? "+" : "−"}${Math.abs(n)}`; }
   function legsWords(legs) {
-    return legs.map((g) => `${g.side === "BUY" ? "Buy" : "Sell"} ${g.lots > 1 ? g.lots + "× " : ""}${g.type === "FUT" ? "Futures" : `${strikeWords(g.strikes)} ${g.type}`}${g.expiry === "far" && g.type !== "FUT" ? " (expiry after)" : ""}${g.entry_time || g.exit_time ? ` ${g.entry_time || "start"}-${g.exit_time || "end"}` : ""}${g.exits ? " (own stoploss)" : ""}`).join(", ");
+    return legs.map((g) => `${g.side === "BUY" ? "Buy" : "Sell"} ${g.lots > 1 ? g.lots + "× " : ""}${g.type === "FUT" ? "Futures" : `${strikeWords(g.strikes)} ${g.type}`}${g.expiry && g.expiry !== "near" && g.type !== "FUT" ? ` (${seriesWord(g.expiry).toLowerCase()})` : ""}${g.entry_time || g.exit_time ? ` ${g.entry_time || "start"}-${g.exit_time || "end"}` : ""}${g.exits ? " (own stoploss)" : ""}`).join(", ");
   }
   // Option strategy picker: presets grouped by market view, then "Your own strategy".
   function structureOptions(select, list) {
@@ -5077,7 +5113,7 @@
         h("td", {}, select("leg_type", leg.type, [["CE", "Call (CE)"], ["PE", "Put (PE)"], ["FUT", "Futures"]])),
         h("td", {}, select("leg_strikes", leg.strikes, strikes)),
         h("td", {}, h("input", { name: "leg_lots", type: "number", min: "1", max: "10", step: "1", value: leg.lots, style: "width:4.5em", "aria-label": "lots" })),
-        h("td", {}, select("leg_expiry", leg.expiry, [["near", "Chosen expiry"], ["far", "The expiry after"]])),
+        h("td", {}, select("leg_expiry", leg.expiry, SERIES_CHOICES)),
         h("td", { class: "leg-buttons" }, toggle, h("button", { type: "button", text: "Remove", onclick: () => { row.remove(); more.remove(); legsChanged(); } })));
       const futures = () => {
         const fut = $("select[name=leg_type]", row).value === "FUT";
@@ -5141,6 +5177,7 @@
     startChainHistory();
     const form = $("#form-sbt");
     $("#sbt-exits").replaceWith(Object.assign(exitRulesBox(true), { id: "sbt-exits" }));
+    $("#sbt-conds").replaceWith(Object.assign(conditionsBox(), { id: "sbt-conds" }));
     wireLegRules(form);
     wireRR(form, ["stop_pct", "stop_rs"], ["target_pct", "target_rs"], { of: "the premium", rs: "stoploss in ₹", selling: "Option selling makes at most the premium it keeps, so a target above that is never reached." });
     mountSteps("sbt-steps", "structure", $("#form-sbt"));
@@ -5196,7 +5233,7 @@
         k: num("k"), w: num("w"), legs: ownLegs(), leg_exits: legExitsOf(form, "sbt-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, stop_pct: num("stop_pct"), target_pct: num("target_pct"),
         stop_rs: num("stop_rs"), target_rs: num("target_rs"), ...rrFields(form, ["target_pct", "target_rs"]), lots: num("lots"), lock: lockOf(form),
         margin_pct: num("margin_pct"), iv_scale: num("iv_scale"), skew: num("skew"), slippage_pct: num("slippage_pct"), slippage_pts: num("slippage_pts"), capital: num("capital"),
-        premiums: form.premiums.value, steps: $("#sbt-steps").read(), adds: $("#sbt-adds").read() };
+        premiums: form.premiums.value, steps: $("#sbt-steps").read(), adds: $("#sbt-adds").read(), entry_filter: $("#sbt-conds").read() };
       try { const r = await api("/backtest/structure", { method: "POST", body }); $("#bt-structures").append($("#bt-result")); renderBacktest(r); offerDeploy("structure", body, r); }
       catch (err) { showError("#sbt-error", err); }
       busy(button, false);
@@ -5208,7 +5245,7 @@
       const body = { structure: form.structure.value, underlying: form.underlying.value, expiry_kind: form.expiry_kind.value,
         expiry_ahead: Number(form.expiry_ahead.value || 0), k: Number(form.k.value || 0), w: Number(form.w.value || 1), legs: ownLegs(), lots: Number(form.lots.value || 1), margin_pct: Number(form.margin_pct.value || 12),
         iv_scale: Number(form.iv_scale.value || 1), spot: opt("spot"), iv_pct: opt("iv_pct"), days: opt("days"), far_days: opt("far_days"), premiums, labels };
-      if (premiums && lastPayoff) Object.assign(body, { spot: lastPayoff.spot, iv_pct: lastPayoff.iv_pct, days: lastPayoff.days, far_days: lastPayoff.far_days });
+      if (premiums && lastPayoff) Object.assign(body, { spot: lastPayoff.spot, iv_pct: lastPayoff.iv_pct, days: lastPayoff.days, far_days: lastPayoff.far_days, series_days: lastPayoff.series_days });
       try { lastPayoff = await api("/options/payoff", { method: "POST", body }); renderPayoff(lastPayoff); }
       catch (err) { showError("#sbt-error", err); }
       busy(button, false);
@@ -5260,7 +5297,7 @@
       { label: "Side", get: (g) => g.side, tone: (g) => (g.side === "BUY" ? "pos" : "neg") },
       { label: "Lots", num: true, get: (g) => g.lots }, { label: "Qty", num: true, get: (g) => g.quantity },
       { label: "Contract", get: (g) => (g.type === "FUT" ? "Futures" : `${inr.format(g.strike)} ${g.type} (${strikeWords(g.strikes)})`) },
-      { label: "Expiry", get: (g) => `${g.expiry === "far" ? "Far" : "Near"} (${g.days.toFixed(1)} d)` },
+      { label: "Expiry", get: (g) => `${g.expiry === "near" ? "Near" : seriesWord(g.expiry)} (${g.days.toFixed(1)} d)` },
       { label: "Premium", num: true, get: (g) => inr2.format(g.premium) },
       { label: "Price from", get: (g) => premiumSource(g.source) },
       { label: "IV %", num: true, get: (g) => (g.iv_pct == null ? "–" : g.iv_pct.toFixed(2) + (g.iv_implied || g.source === "model" ? "" : "*")) },
@@ -5268,7 +5305,7 @@
       { label: "Theta/day", num: true, get: (g) => inr2.format(g.theta) }, { label: "Vega", num: true, get: (g) => inr2.format(g.vega) },
     ], r.legs, "No legs."));
     $("#sbt-payoff-inputs").replaceChildren(...r.legs.map((g) => {
-      const name = `${g.side === "BUY" ? "Buy" : "Sell"} ${g.type === "FUT" ? "Futures" : `${inr.format(g.strike)} ${g.type}`}${g.expiry === "far" ? " (far)" : ""}`;
+      const name = `${g.side === "BUY" ? "Buy" : "Sell"} ${g.type === "FUT" ? "Futures" : `${inr.format(g.strike)} ${g.type}`}${g.expiry && g.expiry !== "near" ? ` (${seriesWord(g.expiry).toLowerCase()})` : ""}`;
       return h("label", { text: name + " " }, h("input", { name: "premium", type: "number", min: "0", step: "0.05", value: g.premium, style: "width:7em" }));
     }));
     const unpriced = r.legs.some((g) => g.iv_pct != null && !g.iv_implied && g.source !== "model")
