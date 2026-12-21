@@ -376,12 +376,14 @@ function rightPanel() {
   const r = S.result;
   const stat = (label, value, extra, klass) => h("span", {}, label, h("b", { class: klass || "" }, value, extra ? h("small", {}, " " + extra) : null));
   const pct = (v) => v == null ? "" : `(${v}%)`;
-  const stats = r ? h("div", { class: "sim-stats" },
+  const stats = r ? h("div", { class: "sim-stats", title: "Percentages are of the Est. margin." },
     stat("Est. margin", rupees(r.margin)),
     stat("P&L", rupees(r.pnl), pct(r.pnl_pct), cls(r.pnl)),
-    stat("Max profit", r.unlimited_profit ? "Unlimited" : rupees(r.max_profit), pct(r.max_profit_pct), "up"),
+    stat("Max profit", r.unlimited_profit ? "Unlimited" : rupees(r.max_profit),
+      [pct(r.max_profit_pct), r.max_profit_at === "zero" ? `if ${r.underlying} falls to 0` : r.max_profit_at === "far" ? `only if ${r.underlying} rises far` : ""].filter(Boolean).join(" "), "up"),
     stat("Max loss", r.unlimited_loss ? "Unlimited" : rupees(r.max_loss), pct(r.max_loss_pct), "down"),
-    stat("Risk : reward", r.rr ? `1 : ${r.rr}` : "—"),
+    stat("Risk : reward", r.rr != null ? `1 : ${r.rr}` : "—", r.rr != null && r.max_profit_at && r.likely_range
+      ? `best within ${nf0.format(r.likely_range[0])} – ${nf0.format(r.likely_range[1])}: ${rupees(r.max_profit_likely)}` : ""),
     stat("Chance of profit", r.pop == null ? "—" : r.pop + "%"),
     stat(r.credit ? "Net credit" : "Net debit", rupees(Math.abs(r.net))),
     stat("Breakevens", r.breakevens.length ? r.breakevens.map((b) => nf0.format(b)).join(" – ") : "—")) : null;
@@ -393,10 +395,10 @@ function rightPanel() {
       h("div", { class: "sim-ivrisk-head" }, h("b", {}, "Max loss moves with IV"),
         h("span", {}, ` Legs expiring ${risk.legs.join(", ")} still hold time value at the first expiry, priced at today's IV. Test: `), crushPick),
       h("div", { class: "sim-stats" },
-        stat(`IV −${risk.crush_pts} pts (crush)`, rupees(risk.max_loss_iv_down), "", "down"),
-        stat(`IV +${risk.crush_pts} pts (spike)`, rupees(risk.max_loss_iv_up), "", "down"),
-        stat("Worst of these", rupees(risk.worst), pct(risk.worst_pct), "down"),
-        stat("Later legs lose all time value", rupees(risk.max_loss_no_time_value), "", "down")))
+        stat(`IV −${risk.crush_pts} pts (crush)`, rupees(risk.max_loss_iv_down), "", cls(risk.max_loss_iv_down)),
+        stat(`IV +${risk.crush_pts} pts (spike)`, rupees(risk.max_loss_iv_up), "", cls(risk.max_loss_iv_up)),
+        stat("Worst of these", rupees(risk.worst), pct(risk.worst_pct), cls(risk.worst)),
+        stat("Later legs lose all time value", rupees(risk.max_loss_no_time_value), "", cls(risk.max_loss_no_time_value))))
     : r.max_loss != null ? h("p", { class: "hint" }, "Max loss is fixed: every leg expires on the same date, so IV cannot change it. It changes only if you add, exit or resize legs.") : null;
   const views = h("div", { class: "sim-tabs" },
     ...[["payoff", "Payoff"], ["mtm", "P&L over time"], ["straddle", "Rolling straddle"], ["oi", "OI by strike"]].map(([k, t]) => h("button", { type: "button", "aria-pressed": String(S.view === k),

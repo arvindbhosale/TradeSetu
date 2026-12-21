@@ -1140,6 +1140,7 @@ class Simulator:
         flat = max(expiry_curve) - min(expiry_curve) < FLAT_RUPEES
         max_profit = max_loss = None
         unlimited_profit = unlimited_loss = False
+        max_profit_at = None                   # "zero" / "far": the best result only comes at an extreme index level
         if live:
             far_up = high * 4
             slope = (pnl(far_up, None, True) - pnl(far_up * 0.99, None, True)) / (far_up * 0.01)
@@ -1147,6 +1148,8 @@ class Simulator:
             finite = expiry_curve + [pnl(0.01, None, True), pnl(far_up, None, True)]
             max_profit = None if unlimited_profit else max(finite)
             max_loss = None if unlimited_loss else min(finite)
+            if max_profit is not None and max_profit > max(expiry_curve) + FLAT_RUPEES:
+                max_profit_at = "zero" if finite[-2] >= finite[-1] else "far"
         # Max loss is fixed only when nothing outlives the first expiry. Legs that do (a calendar, a diagonal) are
         # still worth time value on that day, priced at today's IV, so the floor moves with IV. Stress it.
         crush = min(max(float(iv_crush or 0), 0.0), 30.0)
@@ -1203,15 +1206,22 @@ class Simulator:
         net = sum(-g["sign"] * g["entry"] * g["open"] * unit for g in live)
         current = realised + unrealised
         projected = pnl(ref, target, False) if live else realised
-        invested = abs(net) or margin or 1.0
+        # The base for every %: the Est. margin shown in the panel (for a buy-only position that is the premium
+        # paid). Not net premium, which for a hedged position can be a few rupees (₹19 net showed P&L 4,000%).
+        invested = margin or abs(net) or 1.0
         rr = None
+        # Risk : reward uses the best result the index can plausibly reach by the near expiry (±3 standard
+        # deviations, at least ±3%), not one that needs it to fall to zero.
+        band = max(3 * atm_vol * math.sqrt(max(t_near, 1 / 365)), 0.03)
+        likely = [p for s, p in zip(grid, expiry_curve, strict=True) if spot * math.exp(-band) <= s <= spot * math.exp(band)]
+        max_profit_likely = max(likely) if live and likely else max_profit
         if flat:
-            max_profit = max_loss = None
+            max_profit = max_loss = max_profit_likely = max_profit_at = None
             iv_risk = {"fixed": iv_risk["fixed"], "crush_pts": crush}
         if "worst" in iv_risk:                     # same base as Max loss %, so the two percentages compare
             iv_risk["worst_pct"] = round(iv_risk["worst"] / invested * 100, 1)
-        if max_profit is not None and max_loss is not None and max_loss < 0:
-            rr = round(max_profit / -max_loss, 2)
+        if max_profit is not None and max_loss is not None and max_loss < 0 and max_profit_likely is not None:
+            rr = round(max(max_profit_likely, 0.0) / -max_loss, 2)
         legs_out = []
         for g in valued:
             delta = None
@@ -1242,6 +1252,9 @@ class Simulator:
             "projected": round(projected, 2),
             "max_profit": None if max_profit is None else round(max_profit, 2),
             "max_loss": None if max_loss is None else round(max_loss, 2),
+            "max_profit_at": max_profit_at, "invested": round(invested, 2),
+            "max_profit_likely": None if max_profit_likely is None or unlimited_profit else round(max_profit_likely, 2),
+            "likely_range": [round(spot * math.exp(-band), 2), round(spot * math.exp(band), 2)] if live else None,
             "max_profit_pct": None if max_profit is None else round(max_profit / invested * 100, 1),
             "max_loss_pct": None if max_loss is None else round(max_loss / invested * 100, 1),
             "unlimited_profit": unlimited_profit, "unlimited_loss": unlimited_loss, "rr": rr, "pop": pop,
