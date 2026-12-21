@@ -154,6 +154,11 @@ def naked(structure: str, legs=None) -> bool:
     return optstrat.uncovered(optstrat.legs_for(structure, 2, 4, legs))
 
 
+def on_capital(algo: dict) -> bool:
+    """Whether an option strategy's % stoploss and target are of the capital deployed (not of the premium)."""
+    return algo.get("kind") == "structure" and algo.get("pct_of") == "capital"
+
+
 def targets(algo: dict) -> tuple[float, float]:
     """The whole position's target as ``(target_pct, target_rs)``: as set, or worked out from the risk:reward."""
     return risk.reward_targets(algo.get("rr") or 0, algo.get("stop_pct") or 0, algo.get("max_loss") or 0,
@@ -406,9 +411,18 @@ class FnoAlgoEngine:
             raise AlgoError("Lock profit for each time slot needs legs with their own entry or exit time (Leg settings).")
         out["lock"] = lock.as_dict() if lock.active else None
         if kind == "structure":
-            out["stop_pct"] = number("stop_pct", 0, 0, 1000, "Stoploss, % of premium")
-            out["target_pct"] = number("target_pct", 0, 0, 100, "Target, % of premium")
+            # ...or of the capital the entry deploys: the margin blocked, fixed once every leg has filled.
+            out["pct_of"] = raw.get("pct_of") or "premium"
+            if out["pct_of"] not in optstrat.PCT_OF:
+                raise AlgoError("Stoploss and target % must be of the premium or of the capital.")
+            if out["pct_of"] == "capital":
+                out["stop_pct"] = number("stop_pct", 0, 0, 100, "Stoploss, % of capital")
+                out["target_pct"] = number("target_pct", 0, 0, 1000, "Target, % of capital")
+            else:
+                out["stop_pct"] = number("stop_pct", 0, 0, 1000, "Stoploss, % of premium")
+                out["target_pct"] = number("target_pct", 0, 0, 100, "Target, % of premium")
         else:
+            out["pct_of"] = "premium"
             out["stop_pct"] = number("stop_pct", 0, 0, 50, "Stoploss, % of price")
             out["target_pct"] = number("target_pct", 0, 0, 100, "Target, % of price")
         out["rr"] = number("rr", 0, 0, risk.MAX_RR, "Risk:reward")
@@ -495,7 +509,7 @@ class FnoAlgoEngine:
             return _copy(algo)
 
     # While legs are open, only these can change: they are read afresh on every check and touch no leg's state.
-    OPEN_EDITABLE = ("max_loss", "target", "stop_pct", "target_pct", "rr", "hedge_exit", "limit_buffer_pct",
+    OPEN_EDITABLE = ("max_loss", "target", "stop_pct", "target_pct", "pct_of", "rr", "hedge_exit", "limit_buffer_pct",
                      "max_spread_pct", "spread_cost_pct", "leg_exits", "leg_scope", "lock", "entry_filter",
                      "steps", "adds")
     _DERIVED = ("exchange", "structure_name", "naked", "leg_sl_pct", "strategy_name", "legs_text", "leg_gaps")
@@ -561,7 +575,7 @@ class FnoAlgoEngine:
         kind = "structure" if algo["kind"] == "structure" else "futures"
         steps = scaleout.of(algo.get("steps")).text(kind)
         adds = scalein.of(algo.get("adds")).text(kind)
-        of = "the premium" if algo["kind"] == "structure" else "the price"
+        of = ("capital" if on_capital(algo) else "the premium") if algo["kind"] == "structure" else "the price"
         pct = ", ".join(f"{word} {algo[key]:g}% of {of}" for key, word in (("stop_pct", "stoploss"), ("target_pct", "target"))
                         if algo.get(key))
         if algo.get("rr"):
@@ -1074,14 +1088,26 @@ class FnoAlgoEngine:
                 "warnings": list(algo.get("leg_gaps") or []) + [w for w in [self.window_warning(algo)] if w]
                 + [f"Entry would be held now: {p}." for p in self.entry_problems(algo, plan)]
                 + ([f"Entry would wait now: {held}."] if held else [])
-                + self.exit_checks(algo, [{**g, "price": g["ltp"]} for g in plan["legs"] if g.get("ltp")]),
+                + self.exit_checks(algo, [{**g, "price": g["ltp"]} for g in plan["legs"] if g.get("ltp")],
+                                   capital=plan["margin"]),
                 "notes": ["Bought legs are sent first; sold legs only after every bought leg has filled.",
                           (f"Margin is {plan.get('margin_owner') or 'Zerodha'}'s figure for these legs now, with the hedge benefit. "
                            if plan["margin_source"] == "kite" else "Margin is the desk's estimate. ")
-                          + "Zerodha's check at order time decides; a rejected leg unwinds the entry."]}
+                          + "Zerodha's check at order time decides; a rejected leg unwinds the entry."]
+                + ([self._capital_note(algo, plan["margin"])] if on_capital(algo) else [])}
+
+    @staticmethod
+    def _capital_note(algo: dict, margin: float) -> str:
+        """What a % of capital stoploss and target come to at this margin, before the entry."""
+        stop, goal = algo.get("stop_pct") or 0, targets(algo)[0]
+        parts = [f"stoploss about −₹{stop / 100 * margin:,.0f}" if stop else "",
+                 f"target about ₹{goal / 100 * margin:,.0f}" if goal else ""]
+        said = " and ".join(x for x in parts if x)
+        return (f"Capital deployed is the margin, about ₹{margin:,.0f} now" + (f": {said}" if said else "")
+                + ". The rupee amounts are fixed once every leg has filled, with the bought legs' actual fill prices.")
 
     @classmethod
-    def exit_checks(cls, algo: dict, legs: list[dict], rules_too: bool = True) -> list[str]:
+    def exit_checks(cls, algo: dict, legs: list[dict], rules_too: bool = True, capital: float | None = None) -> list[str]:
         """Plain warnings on how the exit rules meet at these leg prices (``price``, ``quantity``, ``mult``): a leg's
         own stoploss that comes before the maximum loss, a bought leg's rule that closes every leg, and a target the
         strategy can never reach (option selling makes at most what it can keep of the premium)."""
@@ -1110,16 +1136,19 @@ class FnoAlgoEngine:
                                 "first); the other side stays open.",
                         "hold": "A bought leg's own rule waits while it covers a sold leg; the maximum loss and the "
                                 "whole position's rules still close everything."}[choice])
-        if algo.get("rr"):
+        if algo.get("rr") or (on_capital(algo) and capital and algo.get("target_pct")):
             options = [{"type": g["type"], "strike": g["strike"], "action": g["action"], "price": g["price"],
                         "quantity": g["quantity"] * g.get("mult", 1), "expiry": g.get("expiry")} for g in legs]
             best = optstrat.expiry_max_profit(options)
             goal_pct, goal_rs = targets(algo)
             premium = abs(sum(-g["action"] * g["price"] * g["quantity"] * g.get("mult", 1) for g in legs
                               if g["type"] != "FUT"))
-            goal = goal_rs or goal_pct / 100 * premium
-            risk_rs = goal / algo["rr"] if algo["rr"] else 0
-            if best is not None and goal > best:
+            goal = goal_rs or goal_pct / 100 * (capital if on_capital(algo) and capital else premium)
+            risk_rs = goal / algo["rr"] if algo.get("rr") else 0
+            if best is not None and goal > best and not algo.get("rr"):
+                out.append(f"The target of ₹{goal:,.0f} ({goal_pct:g}% of ₹{capital:,.0f} capital) can never be "
+                           f"reached: at today's prices this strategy makes at most ₹{max(best, 0):,.0f}.")
+            elif best is not None and goal > best:
                 ratio = f"1:{best / risk_rs:.2f}" if risk_rs > 0 and best > 0 else "none"
                 out.append(f"The 1:{algo['rr']:g} target of ₹{goal:,.0f} can never be reached: at today's prices this "
                            f"strategy makes at most ₹{max(best, 0):,.0f} (best possible risk:reward {ratio}). Lower "
@@ -1582,10 +1611,13 @@ class FnoAlgoEngine:
             if not g.get("wait"):
                 g.setdefault("first", g["avg"])      # profit levels are measured from the first entry
         book.setdefault("net_open", round(self._net_entry(book), 2))   # the % stoploss and target are of this
+        if "capital" not in book:
+            book["capital"] = round(self._capital(book), 0)                # ...or of this, with pct_of capital
         self._log(algo, f"Entered: every leg filled. Premium {'received' if self._net_entry(book) > 0 else 'paid'} "
-                        f"₹{abs(self._net_entry(book)):,.0f}.")
-        if algo.get("rr") and algo["kind"] == "structure":
-            for warning in self.exit_checks(algo, [{**g, "price": g["avg"]} for g in book["legs"]], rules_too=False):
+                        f"₹{abs(self._net_entry(book)):,.0f}." + self._capital_words(algo))
+        if algo["kind"] == "structure" and (algo.get("rr") or (on_capital(algo) and algo.get("target_pct"))):
+            for warning in self.exit_checks(algo, [{**g, "price": g["avg"]} for g in book["legs"]], rules_too=False,
+                                            capital=book.get("capital")):
                 if "can never be reached" in warning:
                     self._log(algo, warning.replace("today's prices", "the entry prices"))
                     self.desk.notifier.notify(f"F&O algo “{algo['name']}”: target out of reach",
@@ -1596,8 +1628,11 @@ class FnoAlgoEngine:
     @staticmethod
     def _pct_base(algo: dict) -> float:
         """What an option strategy's % stoploss and target are of: the premium received or paid at the first entry,
-        or the margin when that is nil (as in the backtest)."""
+        or the margin when that is nil (as in the backtest); with ``pct_of`` capital, the capital the entry deployed
+        (``_capital``, fixed once every leg filled, plus adds)."""
         book = algo["book"]
+        if on_capital(algo):
+            return book.get("capital") or book.get("margin") or 0.0
         net = book.get("net_open")
         if net is None:
             net = FnoAlgoEngine._net_entry(book)
@@ -1645,11 +1680,33 @@ class FnoAlgoEngine:
                     return None
                 gross += (last - g["avg"]) * g["open_qty"] * g.get("mult", 1) * (1 if g["action"] > 0 else -1)
         share = gross / base * 100
+        of = f"capital ₹{base:,.0f}" if on_capital(algo) else "the premium"
         if stop and share <= -stop:
-            return f"stoploss: {share:+.1f}% of the premium (₹{gross:,.0f}) against {stop:g}%"
+            return f"stoploss: {share:+.1f}% of {of} (₹{gross:,.0f}) against {stop:g}%"
         if goal and share >= goal:
-            return f"target{rr_word(algo)}: {share:+.1f}% of the premium (₹{gross:,.0f})"
+            return f"target{rr_word(algo)}: {share:+.1f}% of {of} (₹{gross:,.0f})"
         return None
+
+    @staticmethod
+    def _capital(book: dict) -> float:
+        """The capital an entry deployed, worked out once every leg has filled: the margin blocked for the legs
+        (Zerodha's figure, or the desk's estimate, at the prices just before the orders) with each bought option's
+        premium moved from that price to its actual fill, so slippage counts."""
+        slip = sum((g["avg"] - g["ltp"]) * g["quantity"] * g.get("mult", 1) for g in book["legs"]
+                   if g["action"] > 0 and g["type"] != "FUT" and not g.get("wait") and g.get("ltp") and g.get("avg"))
+        return max((book.get("margin") or 0.0) + slip, 0.0)
+
+    @classmethod
+    def _capital_words(cls, algo: dict) -> str:
+        """The rupee stoploss and target that a % of capital comes to, for the log (empty when not on capital)."""
+        if not on_capital(algo) or not algo.get("book"):
+            return ""
+        base = cls._pct_base(algo)
+        stop, goal = algo.get("stop_pct") or 0, targets(algo)[0]
+        parts = [f"stoploss −₹{stop / 100 * base:,.0f} ({stop:g}%)" if stop else "",
+                 f"target ₹{goal / 100 * base:,.0f} ({goal:g}%)" if goal else ""]
+        parts = [x for x in parts if x]
+        return f" Capital deployed ₹{base:,.0f}" + (f": {', '.join(parts)}." if parts else ".")
 
     @staticmethod
     def _net_entry(book: dict) -> float:
@@ -2009,6 +2066,8 @@ class FnoAlgoEngine:
         adds = scalein.of(algo.get("adds"))
         # The loss the first entry planned: the larger of the maximum loss and the % stoploss's, as the backtest has it.
         book["floor"] = scalein.floor_after(max(algo["max_loss"], self.pct_risk(algo)), adds.stop_after)
+        if "capital" in book:            # after the floor: that is the first entry's planned loss
+            book["capital"] = round(book["capital"] + adding["margin"], 0)
         book.setdefault("adds", []).append({"time": self._now().strftime("%Y-%m-%d %H:%M"), "lots": adding["lots"],
                                             "why": adding["what"], **({"leg": adding["leg"]} if adding["leg"] else {})})
         floor = (f"closes if the P&L falls to −₹{-book['floor']:,.0f} (the maximum loss)" if book["floor"] < 0
