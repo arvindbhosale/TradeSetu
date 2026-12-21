@@ -119,3 +119,6 @@
 #simulator-root .sim-ctrl .legend { display: inline-flex; gap: 12px; }
 #simulator-root .sim-pos th button.sort { border: 0; background: none; padding: 0; color: inherit; font: inherit; cursor: pointer; }
 #simulator-root .sim-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-end; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+#simulator-root .sim-ivrisk { border: 1px solid var(--line); border-left: 3px solid var(--bad, #d64545); border-radius: 8px; padding: 8px 10px; margin: 4px 0 8px; }
+#simulator-root .sim-ivrisk-head { font-size: 12px; color: var(--text2); margin-bottom: 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+#simulator-root .sim-ivrisk-head select { font-size: 12px; padding: 2px 4px; }

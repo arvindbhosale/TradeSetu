@@ -76,13 +76,13 @@ function lastClose() {
   return `${ist.getFullYear()}-${pad(ist.getMonth() + 1)}-${pad(ist.getDate())}T15:29`;
 }
 
-const KEEP = ["underlying", "at", "expiry", "atm", "legs", "lotSize", "multiplier", "notes", "target", "targetFollows", "ivChange",
+const KEEP = ["underlying", "at", "expiry", "atm", "legs", "lotSize", "multiplier", "notes", "target", "targetFollows", "ivChange", "ivCrush",
   "mtmStep", "straddleStep", "wheelZoom", "showOi", "sortBy", "view"];
 
 const S = {
   root: /** @type {HTMLElement|null} */ (null), shown: false, busy: false, timer: 0, histTimer: 0,
   underlying: "NIFTY", at: "", expiry: "", atm: "spot", width: 15, legs: /** @type {any[]} */ ([]), lotSize: 0, multiplier: 1,
-  notes: "", target: "", targetFollows: true, ivChange: 0, spotRef: /** @type {number|null} */ (null),
+  notes: "", target: "", targetFollows: true, ivChange: 0, ivCrush: 4, spotRef: /** @type {number|null} */ (null),
   chain: /** @type {any} */ (null), result: /** @type {any} */ (null), mtm: /** @type {any} */ (null),
   view: "payoff", lower: "positions", hideChain: false, error: "", drawer: "", saved: /** @type {any[]} */ ([]),
   history: /** @type {any} */ (null), run: false, runStep: "+1m", exitPick: /** @type {Record<string, number>} */ ({}),
@@ -122,7 +122,7 @@ async function analyse() {
   if (!S.legs.length) { S.result = null; S.mtm = null; return; }
   const spotChange = S.spotRef == null || !S.chain ? 0 : S.spotRef - S.chain.spot;
   S.result = await api("/sim/analyse", { method: "POST", body: { underlying: S.underlying, at: S.at, legs: legsBody(), target_at: S.target,
-    iv_change: S.ivChange, spot_change: spotChange, lot_size: S.lotSize, multiplier: S.multiplier } });
+    iv_change: S.ivChange, spot_change: spotChange, lot_size: S.lotSize, multiplier: S.multiplier, iv_crush: S.ivCrush || 4 } });
   if (S.view === "mtm") await loadMtm();
 }
 
@@ -385,6 +385,19 @@ function rightPanel() {
     stat("Chance of profit", r.pop == null ? "—" : r.pop + "%"),
     stat(r.credit ? "Net credit" : "Net debit", rupees(Math.abs(r.net))),
     stat("Breakevens", r.breakevens.length ? r.breakevens.map((b) => nf0.format(b)).join(" – ") : "—")) : null;
+  const risk = r && r.iv_risk;
+  const crushPick = h("select", { "aria-label": "IV move to test", onchange: (e) => { S.ivCrush = Number(e.target.value); work(analyse); } },
+    ...[2, 4, 6, 8, 10].map((n) => h("option", { value: n, selected: (S.ivCrush || 4) === n || null }, `±${n} IV pts`)));
+  const ivRisk = !r || r.unlimited_loss ? null : risk && !risk.fixed && risk.worst != null
+    ? h("div", { class: "sim-ivrisk" },
+      h("div", { class: "sim-ivrisk-head" }, h("b", {}, "Max loss moves with IV"),
+        h("span", {}, ` Legs expiring ${risk.legs.join(", ")} still hold time value at the first expiry, priced at today's IV. Test: `), crushPick),
+      h("div", { class: "sim-stats" },
+        stat(`IV −${risk.crush_pts} pts (crush)`, rupees(risk.max_loss_iv_down), "", "down"),
+        stat(`IV +${risk.crush_pts} pts (spike)`, rupees(risk.max_loss_iv_up), "", "down"),
+        stat("Worst of these", rupees(risk.worst), pct(risk.worst_pct), "down"),
+        stat("Later legs lose all time value", rupees(risk.max_loss_no_time_value), "", "down")))
+    : r.max_loss != null ? h("p", { class: "hint" }, "Max loss is fixed: every leg expires on the same date, so IV cannot change it. It changes only if you add, exit or resize legs.") : null;
   const views = h("div", { class: "sim-tabs" },
     ...[["payoff", "Payoff"], ["mtm", "P&L over time"], ["straddle", "Rolling straddle"], ["oi", "OI by strike"]].map(([k, t]) => h("button", { type: "button", "aria-pressed": String(S.view === k),
       onclick: () => { S.view = k; if (k === "mtm") work(loadMtm); else if (k === "straddle") work(loadStraddle); else render(); } }, t)),
@@ -397,7 +410,8 @@ function rightPanel() {
   else body = S.view === "mtm" ? mtmChart() : [r.flat ? h("p", { class: "hint" }, r.legs.some((x) => x.entered)
     ? "These positions cancel each other (same option bought and sold), so the payoff is flat at the booked P&L."
     : "No position is open at this minute: your entries are later in the day. Step forward to see them.") : null, payoffBlock()];
-  return h("div", { class: "sim-panel" }, views, S.view === "straddle" || S.view === "oi" ? null : stats, body, r ? lowerBlock() : null);
+  return h("div", { class: "sim-panel" }, views, S.view === "straddle" || S.view === "oi" ? null : stats,
+    S.view === "straddle" || S.view === "oi" ? null : ivRisk, body, r ? lowerBlock() : null);
 }
 
 function payoffBlock() {
