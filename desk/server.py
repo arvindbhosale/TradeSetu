@@ -3477,7 +3477,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         return simulator.analyse(str(payload.get("underlying", "NIFTY")), payload.get("at"), payload.get("legs") or [],
                                  payload.get("target_at") or None, _number(payload, "iv_change", 0),
                                  _number(payload, "spot_change", 0), int(_number(payload, "lot_size", 0)) or None,
-                                 int(_number(payload, "multiplier", 1)))
+                                 int(_number(payload, "multiplier", 1)), iv_crush=_number(payload, "iv_crush", 4))
 
     @app.post("/api/sim/mtm")
     def sim_mtm(payload: dict):
