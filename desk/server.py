@@ -4357,6 +4357,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             k=int(_number(payload, "k", 2)), w=int(_number(payload, "w", 4)), expiry_kind=str(payload.get("expiry_kind", "weekly")),
             min_days=_number(payload, "min_days", 0 if minutes else 1), weekdays=tuple(weekdays),
             entry_time=times[0], exit_time=times[1], exit_days_before=int(_number(payload, "exit_days_before", 0)),
+            exit_weekday=_exit_weekday(payload) if mode == "positional" else None,
             leg_sl_pct=_number(payload, "leg_sl_pct", 0), stop_pct=_number(payload, "stop_pct", 0),
             target_pct=_number(payload, "target_pct", 0), pct_of=str(payload.get("pct_of") or "premium"), signal=signal, margin_pct=_number(payload, "margin_pct", 12),
             iv_scale=_number(payload, "iv_scale", 1.0), skew=_number(payload, "skew", 0.0),
@@ -5170,6 +5171,20 @@ def _scan_workers() -> int:
 
 
 FINER_DAYS_MAX = 60          # days of smaller candles a backtest loads to settle ambiguous candles
+
+
+def _exit_weekday(payload: dict) -> int | None:
+    """"Exit on" a weekday for positional option strategies: 0 (Monday) to 4 (Friday); blank or "expiry" for none."""
+    raw = payload.get("exit_weekday")
+    if raw in (None, "", "expiry"):
+        return None
+    try:
+        day = int(raw)
+    except (TypeError, ValueError):
+        raise ValueError("Exit day must be Monday to Friday, or blank for the expiry rule") from None
+    if not 0 <= day <= 4:
+        raise ValueError("Exit day must be Monday to Friday, or blank for the expiry rule")
+    return day
 
 
 def _number(payload: dict, key: str, default: float) -> float:

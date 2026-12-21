@@ -81,7 +81,8 @@ SETTING_WORDS = {
     "reentry_mode": ("Re-enter", "text"), "stop_after": ("Stoploss after a step", "text"),
     "entry_time": ("Entry time", "text"), "exit_time": ("Exit time", "text"), "weekdays": ("Enter on", "text"),
     "dte": ("Days to expiry at entry (0 = expiry day)", "text"), "min_days": ("Enter only if expiry is at least (days)", "num"),
-    "exit_days_before": ("Exit this many days before expiry", "num"), "skew": ("Volatility skew", "num"),
+    "exit_days_before": ("Exit this many days before expiry", "num"),
+    "exit_weekday": ("Exit on weekday (0 Monday to 4 Friday)", "num"), "skew": ("Volatility skew", "num"),
 }
 
 
