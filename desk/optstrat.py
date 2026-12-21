@@ -1664,9 +1664,8 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
         elif intraday:
             moment = stamp.time()
             if book is None and t_entry <= moment < t_exit and stamp.weekday() in weekdays and tried_day != days_index[i] \
-                    and dte_ok(stamp) and entry_ok(stamp, opens[i]):
-                if open_book(i, opens[i], stamp) is not False:
-                    tried_day = days_index[i]                   # one entry a day (a price hold tries again)
+                    and dte_ok(stamp) and entry_ok(stamp, opens[i]) and open_book(i, opens[i], stamp) is not False:
+                tried_day = days_index[i]                       # one entry a day (a price hold tries again)
             if book is not None:
                 if moment < t_exit:
                     timed_legs(i, stamp, after_stops=False)
