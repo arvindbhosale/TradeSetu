@@ -494,6 +494,7 @@
         <div class="row">
           <label>Maximum loss (₹) <input name="max_loss" type="number" min="0" step="500" value="5000"></label>
           <label>Target profit (₹, 0 for none) <input name="target" type="number" min="0" step="500" value="0"></label>
+          <label class="fno-structure">Stoploss and target % of <select name="pct_of"><option value="premium">Premium received or paid</option><option value="capital">Capital deployed (margin blocked)</option></select></label>
           <label>Stoploss, <span data-pct-of>% of premium</span> <input name="stop_pct" type="number" min="0" max="1000" step="5" value="0"></label>
           <label>Target, <span data-pct-of>% of premium</span> <input name="target_pct" type="number" min="0" max="100" step="5" value="0"></label>
           <label>Or risk:reward, 1 : <input name="rr" type="number" min="0" max="20" step="0.5" value="0"></label>
@@ -1010,8 +1011,9 @@
         <div class="row">
           <label>Stoploss (₹) <input name="stop_rs" type="number" min="0" step="500" value="0"></label>
           <label>Target (₹) <input name="target_rs" type="number" min="0" step="500" value="0"></label>
-          <label>Stoploss, % of premium received or paid <input name="stop_pct" type="number" min="0" max="1000" step="5" value="0"></label>
-          <label>Target, % of premium received or paid <input name="target_pct" type="number" min="0" max="100" step="5" value="0"></label>
+          <label>Stoploss and target % of <select name="pct_of"><option value="premium">Premium received or paid</option><option value="capital">Capital deployed (margin blocked)</option></select></label>
+          <label>Stoploss, <span data-pct-of>% of premium</span> <input name="stop_pct" type="number" min="0" max="1000" step="5" value="0"></label>
+          <label>Target, <span data-pct-of>% of premium</span> <input name="target_pct" type="number" min="0" max="100" step="5" value="0"></label>
           <label>Or risk:reward, 1 : <input name="rr" type="number" min="0" max="20" step="0.5" value="0"></label>
         </div>
         <p class="hint" data-rr-hint></p>

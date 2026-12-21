@@ -48,7 +48,10 @@ The whole position's stop and target (``stop_rs``, ``stop_pct``, ``target_rs``, 
 moved after adding) are watched inside each candle, as the live algo watches prices: the open legs are priced along
 the index's move from the open to the low and high (the model's move, anchored to each leg's price at the close) and
 the position closes where its profit first reaches the level, or at the open's prices when it opened past it. The
-target waits for the close while a profit step is still to come. After a stop or target, a signal position does not
+target waits for the close while a profit step is still to come. ``pct_of`` says what ``stop_pct`` and
+``target_pct`` are of: ``premium`` (received or paid at entry; the margin when that is nil) or ``capital`` (the
+margin the entry blocks at its fill prices, plus any adds' margin), as the F&O algo has them. After a stop or
+target, a signal position does not
 open again on the same candle (the algo takes no new entry that day).
 
 ``analyse`` works out one structure now, without a backtest: premiums, the
@@ -558,6 +561,9 @@ def _intrinsic(kind: str, strike: float, spot: float) -> float:
     return max(spot - strike, 0.0) if kind == "CE" else max(strike - spot, 0.0)
 
 
+PCT_OF = ("premium", "capital")    # what a whole position's % stoploss and target are of
+
+
 def estimate_margin(legs: list[dict], spot: float, qty: int, margin_pct: float) -> float:
     """About what a broker blocks for the position: see the module note.
 
@@ -718,7 +724,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                   risk_free_rate_pct: float = 6.5, leg_exits: ExitRules | None = None, leg_scope: str = "sold", history=None, legs=None,
                   stop_rs: float = 0.0, target_rs: float = 0.0, expiry_ahead: int = 0, steps: Steps = NO_STEPS,
                   adds: Adds = NO_ADDS, rr: float = 0.0, hedge_exit: str = "all", dte=(), lock: ProfitLock = NO_LOCK,
-                  entry_filter: EntryFilter = NO_FILTER) -> dict:
+                  entry_filter: EntryFilter = NO_FILTER, pct_of: str = "premium") -> dict:
     """Backtest one structure. ``leg_exits`` are each option leg's own exit rules (stoploss, target, trailing,
     stoploss to cost, re-entry; ``risk.ExitRules``, distances on the leg's premium) for the legs ``leg_scope``
     names: ``sold``, ``bought`` or ``all``. Without them ``leg_sl_pct`` is a % stoploss on each sold leg.
@@ -805,7 +811,11 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
     if leg_exits is None:
         leg_exits = ExitRules(unit="pct", stop_loss=leg_sl_pct)
     leg_exits.validate("Each leg")
-    for label, value, top in (("Leg stop", leg_sl_pct, 1000), ("Stop", stop_pct, 1000), ("Target", target_pct, 100),
+    if pct_of not in PCT_OF:
+        raise ValueError(f"pct_of must be one of {', '.join(PCT_OF)}")
+    on_capital = pct_of == "capital"
+    for label, value, top in (("Leg stop", leg_sl_pct, 1000), ("Stop", stop_pct, 100 if on_capital else 1000),
+                              ("Target", target_pct, 1000 if on_capital else 100),
                               ("Slippage", slippage_pct, 20), ("Margin", margin_pct, 100)):
         if not 0 <= value <= top:
             raise ValueError(f"{label} must be between 0 and {top}%")
@@ -1035,7 +1045,8 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                 "realised": 0.0, "stopped": 0, "reentries": 0, "spot": spot, "qty": qty, "lots": lots, "done": 0,
                 "partials": [], "bought": lots, "adds_done": 0, "adds": [], "floor": None, "peak": 0.0,
                 # the loss the first entry's whole-position stoploss planned, in rupees (0: none set)
-                "risk": max(stop_rs, stop_pct / 100 * (abs(net) or margin)) if (stop_rs or stop_pct) else 0.0}
+                "risk": max(stop_rs, stop_pct / 100 * (margin if on_capital else abs(net) or margin))
+                if (stop_rs or stop_pct) else 0.0}
 
     def settle_leg(g, price, size, side_fee=True, extra=0) -> float:
         """Close ``size`` (lots open × lot size) of a leg, and ``extra`` added to it alone, at ``price``; returns
@@ -1445,7 +1456,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
         whole_lock = lock.active and lock.per == "position"
         if book and (stop_pct or target_pct or stop_rs or target_rs or steps.active or book["floor"] is not None
                      or whole_lock):
-            base = abs(book["net_open"]) or book["margin"]
+            base = book["margin"] if on_capital else abs(book["net_open"]) or book["margin"]
             # Inside the candle: the stoploss always; the target once no profit step is left to take on the way up.
             why = path_exit(i, stamp, base, targets=book["done"] >= len(plan))
             if why:
@@ -1614,7 +1625,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                        "exchange": exchange, **_schedule_params(mode, *given_times, weekdays, dte, min_days,
                                                                 exit_days_before),
                        "margin_pct": margin_pct, "skew": skew, "lots": lots, "lot_size": lot_size, "k": k, "w": w, "expiry_kind": expiry_kind,
-                       "expiry_ahead": ahead, "leg_sl_pct": leg_sl_pct, "stop_pct": stop_pct, "target_pct": target_pct, "iv_scale": iv_scale,
+                       "expiry_ahead": ahead, "leg_sl_pct": leg_sl_pct, "stop_pct": stop_pct, "target_pct": target_pct, "pct_of": pct_of, "iv_scale": iv_scale,
                        "stop_rs": stop_rs, "target_rs": target_rs, "steps": steps.as_dict() if steps.active else None,
                        "adds": adds.as_dict() if adds.active else None,
                        "leg_exits": leg_exits.as_dict(), "leg_scope": leg_scope, "rr": rr or 0.0,
