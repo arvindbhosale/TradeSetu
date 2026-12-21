@@ -106,6 +106,7 @@ _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 MAX_AHEAD = 3                            # expiry_ahead: the nearest usable expiry (0) up to the fourth one (3)
 BIASES = ("bull", "bear")
 _ORDINAL = ("nearest", "second", "third", "fourth")
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday")
 MCX_LAST = "23:25"                       # MCX closes at 23:30 in the US summer (23:55 in winter): the latest exit time
 
 
@@ -281,12 +282,18 @@ class FnoAlgoEngine:
                 raise AlgoError(f"Entry and exit times must be between {first} and {last}, like 09:20.")
         times = [t.zfill(5) for t in times]
         night = str(raw.get("schedule") or "") == "overnight"
+        # Positional option strategies leave on a later day: the exit time is that day's, so it may be earlier in the
+        # day than the entry time (enter Tuesday 15:16, exit Friday 15:15).
+        multi_day = str(raw.get("schedule") or "") == "positional" and kind == "structure"
         if night and metal:
             raise AlgoError("Enter today, exit tomorrow is for index and stock F&O. MCX metals trade into the night.")
         if night:
             if not (first <= times[0] <= OVERNIGHT_LAST_ENTRY and first <= times[1] <= last):
                 raise AlgoError(f"The entry time must be between {first} and {OVERNIGHT_LAST_ENTRY}, and the next "
                                 f"day's exit time between {first} and {last}.")
+        elif multi_day:
+            if not (first <= times[0] <= last and first <= times[1] <= last):
+                raise AlgoError(f"The entry time and the exit day's exit time must each be between {first} and {last}.")
         elif not first <= times[0] < times[1] <= last:
             raise AlgoError(f"The entry time must be after {first} and before the exit time, which is at most {last}"
                             + (" (MCX closes at 23:30 while the US is on summer time)." if metal else "."))
@@ -443,6 +450,13 @@ class FnoAlgoEngine:
             raise AlgoError("Days to expiry is for scheduled entries (intraday, overnight, positional), not signals.")
         out["min_days"] = number("min_days", 0, 0, 30, "Minimum days to expiry")
         out["exit_days_before"] = number("exit_days_before", 0, 0, 10, "Exit days before expiry", True)
+        weekday = raw.get("exit_weekday")
+        if weekday in (None, "", "expiry"):
+            out["exit_weekday"] = None
+        else:
+            if out["schedule"] != "positional" or kind != "structure":
+                raise AlgoError("Exit on a weekday is for positional option strategies.")
+            out["exit_weekday"] = number("exit_weekday", 4, 0, 4, "Exit day (0 Monday to 4 Friday)", True)
         out["expiry_ahead"] = ahead if kind == "structure" else 0
         expiry = str(raw.get("expiry") or "").strip()
         if expiry:
@@ -511,7 +525,7 @@ class FnoAlgoEngine:
     # While legs are open, only these can change: they are read afresh on every check and touch no leg's state.
     OPEN_EDITABLE = ("max_loss", "target", "stop_pct", "target_pct", "pct_of", "rr", "hedge_exit", "limit_buffer_pct",
                      "max_spread_pct", "spread_cost_pct", "leg_exits", "leg_scope", "lock", "entry_filter",
-                     "steps", "adds")
+                     "steps", "adds", "exit_weekday")
     _DERIVED = ("exchange", "structure_name", "naked", "leg_sl_pct", "strategy_name", "legs_text", "leg_gaps")
 
     def update(self, algo_id: str, raw: dict) -> dict:
@@ -564,7 +578,11 @@ class FnoAlgoEngine:
     def _describe(self, algo: dict) -> str:
         what = algo["structure_name"] if algo["kind"] == "structure" else f"{algo['underlying']} futures {algo['direction']}"
         how = {"intraday": f"intraday {algo['entry_time']}-{algo['exit_time']}",
-               "positional": f"positional, out {algo['exit_days_before']} trading day(s) before expiry",
+               "positional": f"positional from {algo['entry_time']}, out "
+                             + (f"on {_WEEKDAYS[algo['exit_weekday']]} at {algo['exit_time']} (or "
+                                if algo.get("exit_weekday") is not None else "")
+                             + f"{algo['exit_days_before']} trading day(s) before expiry"
+                             + (")" if algo.get("exit_weekday") is not None else ""),
                "overnight": f"{'sell' if algo.get('direction') == 'short' else 'enter'} today at {algo['entry_time']}, "
                             f"exit next trading day at {algo['exit_time']}",
                "signal": f"on {algo.get('strategy_name')} signals"
@@ -994,6 +1012,7 @@ class FnoAlgoEngine:
             atm = min(strikes, key=lambda k: abs(k - spot))      # MCX strikes need not sit on multiples of the step
         by_key = {(c["strike"], c["type"], c["expiry"]): c for c in self._options(algo)}
         future = self._future(algo, after=near if metal else None) if any(s["type"] == "FUT" for s in specs) else None
+        picked = self._strikes_by_price(specs, dates, atm, step, by_key)
         legs = []
         for index, s in enumerate(specs):
             if s["type"] == "FUT":
@@ -1001,7 +1020,7 @@ class FnoAlgoEngine:
                     raise AlgoError(f"No {u} futures contract is loaded. Refresh the F&O contract list from Kite.")
                 contract, strike = future, None
             else:
-                strike = float(atm + s["n"] * step)
+                strike = picked.get(index, float(atm + s["n"] * step))
                 expiry = dates[s["series"]]
                 contract = by_key.get((strike, s["type"], expiry))
                 if contract is None:
@@ -1018,7 +1037,9 @@ class FnoAlgoEngine:
                          "open_qty": 0, "avg": 0.0, "realized": 0.0, "charges": 0.0, "pending": [], "tries": 0,
                          "closing": False, "stopped": False, "index": index,
                          **({k: v for k, v in (("at", s.get("at")), ("until", s.get("until")),
-                                               ("filled", s.get("filled"))) if v}),
+                                               ("filled", s.get("filled")), ("near_price", s.get("near_price")),
+                                               ("min_price", s.get("min_price")),
+                                               ("max_price", s.get("max_price"))) if v}),
                          **({"exits": optstrat.leg_settings(s)["exits"]} if s.get("rules") is not None else {})})
         prices = self._prices([g["instrument"] for g in legs])
         missing = [g["tradingsymbol"] for g in legs if not prices.get(g["instrument"])]
@@ -1030,6 +1051,10 @@ class FnoAlgoEngine:
             g["ltp"] = prices[g["instrument"]]
             q = quotes.get(g["instrument"])
             g["bid"], g["ask"] = (q["bid"], q["ask"]) if q else (None, None)
+            # A leg's entry price range is checked on the price it would trade at: the ask buying, the bid selling.
+            why = optstrat.price_blocks(g, (g["ask"] if g["action"] > 0 else g["bid"]) or g["ltp"])
+            if why and not (g.get("at") and self._now().strftime("%H:%M") < g["at"]):   # a later leg: at its time
+                g["price_held"] = why
         lot, factor = legs[0]["lot_size"], legs[0]["mult"]
         today = self._now().strftime("%Y-%m-%d")
         expiry_day = not metal and any(g["action"] < 0 and g["type"] != "FUT" and g["expiry"] == today for g in legs)
@@ -1040,8 +1065,32 @@ class FnoAlgoEngine:
         out = {"spot": spot, "atm": atm, "near": near, "far": far, "legs": legs, "margin": round(margin, 0), "quotes": quotes,
                "net_premium": round(net, 2), "expiry_day_margin": expiry_day, "margin_source": "estimate",
                "margin_estimate": round(margin, 0), "hedge_benefit": None, "margin_note": None}
-        if exact:
+        if exact and not any(g.get("price_held") for g in legs):    # a held entry asks Zerodha once it can enter
             out.update(self._zerodha_margin(algo, legs))
+        return out
+
+    def _strikes_by_price(self, specs: list[dict], dates: dict, atm: float, step: float, by_key: dict) -> dict:
+        """The strike of each leg picked by its price (``near_price``), by its index in ``specs``: the money or
+        out-of-the-money strike whose last price is nearest that price, from one price call for every candidate."""
+        wanted = [(index, s) for index, s in enumerate(specs) if s.get("near_price") and s["type"] != "FUT"]
+        if not wanted:
+            return {}
+        candidates: dict[int, list[tuple[int, str]]] = {}
+        for index, s in wanted:
+            rows = []
+            for n in optstrat.premium_offsets(s["type"]):
+                c = by_key.get((float(atm + n * step), s["type"], dates[s["series"]]))
+                if c is not None:
+                    rows.append((n, f"{c['exchange']}:{c['tradingsymbol']}"))
+            candidates[index] = rows
+        prices = self._prices(sorted({name for rows in candidates.values() for _, name in rows}))
+        out = {}
+        for index, s in wanted:
+            n = optstrat.nearest_price([(n, prices.get(name)) for n, name in candidates[index]], s["near_price"])
+            if n is None:
+                raise AlgoError(f"No prices for the {s['type']} strikes of the leg picked by its price "
+                                f"(nearest ₹{s['near_price']:g}). {self._price_error or 'Trying again'}.")
+            out[index] = float(atm + n * step)
         return out
 
     def _zerodha_margin(self, algo: dict, legs: list[dict]) -> dict:
@@ -1088,6 +1137,7 @@ class FnoAlgoEngine:
                 "warnings": list(algo.get("leg_gaps") or []) + [w for w in [self.window_warning(algo)] if w]
                 + [f"Entry would be held now: {p}." for p in self.entry_problems(algo, plan)]
                 + ([f"Entry would wait now: {held}."] if held else [])
+                + [f"Entry would wait now: {g['price_held']}." for g in plan["legs"] if g.get("price_held")]
                 + self.exit_checks(algo, [{**g, "price": g["ltp"]} for g in plan["legs"] if g.get("ltp")],
                                    capital=plan["margin"]),
                 "notes": ["Bought legs are sent first; sold legs only after every bought leg has filled.",
@@ -1310,11 +1360,11 @@ class FnoAlgoEngine:
 
     def window_warning(self, algo: dict) -> str | None:
         """A warning when Settings' trade window would hold an entry back: the entry time of enter today, exit
-        tomorrow, or a leg's own entry time."""
+        tomorrow or a positional algo, or a leg's own entry time."""
         cfg = self.desk.settings.all()
         if self._metal(algo) or not cfg.get("enforce_trade_window"):
             return None
-        times = [algo["entry_time"]] if overnight(algo) else []
+        times = [algo["entry_time"]] if overnight(algo) or algo.get("schedule") == "positional" else []
         times += [g["entry_time"] for g in algo.get("legs") or [] if g.get("entry_time")]
         outside = sorted({t for t in times if not cfg["trade_start"] <= t < cfg["trade_end"]})
         if not outside:
@@ -1324,8 +1374,23 @@ class FnoAlgoEngine:
 
     @staticmethod
     def entry_until(algo: dict) -> str:
-        """The time new entries stop: the exit time, or for enter today, exit tomorrow the last entry time."""
-        return OVERNIGHT_LAST_ENTRY if overnight(algo) else algo["exit_time"]
+        """The time new entries stop: the exit time; for enter today, exit tomorrow the last entry time; for a
+        positional algo whose exit time is not after its entry time (it leaves on a later day), the close."""
+        if overnight(algo):
+            return OVERNIGHT_LAST_ENTRY
+        if algo.get("schedule") == "positional" and algo["exit_time"] <= algo["entry_time"]:
+            return MCX_LAST if algo.get("underlying") in mcx.METALS else "15:29"
+        return algo["exit_time"]
+
+    def exit_day(self, algo: dict, book: dict) -> str | None:
+        """The day a positional algo with an exit weekday leaves on (YYYY-MM-DD), from the day its position opened;
+        None without an exit weekday."""
+        weekday = algo.get("exit_weekday")
+        if weekday is None or algo.get("schedule") != "positional" or not book.get("day"):
+            return None
+        opened = datetime.strptime(book["day"], "%Y-%m-%d").date()
+        return optstrat.exit_day(opened, int(weekday), lambda d: market.is_trading_day(
+            datetime(d.year, d.month, d.day, 12, tzinfo=market.IST))).isoformat()
 
     def _wanted(self, algo: dict, force: bool) -> int:
         """+1 (or -1 for a short future) when the algo should open now, else 0."""
@@ -1500,6 +1565,14 @@ class FnoAlgoEngine:
                 algo["last_entry_day"] = today
                 self._log(algo, str(exc))
             return "Running: no entry today, chosen expiry inside the exit rule", True
+        held = [g["price_held"] for g in plan["legs"] if g.get("price_held")]
+        if held:
+            # A leg outside its entry prices: the entry waits, checked again each round up to the entry window's end.
+            today = self._now().strftime("%Y-%m-%d")
+            if algo.get("price_held_day") != today:
+                algo["price_held_day"] = today
+                self._log(algo, f"Entry waiting: {'; '.join(held)}. Checking again until {self.entry_until(algo)}.")
+            return f"Running: entry waiting, {held[0]}", True
         problems = self.entry_problems(algo, plan)
         if problems:
             return self._wait_for_prices(algo, problems)
@@ -1750,6 +1823,11 @@ class FnoAlgoEngine:
                 why = (f"next-day exit at {algo['exit_time']}" if not late else
                        f"held since {book['day']}: the desk was not running at the next day's exit time")
                 return self._begin_close(algo, why, block=False)
+        leave = self.exit_day(algo, book)
+        if leave and (today > leave or (today == leave and now.strftime("%H:%M") >= algo["exit_time"])):
+            return self._begin_close(algo, f"exit day: {_WEEKDAYS[algo['exit_weekday']]} {algo['exit_time']}"
+                                     + ("" if today == leave else f" (due {leave}; the desk was not running then)"),
+                                     block=True)
         rules = entryfilter.from_saved(algo.get("entry_filter"))
         if rules.vix_exit:
             vix = self._vix()
@@ -2203,6 +2281,11 @@ class FnoAlgoEngine:
                 fresh = self.plan(algo, book["direction"])["legs"][g["index"]]
             except (AlgoError, IndexError, KeyError) as exc:
                 return self._begin_close(algo, f"the leg due at {g['at']} cannot be priced now ({exc})", block=True)
+            if fresh.get("price_held"):
+                if g.get("price_noted") != fresh["price_held"][:40]:
+                    g["price_noted"] = fresh["price_held"][:40]
+                    self._log(algo, f"The {g['type']} leg due at {g['at']} waits: {fresh['price_held']}.")
+                continue                            # outside its entry prices: it waits, up to its own exit time
             for key in ("mult", "exchange", "tradingsymbol", "instrument", "strike", "expiry", "lot_size", "freeze",
                         "tick"):
                 if key in fresh:

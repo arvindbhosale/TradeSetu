@@ -1100,7 +1100,7 @@
       } else if (kind === "structure") {
         await api("/fno-algos", { method: "POST", body: { name, kind: "structure", structure: body.structure, underlying: body.underlying,
           expiry_kind: body.expiry_kind, ...readExpiryPick($("#bt-deploy-expiry")), schedule: body.mode, entry_time: body.entry_time, exit_time: body.exit_time,
-          exit_days_before: body.exit_days_before, min_days: body.min_days, strategy: body.strategy, weekdays: body.weekdays, dte: body.dte || [], k: body.k, w: body.w,
+          exit_days_before: body.exit_days_before, exit_weekday: body.exit_weekday ?? null, min_days: body.min_days, strategy: body.strategy, weekdays: body.weekdays, dte: body.dte || [], k: body.k, w: body.w,
           legs: body.legs, lots: body.lots, leg_exits: body.leg_exits, leg_scope: body.leg_scope, hedge_exit: body.hedge_exit || "all", max_loss: maxLoss, target: Number(body.target_rs || 0),
           stop_pct: Number(body.stop_pct || 0), target_pct: Number(body.target_pct || 0), pct_of: body.pct_of || "premium", rr: Number(body.rr || 0), margin_pct: body.margin_pct, mode, steps: body.steps, adds: body.adds, lock: body.lock || null, entry_filter: body.entry_filter || null } });
         made.push(name); await refreshFnoAlgos();
@@ -2053,6 +2053,7 @@
       .forEach((key) => { if (a[key] != null && form.elements[key]) form.elements[key].value = a[key]; });
     form.elements.rr.value = a.rr || 0;
     form.elements.hedge_exit.value = a.hedge_exit || "all";
+    form.elements.exit_weekday.value = a.exit_weekday == null ? "" : String(a.exit_weekday);
     $$("input[name=fwd]", form).forEach((c) => { c.checked = (a.weekdays || []).includes(Number(c.value)); });
     $$("input[name=fdte]", form).forEach((c) => { c.checked = !(a.dte || []).length || a.dte.includes(Number(c.value)); });
     $("#fno-exits").load(a.leg_exits || { unit: "pct", stop_loss: a.leg_sl_pct || 0 });
@@ -2874,6 +2875,7 @@
       interval: form.kind.value === "structure" && form.schedule.value === "signal" ? form.interval.value : "1d",
       ...(form.kind.value === "structure" && form.schedule.value === "signal" ? { trade_type: form.trade_type.value } : {}), entry_time: form.entry_time.value, exit_time: form.exit_time.value,
       exit_days_before: num("exit_days_before"), min_days: num("min_days"), strategy: form.strategy.value, strategy_params: params,
+      exit_weekday: form.kind.value === "structure" && form.schedule.value === "positional" && form.exit_weekday.value !== "" ? Number(form.exit_weekday.value) : null,
       weekdays: $$("input[name=fwd]", form).filter((c) => c.checked).map((c) => Number(c.value)),
       dte: form.kind.value === "structure" ? dteOf(form, "fdte") : [],
       lock: lockOf(form), k: num("k"), w: num("w"), lots: num("lots"), leg_exits: legExitsOf(form, "fno-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, max_loss: num("max_loss"), target: num("target"),
@@ -2918,7 +2920,7 @@
           || (o.value === "overnight" && metal);
       });
       const schedule = form.schedule.value, night = schedule === "overnight";
-      $("#fno-exit-label").textContent = night ? "Exit next trading day at" : "Exit time";
+      $("#fno-exit-label").textContent = night ? "Exit next trading day at" : schedule === "positional" ? "Exit time (on the exit day)" : "Exit time";
       [...form.direction.options].forEach((o) => {
         o.textContent = { long: night ? "Buy today, sell tomorrow" : "Buy only", short: night ? "Sell today, buy tomorrow" : "Sell only", both: "Buy and sell" }[o.value];
         o.disabled = night && o.value === "both";
@@ -3088,7 +3090,7 @@
     host.replaceChildren(...notes, ...data.algos.map((a) => {
       const act = (label, action, cls) => h("button", { class: cls || null, type: "button", text: label, onclick: (e) => fnoAction(a, action, e.target) });
       const blocked = /^Blocked/.test(a.status), book = a.book;
-      const how = { overnight: `${a.kind === "futures" && a.direction === "short" ? "sell" : "enter"} today at ${a.entry_time}, exit next trading day at ${a.exit_time}`, intraday: `intraday ${a.entry_time}–${a.exit_time}`, positional: `positional from ${a.entry_time}, out ${a.exit_days_before} trading day(s) before expiry at ${a.exit_time}`, signal: `on ${a.strategy_name} (day candles), read at ${a.entry_time}` }[a.schedule];
+      const how = { overnight: `${a.kind === "futures" && a.direction === "short" ? "sell" : "enter"} today at ${a.entry_time}, exit next trading day at ${a.exit_time}`, intraday: `intraday ${a.entry_time}–${a.exit_time}`, positional: a.exit_weekday != null ? `positional from ${a.entry_time}, out on ${["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"][a.exit_weekday]} at ${a.exit_time} (or ${a.exit_days_before} trading day(s) before expiry)` : `positional from ${a.entry_time}, out ${a.exit_days_before} trading day(s) before expiry at ${a.exit_time}`, signal: `on ${a.strategy_name} (day candles), read at ${a.entry_time}` }[a.schedule];
       const risk = [a.max_loss ? `maximum loss ${rupees(a.max_loss)}` : "no maximum loss", a.target ? `target ${rupees(a.target)}` : null,
         a.leg_exits_text ? `each ${a.leg_scope === "all" ? "" : a.leg_scope + " "}leg: ${a.leg_exits_text}` : null,
         a.entry_filter_text || null].filter(Boolean).join(" · ");
@@ -5092,7 +5094,7 @@
   // A leg's strike in words, counted from the money: ATM, ATM+2, ATM−3.
   function strikeWords(n) { return !n ? "ATM" : `ATM${n > 0 ? "+" : "−"}${Math.abs(n)}`; }
   function legsWords(legs) {
-    return legs.map((g) => `${g.side === "BUY" ? "Buy" : "Sell"} ${g.lots > 1 ? g.lots + "× " : ""}${g.type === "FUT" ? "Futures" : `${strikeWords(g.strikes)} ${g.type}`}${g.expiry && g.expiry !== "near" && g.type !== "FUT" ? ` (${seriesWord(g.expiry).toLowerCase()})` : ""}${g.entry_time || g.exit_time ? ` ${g.entry_time || "start"}-${g.exit_time || "end"}` : ""}${g.exits ? " (own stoploss)" : ""}`).join(", ");
+    return legs.map((g) => `${g.side === "BUY" ? "Buy" : "Sell"} ${g.lots > 1 ? g.lots + "× " : ""}${g.type === "FUT" ? "Futures" : g.premium ? `${g.type} priced ~₹${g.premium}` : `${strikeWords(g.strikes)} ${g.type}`}${g.expiry && g.expiry !== "near" && g.type !== "FUT" ? ` (${seriesWord(g.expiry).toLowerCase()})` : ""}${g.entry_time || g.exit_time ? ` ${g.entry_time || "start"}-${g.exit_time || "end"}` : ""}${g.exits ? " (own stoploss)" : ""}`).join(", ");
   }
   // Option strategy picker: presets grouped by market view, then "Your own strategy".
   function structureOptions(select, list) {
@@ -5123,15 +5125,20 @@
         h("label", {}, "Stoploss in ", select("leg_unit", x.unit || "pct", [["points", "₹ on the option price"], ["pct", "% of the entry price"]])),
         box("leg_sl", "Stoploss", num(x.stop_loss)), box("leg_tg", "Target", num(x.target)),
         box("leg_tr_every", "Trailing stoploss: each move of", num(x.trail_every)), box("leg_tr_by", "Move stoploss by", num(x.trail_by))),
+        h("div", { class: "row leg-more-row" },
+          box("leg_premium", "Pick the strike priced nearest ₹", num(leg.premium), "e.g. 50"),
+          box("leg_pmin", "Enter only if its price is at least ₹", num(leg.price_min)),
+          box("leg_pmax", "and at most ₹", num(leg.price_max))),
+        h("p", { class: "hint", text: "Prices: with a price to pick by, the leg takes the strike (at the money or out of the money) whose price is nearest it, and the strike chosen above is not used. With a price range, the entry waits while this leg's price (ask to buy, bid to sell) is outside it, and is tried again until the entry window ends; a leg with its own later entry time waits for its range up to its exit time." }),
         h("p", { class: "hint", text: "Blank: the strategy's entry and exit time, and the exit rules for every leg. A leg's own times replace the strategy's for that leg, earlier or later; when every leg has its own, the strategy's times are not used. Intraday only, 09:15-15:29. A hedge that enters after, or leaves before, the sell it covers is allowed with a warning: the sell is uncovered then, and live it needs Allow naked F&O shorts." })));
     };
-    const hasMore = (leg) => !!(leg.entry_time || leg.exit_time || leg.exits);
+    const hasMore = (leg) => !!(leg.entry_time || leg.exit_time || leg.exits || leg.premium || leg.price_min || leg.price_max);
     const legRow = (leg) => {
       const lo = Math.min(-40, leg.strikes), hi = Math.max(40, leg.strikes), strikes = [];
       for (let n = hi; n >= lo; n -= 1) strikes.push([n, strikeText(n)]);
       const more = moreRow(leg);
       more.hidden = !hasMore(leg);
-      const toggle = h("button", { type: "button", text: hasMore(leg) ? "Leg settings ✓" : "Leg settings", title: "This leg's own entry and exit time, stoploss, target and trailing stoploss",
+      const toggle = h("button", { type: "button", text: hasMore(leg) ? "Leg settings ✓" : "Leg settings", title: "This leg's own entry and exit time, strike by price, entry price range, stoploss, target and trailing stoploss",
         onclick: () => { more.hidden = !more.hidden; } });
       const row = h("tr", { class: "leg-main" },
         h("td", {}, select("leg_side", leg.side, [["BUY", "Buy"], ["SELL", "Sell"]])),
@@ -5158,6 +5165,9 @@
       const out = {};
       if (val("leg_at")) out.entry_time = val("leg_at");
       if (val("leg_until")) out.exit_time = val("leg_until");
+      if (n("leg_premium")) out.premium = n("leg_premium");
+      if (n("leg_pmin")) out.price_min = n("leg_pmin");
+      if (n("leg_pmax")) out.price_max = n("leg_pmax");
       if (n("leg_sl") || n("leg_tg") || n("leg_tr_every") || n("leg_tr_by")) {
         out.exits = { unit: $("select[name=leg_unit]", more).value, stop_loss: n("leg_sl"), target: n("leg_tg"), trail_every: n("leg_tr_every"), trail_by: n("leg_tr_by") };
       }
@@ -5292,6 +5302,7 @@
       const minutes = mode === "intraday" || mode === "overnight";      // both run on intraday candles
       $$(".sbt-intraday", form).forEach((el) => { el.hidden = !minutes; });
       $$(".sbt-daily", form).forEach((el) => { el.hidden = minutes; });
+      $$(".sbt-positional", form).forEach((el) => { el.hidden = mode !== "positional"; });
       $("#sbt-exit-label").textContent = mode === "overnight" ? "Exit next trading day at" : "Exit time";
       if (mode === "overnight" && form.dataset.night !== "1") { form.entry_time.value = "15:15"; form.exit_time.value = "09:30"; }
       if (mode !== "overnight" && form.dataset.night === "1") { form.entry_time.value = "09:20"; form.exit_time.value = "15:15"; }
@@ -5325,6 +5336,7 @@
       const body = { structure: form.structure.value, underlying: form.underlying.value, mode: form.mode.value, start: form.start.value, end: form.end.value,
         expiry_kind: form.expiry_kind.value, expiry_ahead: Number(form.expiry_ahead.value || 0), interval: form.interval.value, entry_time: form.entry_time.value, exit_time: form.exit_time.value,
         min_days: num("min_days"), exit_days_before: num("exit_days_before"), strategy: form.strategy.value, weekdays, dte,
+        exit_weekday: form.mode.value === "positional" && form.exit_weekday.value !== "" ? Number(form.exit_weekday.value) : null,
         k: num("k"), w: num("w"), legs: ownLegs(), leg_exits: legExitsOf(form, "sbt-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, stop_pct: num("stop_pct"), target_pct: num("target_pct"), pct_of: form.pct_of.value,
         stop_rs: num("stop_rs"), target_rs: num("target_rs"), ...rrFields(form, ["target_pct", "target_rs"]), lots: num("lots"), lock: lockOf(form),
         margin_pct: num("margin_pct"), iv_scale: num("iv_scale"), skew: num("skew"), slippage_pct: num("slippage_pct"), slippage_pts: num("slippage_pts"), capital: num("capital"),
