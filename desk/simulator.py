@@ -1077,7 +1077,7 @@ class Simulator:
         return out
 
     def analyse(self, underlying: str, at, legs, target_at=None, iv_change: float = 0.0, spot_change: float = 0.0,
-                lot_size: int | None = None, multiplier: int = 1, points: int = 241) -> dict:
+                lot_size: int | None = None, multiplier: int = 1, points: int = 241, iv_crush: float = 4.0) -> dict:
         underlying = underlying.upper()
         if underlying not in SPOT:
             raise ValueError(f"underlying must be one of {', '.join(SPOT)}")
@@ -1111,22 +1111,22 @@ class Simulator:
             atm_vol = nearest["iv"]
         atm_vol = atm_vol or fallback
 
-        def vol_of(g):
-            return max((g["iv"] or fallback) + dvol, 0.01)
+        def vol_of(g, extra: float = 0.0):
+            return max((g["iv"] or fallback) + dvol + extra, 0.01)
 
-        def worth(g, s, when: pd.Timestamp | None, at_near: bool) -> float:
+        def worth(g, s, when: pd.Timestamp | None, at_near: bool, extra: float | None = 0.0) -> float:
             if g["kind"] == "FUT":
                 # The futures' own premium over the index (its basis) at the chosen minute decays to nothing at expiry.
                 years = max(g["years"] - t_near, 0.0) if at_near else _years(when, g["expiry"])
                 basis = g["ltp"] - spot * math.exp(RATE * g["years"])
                 return s * math.exp(RATE * years) + basis * (years / g["years"] if g["years"] > 0 else 0.0)
             years = max(g["years"] - t_near, 0.0) if at_near else _years(when, g["expiry"])
-            if years <= 0:
+            if years <= 0 or extra is None:      # expired, or "no time value left": intrinsic only
                 return max(s - g["strike"], 0.0) if g["kind"] == "CE" else max(g["strike"] - s, 0.0)
-            return bs_price(s, g["strike"], years, vol_of(g), g["kind"])
+            return bs_price(s, g["strike"], years, vol_of(g, extra), g["kind"])
 
-        def pnl(s: float, when, at_near: bool) -> float:
-            return realised + sum(g["sign"] * (worth(g, s, when, at_near) - g["entry"]) * g["open"] * unit for g in live)
+        def pnl(s: float, when, at_near: bool, extra: float | None = 0.0) -> float:
+            return realised + sum(g["sign"] * (worth(g, s, when, at_near, extra) - g["entry"]) * g["open"] * unit for g in live)
 
         strikes = sorted({g["strike"] for g in live if g["kind"] != "FUT"})
         horizon = max(t_near, 1 / 365)
@@ -1147,6 +1147,23 @@ class Simulator:
             finite = expiry_curve + [pnl(0.01, None, True), pnl(far_up, None, True)]
             max_profit = None if unlimited_profit else max(finite)
             max_loss = None if unlimited_loss else min(finite)
+        # Max loss is fixed only when nothing outlives the first expiry. Legs that do (a calendar, a diagonal) are
+        # still worth time value on that day, priced at today's IV, so the floor moves with IV. Stress it.
+        crush = min(max(float(iv_crush or 0), 0.0), 30.0)
+        outlives = [g for g in open_options if g["expiry"] > near] if near else []
+        iv_risk = {"fixed": not outlives, "crush_pts": crush}
+        if outlives and max_loss is not None:
+            extremes = [0.01, high * 4]
+
+            def floor(extra: float | None) -> float:
+                return min(pnl(s, None, True, extra) for s in grid + extremes)
+
+            down, up = (floor(-crush / 100), floor(crush / 100)) if crush else (max_loss, max_loss)
+            no_time = floor(None)                  # the later legs keep only their intrinsic value
+            worst = min(max_loss, down, up)
+            iv_risk.update(max_loss_iv_down=round(down, 2), max_loss_iv_up=round(up, 2),
+                           max_loss_no_time_value=round(no_time, 2), worst=round(worst, 2),
+                           legs=sorted({g["expiry"].isoformat() for g in outlives}))
         pop = None
         if live and t_near > 0 and not flat:
             sd = atm_vol * math.sqrt(t_near)
@@ -1190,6 +1207,9 @@ class Simulator:
         rr = None
         if flat:
             max_profit = max_loss = None
+            iv_risk = {"fixed": iv_risk["fixed"], "crush_pts": crush}
+        if "worst" in iv_risk:                     # same base as Max loss %, so the two percentages compare
+            iv_risk["worst_pct"] = round(iv_risk["worst"] / invested * 100, 1)
         if max_profit is not None and max_loss is not None and max_loss < 0:
             rr = round(max_profit / -max_loss, 2)
         legs_out = []
@@ -1232,6 +1252,7 @@ class Simulator:
             "legs": legs_out, "greeks": {"legs": greeks_legs, "total": {k: round(v, 2) for k, v in totals.items()}},
             "target_table": table,
             "model_legs": sum(1 for g in valued if g["src"] == "model"),
+            "iv_risk": iv_risk,
         }
 
     def mtm(self, underlying: str, at, legs, lot_size: int | None = None, multiplier: int = 1, points: int = 150,

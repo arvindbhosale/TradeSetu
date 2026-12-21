@@ -287,3 +287,31 @@ def test_api(tmp_path):
         assert client.delete(f"/api/sim/saved/{saved['id']}").status_code == 200
         assert client.post("/api/sim/history/import", json={"underlyings": ["SENSEX"], "years": [2021]}).status_code == 400
         assert client.get("/api/sim/history").json()["stored"]["NIFTY"]["days"] == 1
+
+
+def test_max_loss_is_fixed_for_one_expiry_and_stressed_for_a_calendar(sim):
+    spread = [{**legs()[0], "id": "a", "side": "B", "strike": 26000},
+              {**legs()[0], "id": "b", "side": "S", "strike": 26200, "entry": 30.0}]
+    one = sim.analyse("NIFTY", "2026-01-07T10:16", spread, lot_size=65)
+    assert one["iv_risk"]["fixed"] and "worst" not in one["iv_risk"]
+    assert one["max_loss"] == sim.analyse("NIFTY", "2026-01-07T10:16", spread, lot_size=65, iv_change=-4)["max_loss"]
+    # Sell this week's put, buy next month's puts and a call (the shape of a put calendar with a call on top): the
+    # later legs still hold time value at the first expiry, so its floor sits between the strikes and moves with IV.
+    # (A plain same-strike calendar loses its whole debit far from the strike whatever IV does.)
+    calendar = [{**legs()[0], "id": "s", "side": "S", "kind": "PE", "strike": 26000, "entry": 120.0, "lots": 3},
+                {**legs()[0], "id": "l", "side": "B", "kind": "PE", "strike": 26000, "entry": 330.0, "expiry": "2026-02-24", "lots": 4},
+                {**legs()[0], "id": "c", "side": "B", "kind": "CE", "strike": 26000, "entry": 400.0, "expiry": "2026-02-24", "lots": 1}]
+    r = sim.analyse("NIFTY", "2026-01-07T10:16", calendar, lot_size=65, iv_crush=4)
+    risk = r["iv_risk"]
+    assert not risk["fixed"] and risk["legs"] == ["2026-02-24"] and risk["crush_pts"] == 4
+    # A long-vega calendar loses more when IV falls, less when it rises, and most when the long leg keeps no time value.
+    assert risk["max_loss_iv_down"] < r["max_loss"] < risk["max_loss_iv_up"]
+    assert risk["max_loss_no_time_value"] < risk["max_loss_iv_down"]
+    assert risk["worst"] == min(r["max_loss"], risk["max_loss_iv_down"], risk["max_loss_iv_up"])
+    # The worst figure's % is on the same base as Max loss %.
+    assert risk["worst_pct"] == pytest.approx(r["max_loss_pct"] * risk["worst"] / r["max_loss"], abs=0.2)
+    # The same as moving IV by hand: a 4-point crush matches the floor with "Change IV" at −4.
+    by_hand = sim.analyse("NIFTY", "2026-01-07T10:16", calendar, lot_size=65, iv_change=-4)
+    assert by_hand["max_loss"] == pytest.approx(risk["max_loss_iv_down"], abs=1)
+    bigger = sim.analyse("NIFTY", "2026-01-07T10:16", calendar, lot_size=65, iv_crush=8)["iv_risk"]
+    assert bigger["max_loss_iv_down"] < risk["max_loss_iv_down"]
