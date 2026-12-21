@@ -315,3 +315,27 @@ def test_max_loss_is_fixed_for_one_expiry_and_stressed_for_a_calendar(sim):
     assert by_hand["max_loss"] == pytest.approx(risk["max_loss_iv_down"], abs=1)
     bigger = sim.analyse("NIFTY", "2026-01-07T10:16", calendar, lot_size=65, iv_crush=8)["iv_risk"]
     assert bigger["max_loss_iv_down"] < risk["max_loss_iv_down"]
+
+
+def test_percentages_use_margin_and_max_profit_at_zero_is_marked(sim):
+    # Sell 1 near put, buy 2 lower puts a month out at about the same money: a few rupees net. The % used to be of
+    # that net, so P&L showed thousands of %. It is now of the margin (at least what was paid).
+    ratio = [{**legs()[0], "id": "s", "side": "S", "kind": "PE", "strike": 26000, "entry": 52.0, "lots": 1},
+             {**legs()[0], "id": "b", "side": "B", "kind": "PE", "strike": 25300, "entry": 26.0, "lots": 2, "expiry": "2026-02-24"}]
+    r = sim.analyse("NIFTY", "2026-01-07T10:16", ratio, lot_size=65)
+    assert r["pct_base"] == "margin" and r["invested"] == max(r["margin"], abs(r["net"])) > 1000
+    assert r["pnl_pct"] == pytest.approx(r["pnl"] / r["invested"] * 100, abs=0.01)
+    assert r["max_loss_pct"] == pytest.approx(r["max_loss"] / r["invested"] * 100, abs=0.1)
+    # One extra bought put: the profit grows until the index reaches zero. Real, but marked; risk:reward uses the
+    # best result within ±3 standard deviations instead.
+    assert r["max_profit_at"] == "zero" and r["max_profit"] > 10 * r["max_profit_likely"]
+    lo, hi = r["likely_range"]
+    assert lo < r["spot"] < hi and hi / r["spot"] >= 1.03
+    assert r["rr"] == pytest.approx(max(r["max_profit_likely"], 0) / -r["max_loss"], abs=0.01)
+    # Buy-only: the % is of what was paid; a same-expiry spread's max profit is inside the chart, so not marked.
+    bought = sim.analyse("NIFTY", "2026-01-07T10:16", legs(), lot_size=65)
+    assert bought["pct_base"] == "paid" and bought["invested"] == pytest.approx(abs(bought["net"]))
+    spread = [{**legs()[0], "id": "a", "side": "B", "strike": 26000, "lots": 1},
+              {**legs()[0], "id": "b", "side": "S", "strike": 26200, "entry": 30.0, "lots": 1}]
+    sp = sim.analyse("NIFTY", "2026-01-07T10:16", spread, lot_size=65)
+    assert sp["max_profit_at"] is None and sp["rr"] == pytest.approx(sp["max_profit"] / -sp["max_loss"], abs=0.01)
