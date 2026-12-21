@@ -98,6 +98,7 @@ from .fno import BSE_INDICES, Derivatives, exchange_of
 from .fnoalgo import FnoAlgoEngine, arm_phrase as fno_arm_phrase
 from .forexpaper import ForexPaper
 from .fundamentals import LABELS as FUNDAMENTAL_LABELS, Fundamentals
+from .indexflow import IndexFlow, Weights, workbook as indexflow_workbook
 from .indices import Indices
 from .kite import KiteError, KiteMCP
 from .kiteconnect import kite_entry, request_token_from
@@ -325,6 +326,12 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     # Order flow (estimate): records the futures in its list from the stream while the market is open.
     order_flow = OrderFlow(stream, derivatives, desk.ledger.path.parent / "orderflow")
     algos.extra_ticks.append(order_flow.tick)
+    # Index stocks flow: records every Nifty 50 / Sensex stock, the index and its future while the market is open.
+    index_weights = Weights(desk.ledger.path.parent / "indexflow" / "weights.json",
+                            nse=financials.client if fetch is None else None,
+                            bse_members=lambda: [r["symbol"] for r in indices.constituents("bsesensex")])
+    index_flow = IndexFlow(stream, index_weights, order_flow.contract, desk.ledger.path.parent / "indexflow")
+    algos.extra_ticks.append(index_flow.tick)
 
     def supervisor_ask(prompt: str) -> str:
         from tradingagents.llm_clients import create_tier_client
@@ -404,6 +411,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     app.state.sim_history, app.state.simulator = sim_history, simulator
     app.state.liq_map = app_liq_map
     app.state.order_flow = order_flow
+    app.state.index_flow = index_flow
     app.state.tools = tools
     app.state.financials = financials
     app.state.fno_algos = fno_algos
@@ -3564,6 +3572,37 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         if body.get("record"):
             flow.watch(str(body["record"]))
         return finite(flow.status())
+
+    @app.get("/api/tools/indexflow")
+    def indexflow(name: str = "NIFTY", day: str | None = None, window: int = 15, lean: float = 20.0, band: float = 0.05):
+        return finite(app.state.index_flow.build(name, day, window, lean, band))
+
+    @app.put("/api/tools/indexflow/prefs")
+    def indexflow_prefs(payload: dict):
+        return finite(app.state.index_flow.set_prefs(body_of(payload)))
+
+    @app.get("/api/tools/indexflow/weights")
+    def indexflow_weights(name: str = "NIFTY"):
+        entry = app.state.index_flow.weights.get(name.upper())
+        if not entry:
+            raise ValueError("Pick Nifty 50 or Sensex.")
+        return finite(entry)
+
+    @app.put("/api/tools/indexflow/weights")
+    def indexflow_weights_save(payload: dict):
+        body = body_of(payload)
+        weights = app.state.index_flow.weights
+        name = str(body.get("name") or "NIFTY").upper()
+        if body.get("use") == "exchange":
+            return finite(weights.use_exchange(name))
+        return finite(weights.set_own(name, body.get("text") if "text" in body else body.get("stocks")))
+
+    @app.get("/api/tools/indexflow/export.xlsx")
+    def indexflow_export(name: str = "NIFTY", start: str = "", end: str = ""):
+        data_ = indexflow_workbook(app.state.index_flow, name, start, end or start, app_name=APP_NAME)
+        tag = start if not end or end == start else f"{start}_to_{end}"
+        return Response(data_, media_type=XLSX_TYPE,
+                        headers={"Content-Disposition": f'attachment; filename="{name.lower()}-stocks-flow-{tag}.xlsx"'})
 
     @app.get("/api/tools/liqmap")
     def liqmap(symbol: str = "BTCUSDT", span: str = "2d"):
