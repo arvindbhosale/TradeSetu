@@ -802,14 +802,27 @@
       targets.forEach((name) => { form.elements[name].disabled = rr > 0; });
       if (!(rr > 0)) { hint.textContent = ""; return; }
       const pct = Number(form.elements[stops[0]].value || 0), rs = Number(form.elements[stops[1]].value || 0);
+      const capital = form.elements.pct_of && form.elements.pct_of.value === "capital" && !form.elements.pct_of.closest("[hidden]");
       const selling = words.selling ? ` ${words.selling}` : "";
-      hint.textContent = pct > 0 ? `Target at 1:${rr} = ${+(rr * pct).toFixed(2)}% of ${words.of} (your ${pct}% stoploss × ${rr}). The target boxes are off while a risk:reward is set.${selling}`
+      hint.textContent = pct > 0 ? `Target at 1:${rr} = ${+(rr * pct).toFixed(2)}% of ${capital ? "the capital deployed" : words.of} (your ${pct}% stoploss × ${rr}). The target boxes are off while a risk:reward is set.${selling}`
         : rs > 0 ? `Target at 1:${rr} = ${rupees(rr * rs)} (your ${rupees(rs)} ${words.rs} × ${rr}). The target boxes are off while a risk:reward is set.${selling}`
           : `Risk:reward needs a stoploss: set a % stoploss or a ${words.rs}.`;
     };
     [input, ...stops.map((name) => form.elements[name])].forEach((el) => el.addEventListener("input", sync));
+    if (form.elements.pct_of) form.elements.pct_of.addEventListener("change", sync);
     form.rrSync = sync;
     sync();
+  }
+
+  // An option strategy's % stoploss and target: of the premium, or of the capital deployed (the margin blocked,
+  // fixed once every leg has filled). Of capital a stoploss tops at 100% and a target can pass 100%.
+  function syncPctOf(form, futures = false) {
+    const capital = !futures && form.elements.pct_of && form.elements.pct_of.value === "capital";
+    $$("[data-pct-of]", form).forEach((el) => { el.textContent = futures ? "% of price" : capital ? "% of capital" : "% of premium"; });
+    form.stop_pct.max = futures ? 50 : capital ? 100 : 1000;
+    form.target_pct.max = capital ? 1000 : 100;
+    const step = futures ? 0.1 : capital ? 0.5 : 5;
+    form.stop_pct.step = step; form.target_pct.step = step;
   }
 
   function rrFields(form, targets) {
@@ -1089,7 +1102,7 @@
           expiry_kind: body.expiry_kind, ...readExpiryPick($("#bt-deploy-expiry")), schedule: body.mode, entry_time: body.entry_time, exit_time: body.exit_time,
           exit_days_before: body.exit_days_before, min_days: body.min_days, strategy: body.strategy, weekdays: body.weekdays, dte: body.dte || [], k: body.k, w: body.w,
           legs: body.legs, lots: body.lots, leg_exits: body.leg_exits, leg_scope: body.leg_scope, hedge_exit: body.hedge_exit || "all", max_loss: maxLoss, target: Number(body.target_rs || 0),
-          stop_pct: Number(body.stop_pct || 0), target_pct: Number(body.target_pct || 0), rr: Number(body.rr || 0), margin_pct: body.margin_pct, mode, steps: body.steps, adds: body.adds, lock: body.lock || null, entry_filter: body.entry_filter || null } });
+          stop_pct: Number(body.stop_pct || 0), target_pct: Number(body.target_pct || 0), pct_of: body.pct_of || "premium", rr: Number(body.rr || 0), margin_pct: body.margin_pct, mode, steps: body.steps, adds: body.adds, lock: body.lock || null, entry_filter: body.entry_filter || null } });
         made.push(name); await refreshFnoAlgos();
       } else if (kind === "options") {
         // Bought calls lean bullish (on while the strategy is long); bought puts bearish (on once it has turned flat),
@@ -2046,13 +2059,15 @@
     form.legRulesSync(a.leg_exits || { stop_loss: a.leg_sl_pct || 0 });
     $("#fno-steps").load(a.steps);
     $("#fno-adds").load(a.adds);
+    form.elements.pct_of.value = a.pct_of || "premium";
+    syncPctOf(form, a.kind === "futures");
     ["stop_pct", "target_pct"].forEach((key) => { form.elements[key].value = a[key] || 0; });
     loadLock(form, a.lock);
     $("#fno-conds").load(a.entry_filter);
     if (a.base_times) { form.entry_time.value = a.base_times[0]; form.exit_time.value = a.base_times[1]; }   // the strategy's own, not the legs' window
     const note = a.book ? `“${a.name}” has open legs, so only the whole position's stoploss and target, each leg's exit rules, the profit steps, the adds and the limit buffer can change. Exit, or clear the legs, to change the rest.`
       : `Editing “${a.name}”. ${a.enabled ? "It keeps running with the new settings." : "It stays stopped."} Changing Paper/Live stops it.`;
-    beginAlgoEdit("fno", a, note, a.book ? ["max_loss", "target", "stop_pct", "target_pct", "rr", "hedge_exit", "leg_rules", "limit_buffer_pct", "max_spread_pct", "spread_cost_pct", "leg_scope", "exits", "steps", "adds", "lock_at", "lock_keep", "lock_every", "lock_by", "lock_per", ...CONDITION_FIELDS] : null);
+    beginAlgoEdit("fno", a, note, a.book ? ["max_loss", "target", "stop_pct", "target_pct", "pct_of", "rr", "hedge_exit", "leg_rules", "limit_buffer_pct", "max_spread_pct", "spread_cost_pct", "leg_scope", "exits", "steps", "adds", "lock_at", "lock_keep", "lock_every", "lock_by", "lock_per", ...CONDITION_FIELDS] : null);
     if (form.rrSync) form.rrSync();                    // the target boxes stay off while a risk:reward is set
     fnoLegs.lock(Boolean(a.book));                     // open legs cannot change; Add leg and Remove are off too
   }
@@ -2862,7 +2877,7 @@
       weekdays: $$("input[name=fwd]", form).filter((c) => c.checked).map((c) => Number(c.value)),
       dte: form.kind.value === "structure" ? dteOf(form, "fdte") : [],
       lock: lockOf(form), k: num("k"), w: num("w"), lots: num("lots"), leg_exits: legExitsOf(form, "fno-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, max_loss: num("max_loss"), target: num("target"),
-      stop_pct: num("stop_pct"), target_pct: num("target_pct"), ...rrFields(form, ["target", "target_pct"]), limit_buffer_pct: num("limit_buffer_pct"), margin_pct: num("margin_pct"), max_spread_pct: num("max_spread_pct"), spread_cost_pct: num("spread_cost_pct"), mode: form.mode.value, steps: $("#fno-steps").read(), adds: $("#fno-adds").read(),
+      stop_pct: num("stop_pct"), target_pct: num("target_pct"), pct_of: form.kind.value === "structure" ? form.pct_of.value : "premium", ...rrFields(form, ["target", "target_pct"]), limit_buffer_pct: num("limit_buffer_pct"), margin_pct: num("margin_pct"), max_spread_pct: num("max_spread_pct"), spread_cost_pct: num("spread_cost_pct"), mode: form.mode.value, steps: $("#fno-steps").read(), adds: $("#fno-adds").read(),
       ...(form.kind.value === "structure" && fnoLegs ? { legs: fnoLegs.own() || null } : {}),
       ...(form.kind.value === "structure" ? { entry_filter: $("#fno-conds").read() } : {}),
       ...(form.kind.value === "structure" && form.structure.value === "custom" ? { bias: form.bias.value || null } : {}),
@@ -2917,8 +2932,7 @@
       if ($("#fno-steps").kind !== (futures ? "futures" : "structure")) $("#fno-steps").setKind(futures ? "futures" : "structure");
       if ($("#fno-adds").kind !== (futures ? "futures" : "structure")) $("#fno-adds").setKind(futures ? "futures" : "structure");
       $$(".fno-futures", form).forEach((el) => { el.hidden = !futures; });
-      $$("[data-pct-of]", form).forEach((el) => { el.textContent = futures ? "% of price" : "% of premium"; });
-      form.stop_pct.max = futures ? 50 : 1000; form.stop_pct.step = futures ? 0.1 : 5; form.target_pct.step = futures ? 0.1 : 5;
+      syncPctOf(form, futures);
       $$(".fno-signal", form).forEach((el) => { el.hidden = schedule !== "signal"; });
       $$(".fno-candles", form).forEach((el) => { el.hidden = futures || schedule !== "signal"; });
       const minutes = !futures && schedule === "signal" && form.interval.value !== "1d";
@@ -2946,6 +2960,7 @@
       params();
     };
     form.kind.addEventListener("change", sync); form.schedule.addEventListener("change", sync); form.strategy.addEventListener("change", params);
+    form.pct_of.addEventListener("change", sync);
     form.interval.addEventListener("change", sync); form.trade_type.addEventListener("change", sync);
     form.bias.addEventListener("change", sync);
     form.structure.addEventListener("change", fnoLegs.structureChanged);
@@ -5258,6 +5273,7 @@
     $("#sbt-conds").replaceWith(Object.assign(conditionsBox(), { id: "sbt-conds" }));
     wireLegRules(form);
     wireRR(form, ["stop_pct", "stop_rs"], ["target_pct", "target_rs"], { of: "the premium", rs: "stoploss in ₹", selling: "Option selling makes at most the premium it keeps, so a target above that is never reached." });
+    form.pct_of.addEventListener("change", () => syncPctOf(form)); syncPctOf(form);
     mountSteps("sbt-steps", "structure", $("#form-sbt"));
     mountAdds("sbt-adds", "structure", $("#form-sbt"), "sbt-steps");
     const list = state.app.structures;
@@ -5309,7 +5325,7 @@
       const body = { structure: form.structure.value, underlying: form.underlying.value, mode: form.mode.value, start: form.start.value, end: form.end.value,
         expiry_kind: form.expiry_kind.value, expiry_ahead: Number(form.expiry_ahead.value || 0), interval: form.interval.value, entry_time: form.entry_time.value, exit_time: form.exit_time.value,
         min_days: num("min_days"), exit_days_before: num("exit_days_before"), strategy: form.strategy.value, weekdays, dte,
-        k: num("k"), w: num("w"), legs: ownLegs(), leg_exits: legExitsOf(form, "sbt-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, stop_pct: num("stop_pct"), target_pct: num("target_pct"),
+        k: num("k"), w: num("w"), legs: ownLegs(), leg_exits: legExitsOf(form, "sbt-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, stop_pct: num("stop_pct"), target_pct: num("target_pct"), pct_of: form.pct_of.value,
         stop_rs: num("stop_rs"), target_rs: num("target_rs"), ...rrFields(form, ["target_pct", "target_rs"]), lots: num("lots"), lock: lockOf(form),
         margin_pct: num("margin_pct"), iv_scale: num("iv_scale"), skew: num("skew"), slippage_pct: num("slippage_pct"), slippage_pts: num("slippage_pts"), capital: num("capital"),
         premiums: form.premiums.value, steps: $("#sbt-steps").read(), adds: $("#sbt-adds").read(), entry_filter: $("#sbt-conds").read() };

@@ -70,7 +70,7 @@ SETTING_WORDS = {
     "late_max_pct": ("...unless the price is this far above the signal candle", "pct"),
     "trade_start": ("Buy from", "text"), "trade_end": ("Buy until", "text"), "square_off": ("Sell everything at", "text"),
     "trade_type": ("Trade type", "text"), "direction": ("Direction", "text"), "lots": ("Lots", "num"),
-    "lot_size": ("Lot size", "num"), "margin_pct": ("Margin", "pct"), "stop_pct": ("Stoploss on the whole trade", "pct"),
+    "lot_size": ("Lot size", "num"), "margin_pct": ("Margin", "pct"), "stop_pct": ("Stoploss on the whole trade", "pct"), "pct_of": ("Stoploss and target in % of", "text"),
     "stop_rs": ("Stoploss on the whole trade (₹)", "money"), "target_rs": ("Target on the whole trade (₹)", "money"),
     "carry_pct": ("Futures carry a year", "pct"), "expiry_kind": ("Expiry", "text"),
     "expiry_ahead": ("Expiries ahead (0 = nearest)", "num"), "leg_sl_pct": ("Stoploss on each sold leg", "pct"),
