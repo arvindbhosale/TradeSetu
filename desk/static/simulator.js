@@ -376,8 +376,7 @@ function rightPanel() {
   const r = S.result;
   const stat = (label, value, extra, klass) => h("span", {}, label, h("b", { class: klass || "" }, value, extra ? h("small", {}, " " + extra) : null));
   const pct = (v) => v == null ? "" : `(${v}%)`;
-  const stats = r ? h("div", { class: "sim-stats", title: r.pct_base === "margin"
-    ? "Percentages are of the margin (or the amount paid, if more)." : "Percentages are of the amount paid." },
+  const stats = r ? h("div", { class: "sim-stats", title: "Percentages are of the Est. margin." },
     stat("Est. margin", rupees(r.margin)),
     stat("P&L", rupees(r.pnl), pct(r.pnl_pct), cls(r.pnl)),
     stat("Max profit", r.unlimited_profit ? "Unlimited" : rupees(r.max_profit),

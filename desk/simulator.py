@@ -1206,11 +1206,9 @@ class Simulator:
         net = sum(-g["sign"] * g["entry"] * g["open"] * unit for g in live)
         current = realised + unrealised
         projected = pnl(ref, target, False) if live else realised
-        # The base for every %: a position with anything sold (or futures) ties up its margin, at least what was
-        # paid; a buy-only position risks only what was paid. Net premium alone fails for hedged positions, whose
-        # credit or debit can be a few rupees (a ratio spread at ₹19 net showed P&L 4,000%).
-        sells = any(g["sign"] < 0 or g["kind"] == "FUT" for g in live)
-        invested = (max(margin, abs(net)) if sells else abs(net) or margin) or 1.0
+        # The base for every %: the Est. margin shown in the panel (for a buy-only position that is the premium
+        # paid). Not net premium, which for a hedged position can be a few rupees (₹19 net showed P&L 4,000%).
+        invested = margin or abs(net) or 1.0
         rr = None
         # Risk : reward uses the best result the index can plausibly reach by the near expiry (±3 standard
         # deviations, at least ±3%), not one that needs it to fall to zero.
@@ -1254,7 +1252,7 @@ class Simulator:
             "projected": round(projected, 2),
             "max_profit": None if max_profit is None else round(max_profit, 2),
             "max_loss": None if max_loss is None else round(max_loss, 2),
-            "max_profit_at": max_profit_at, "invested": round(invested, 2), "pct_base": "margin" if sells else "paid",
+            "max_profit_at": max_profit_at, "invested": round(invested, 2),
             "max_profit_likely": None if max_profit_likely is None or unlimited_profit else round(max_profit_likely, 2),
             "likely_range": [round(spot * math.exp(-band), 2), round(spot * math.exp(band), 2)] if live else None,
             "max_profit_pct": None if max_profit is None else round(max_profit / invested * 100, 1),
