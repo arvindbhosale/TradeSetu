@@ -358,8 +358,27 @@ def test_kotak_signs_in_again_by_itself_when_the_session_ends(tmp_path):
     broker._http = routed
     assert broker.orders() == [] and broker.token == "fresh" and broker.sid == "s9"
     # With no session at all (after midnight) the first call signs in too.
-    broker.token, broker._auto_login_at = None, 0.0
+    broker.token, broker._auto_login_at = None, float("-inf")
     assert broker.orders() == [] and broker.token == "fresh"
+
+
+def test_the_first_automatic_sign_in_does_not_wait_after_a_server_reboot(tmp_path, monkeypatch):
+    """The clock counts from the machine's boot: 5 seconds in is not "tried 5 seconds ago"."""
+    from types import SimpleNamespace
+
+    from desk.brokers import base
+
+    now = [5.0]
+    monkeypatch.setattr(base, "_time", SimpleNamespace(monotonic=lambda: now[0]))
+    broker, _ = kotak_broker(tmp_path, {}, token=None)
+    tries = []
+    monkeypatch.setattr(broker, "login", lambda: tries.append(now[0]))
+    broker.auto_login()
+    now[0] += 60
+    broker.auto_login()                                  # still at most one try every two minutes
+    now[0] += 61
+    broker.auto_login()
+    assert tries == [5.0, 126.0]
 
 
 def test_a_refused_automatic_sign_in_is_not_repeated(tmp_path):
@@ -368,7 +387,7 @@ def test_a_refused_automatic_sign_in_is_not_repeated(tmp_path):
     with pytest.raises(KiteError, match="Not signed in"):
         broker.orders()
     tries = sum(1 for _, url, _ in http.sent if url.endswith("tradeApiLogin"))
-    broker._auto_login_at = 0.0
+    broker._auto_login_at = float("-inf")
     with pytest.raises(KiteError, match="Not signed in"):
         broker.orders()
     assert tries == 1 and sum(1 for _, url, _ in http.sent if url.endswith("tradeApiLogin")) == 1
