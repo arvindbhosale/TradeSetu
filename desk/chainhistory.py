@@ -17,8 +17,9 @@ backtest used to model every premium. This module keeps real ones:
   ``DESK_EXCHANGE_PROXY`` (the client in ``nse.py`` sends every request
   through it).
 - **Live snapshots** (intraday, from the day it is switched on). ``Recorder``
-  saves the near expiries of the chosen indices from the broker every few minutes
-  during the session: last price, bid, ask, open interest, volume and IV.
+  saves every listed expiry of the chosen indices from the broker during the
+  session (the near ones each minute, later ones in turn every few minutes):
+  last price, bid, ask, open interest, volume and IV.
 
 Everything lives in one SQLite file, ``option_history.db`` in the desk's home
 folder. Prices are stored in paise, strikes in paise, dates as YYYYMMDD
@@ -38,6 +39,7 @@ import io
 import logging
 import sqlite3
 import threading
+import time
 import zipfile
 from collections import OrderedDict
 from datetime import date, datetime, timedelta
@@ -357,9 +359,19 @@ class ChainHistory:
             days = dict(db.execute("SELECT status, COUNT(*) FROM days GROUP BY status"))
             errors = [{"day": str(from_ymd(d)), "note": note} for d, note in
                       db.execute("SELECT d, note FROM days WHERE status='error' ORDER BY d DESC LIMIT 5")]
-            snaps = [{"underlying": u, "first": _stamp_text(a), "last": _stamp_text(b), "snapshots": n}
-                     for u, a, b, n in db.execute(
-                         "SELECT u, MIN(ts), MAX(ts), COUNT(DISTINCT ts) FROM snap GROUP BY u ORDER BY u")]
+            # Each step below is one index lookup; a GROUP BY would read every saved price (millions of rows a
+            # month) while holding the lock the recorder needs.
+            names = [u for (u,) in db.execute(
+                "WITH RECURSIVE n(u) AS (SELECT MIN(u) FROM snap UNION ALL "
+                "SELECT (SELECT MIN(u) FROM snap WHERE u > n.u) FROM n WHERE n.u IS NOT NULL) "
+                "SELECT u FROM n WHERE u IS NOT NULL")]
+            snaps = []
+            for u in names:
+                a, b, n = db.execute(
+                    "WITH RECURSIVE t(ts) AS (SELECT MIN(ts) FROM snap WHERE u=:u UNION ALL "
+                    "SELECT (SELECT MIN(ts) FROM snap WHERE u=:u AND ts > t.ts) FROM t WHERE t.ts IS NOT NULL) "
+                    "SELECT MIN(ts), MAX(ts), COUNT(ts) FROM t", {"u": u}).fetchone()
+                snaps.append({"underlying": u, "first": _stamp_text(a), "last": _stamp_text(b), "snapshots": n})
         size = sum(p.stat().st_size for p in self.path.parent.glob(self.path.name + "*") if p.is_file())
         return {"underlyings": cover, "days": days, "errors": errors, "snapshots": snaps,
                 "size_mb": round(size / 2**20, 1), "job": self.job}
@@ -404,17 +416,20 @@ class ChainHistory:
         return {"open": first / 100, "high": high / 100, "low": low / 100, "close": close / 100, "settle": settle / 100,
                 "oi": oi, "volume": volume}
 
-    def _snaps(self, underlying: str, day: int) -> dict:
-        key = ("snap", underlying, day)
+    def _snaps(self, underlying: str, day: int, expiry: int) -> dict:
+        """One expiry's recorded prices of one day, by (strike in paise, CE/PE): [(HHMM, rupees)], oldest first."""
+        key = ("snap", underlying, day, expiry)
         with self._lock:
             if key in self._cache:
                 return self._cache[key]
-            rows = self._conn().execute("SELECT ts, e, k, t, ltp FROM snap WHERE u=? AND ts BETWEEN ? AND ?",
-                                        (underlying, day * 10000, day * 10000 + 2359)).fetchall()
+            rows = self._conn().execute(
+                "SELECT ts, k, t, ltp, bid, ask, oi, v FROM snap WHERE u=? AND ts BETWEEN ? AND ? AND e=?",
+                (underlying, day * 10000, day * 10000 + 2359, expiry)).fetchall()
             out: dict = {}
-            for ts, e, k, t, ltp in rows:
-                if ltp:
-                    out.setdefault((e, k, t), []).append((ts % 10000, ltp / 100))
+            for ts, k, t, ltp, bid, ask, oi, volume in rows:
+                price = fair_price(ltp, bid, ask, oi, volume)
+                if price:
+                    out.setdefault((k, t), []).append((ts % 10000, price / 100))
             for series in out.values():
                 series.sort()
             self._cache[key] = out
@@ -425,7 +440,7 @@ class ChainHistory:
     def snapshot(self, underlying: str, moment: datetime, expiry: date, strike: float, kind: str,
                  within_minutes: int = 10) -> float | None:
         """The last recorded price at or before ``moment`` (IST wall clock), if no older than ``within_minutes``."""
-        series = self._snaps(underlying, ymd(moment.date())).get((ymd(expiry), int(round(strike * 100)), kind))
+        series = self._snaps(underlying, ymd(moment.date()), ymd(expiry)).get((int(round(strike * 100)), kind))
         if not series:
             return None
         hhmm = moment.hour * 100 + moment.minute
@@ -468,9 +483,8 @@ class ChainHistory:
             db = self._conn()
             with db:
                 db.executemany("INSERT OR REPLACE INTO snap VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
-            self._cache.pop(("snap", underlying, ts // 10000), None)
+            self._cache.pop(("snap", underlying, ts // 10000, e), None)
         return len(rows)
-
 
     def prune_snapshots(self, before: date) -> int:
         """Delete the saved minute prices of days before ``before``; how many rows went."""
@@ -495,6 +509,24 @@ class ChainHistory:
                  "iv": iv, "index": rupees(spot)} for ts, e, k, t, ltp, bid, ask, oi, v, iv, spot in rows]
 
 
+def fair_price(ltp: int | None, bid: int | None, ask: int | None, oi: int | None, volume: int | None) -> float | None:
+    """The price a recorded quote is good for (same unit as given), or None when it says nothing about that minute.
+
+    A far expiry may not trade for days, and its last price is then days old. A last price outside the bid and ask,
+    or one with no trade today, gives way to the middle of the two when they are close together; otherwise the
+    minute has no real price and the caller models it. A quote with nothing but a last price is taken as it is."""
+    if not ltp:
+        return None
+    if bid and ask and ask >= bid:
+        if volume and bid <= ltp <= ask:
+            return ltp
+        middle = (bid + ask) / 2
+        if ask - bid <= max(0.1 * middle, 100):          # 10% apart, or ₹1 on a cheap option
+            return middle
+        return None
+    return ltp if volume or not (bid or ask or oi) else None
+
+
 def _stamp_text(ts: int | None) -> str | None:
     if not ts:
         return None
@@ -504,14 +536,21 @@ def _stamp_text(ts: int | None) -> str | None:
 
 class Recorder:
     """Save the live option chain of each index in the ``chain_recorder`` setting every ``chain_recorder_minutes``
-    (1 by default) while the market is open and a broker is connected: the near two expiries plus the month's
-    expiry, ATM ± 20 strikes. It runs on its own thread (``start``), so slow quote calls never hold up algo exits;
-    one index failing does not stop the others. ``chain_recorder_keep_days`` (0 = always) drops older minutes once
-    a day."""
+    (1 by default) while the market is open and a broker is connected: every listed expiry, ATM ± 20 strikes.
+
+    The near two expiries and the month's expiry are saved each time. The later ones take turns, the longest unsaved
+    first, so each is saved within ``chain_recorder_far_minutes`` (5 by default) without a burst of quote calls that
+    would crowd out the algos' own. When the broker is slow only one later expiry is saved per round, and when it
+    refuses, the later ones pause for ``PAUSE_MINUTES``.
+
+    It runs on its own thread (``start``), so slow quote calls never hold up algo exits; one index failing does not
+    stop the others. ``chain_recorder_keep_days`` (0 = always) drops older minutes once a day."""
 
     WIDTH = 20
     EXPIRIES = 2
     POLL_SECONDS = 5
+    SLOW_SECONDS = 15.0          # near expiries taking longer than this: the broker is holding the desk back
+    PAUSE_MINUTES = 5
 
     def __init__(self, history: ChainHistory, kite, derivatives, settings, now=None):
         from . import market
@@ -519,6 +558,8 @@ class Recorder:
         self._now = now or market.now_ist
         self._next: dict[str, datetime] = {}
         self._pruned: str | None = None
+        self._far_saved: dict[tuple[str, str], datetime] = {}     # (index, expiry) -> last turn
+        self._far_paused: dict[str, tuple[datetime, str]] = {}    # index -> (until, why)
         self.last: dict[str, dict] = {}
         self.state = "starting"
         self._stop = threading.Event()
@@ -549,6 +590,20 @@ class Recorder:
             return []
         monthly = max(e for e in listed if e[:7] == listed[0][:7])
         return sorted(set(listed[: self.EXPIRIES]) | {monthly})
+
+    def far_turn(self, underlying: str, far: list[str], slow: bool = False) -> list[str]:
+        """The later expiries to save this round: the longest unsaved, enough that all are saved in time."""
+        if not far:
+            return []
+        minutes = int(self.settings.get("chain_recorder_minutes") or 1)
+        within = max(int(self.settings.get("chain_recorder_far_minutes") or 5), minutes)
+        rounds = within // minutes
+        count = 1 if slow else -(-len(far) // rounds)
+        never = datetime.min
+        def age(expiry: str):
+            at = self._far_saved.get((underlying, expiry))
+            return (at.replace(tzinfo=None) if at else never, expiry)
+        return sorted(sorted(far, key=age)[:count])
 
     def tick(self) -> None:
         from . import market
@@ -585,11 +640,39 @@ class Recorder:
         contracts = self.derivatives.contracts(underlying)
         if not contracts:
             raise ValueError("no option contracts listed for it yet")
-        expiries = self.expiries(contracts, now.strftime("%Y-%m-%d"))
+        today = now.strftime("%Y-%m-%d")
+        near = self.expiries(contracts, today)
         spot_name = opt.SPOT[underlying]
         spot = self.kite.ltp([spot_name]).get(spot_name)
-        if not spot or not expiries:
+        if not spot or not near:
             raise ValueError("the broker gave no index price")
+        began = time.monotonic()
+        stored = self._save(underlying, contracts, near, spot, now)
+        slow = time.monotonic() - began > self.SLOW_SECONDS
+        listed = sorted({c["expiry"] for c in contracts if c["expiry"] >= today})
+        last = {"at": now.strftime("%Y-%m-%d %H:%M"), "rows": stored, "expiries": len(listed)}
+        self.last[underlying] = last
+
+        until, why = self._far_paused.get(underlying, (None, ""))
+        if until is not None and now < until:
+            last["later_error"] = why
+            return
+        turn = self.far_turn(underlying, [e for e in listed if e not in near], slow)
+        if not turn:
+            return
+        for expiry in turn:                 # a refused one goes to the back, so it cannot hold up the others
+            self._far_saved[(underlying, expiry)] = now
+        try:
+            last["rows"] = stored + self._save(underlying, contracts, turn, spot, now)
+            self._far_paused.pop(underlying, None)
+        except Exception as exc:  # noqa: BLE001 - the near expiries are saved; the later ones wait
+            logger.warning("later option expiries of %s not saved: %s", underlying, exc)
+            why = f"{type(exc).__name__}: {exc}"[:200]
+            self._far_paused[underlying] = (now + timedelta(minutes=self.PAUSE_MINUTES), why)
+            last["later_error"] = why
+
+    def _save(self, underlying: str, contracts: list[dict], expiries: list[str], spot: float, now: datetime) -> int:
+        from . import options as opt
         wanted = []
         for expiry in expiries:
             near = sorted({c["strike"] for c in contracts if c["expiry"] == expiry},
@@ -603,7 +686,7 @@ class Recorder:
         for expiry in expiries:
             chain = opt.build_chain(contracts, quotes, spot, expiry, now, self.WIDTH)
             stored += self.history.record(underlying, now, expiry, chain)
-        self.last[underlying] = {"at": now.strftime("%Y-%m-%d %H:%M"), "rows": stored}
+        return stored
 
     def _prune(self, now: datetime) -> None:
         keep = int(self.settings.get("chain_recorder_keep_days") or 0)

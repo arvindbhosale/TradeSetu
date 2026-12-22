@@ -4429,6 +4429,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         cfg = settings.all()
         return {**chain_history.status(), "recorder": {"underlyings": cfg["chain_recorder"],
                                                        "minutes": cfg["chain_recorder_minutes"],
+                                                       "far_minutes": cfg["chain_recorder_far_minutes"],
                                                        "keep_days": cfg["chain_recorder_keep_days"],
                                                        "state": chain_recorder.state,
                                                        "last": chain_recorder.last},
