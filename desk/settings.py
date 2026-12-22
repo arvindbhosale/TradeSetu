@@ -138,10 +138,12 @@ DEFAULTS: dict = {
                        "niftysmallcap100", "indiavix"],
     # Backtest
     # The live option chain of these indices is saved every chain_recorder_minutes while the market is open and a
-    # broker is connected (near two expiries + the month's expiry, ATM ± 20 strikes), so option backtests and the
+    # broker is connected (every listed expiry, ATM ± 20 strikes; past the near two and the month's, each within
+    # chain_recorder_far_minutes), so option backtests and the
     # simulator can use real premiums later. Empty switches it off. chain_recorder_keep_days: 0 keeps every day.
     "chain_recorder": ["NIFTY", "BANKNIFTY", "SENSEX"],
     "chain_recorder_minutes": 1,
+    "chain_recorder_far_minutes": 5,
     "chain_recorder_keep_days": 0,
     "risk_free_rate_pct": 6.5,   # annual, roughly the 91-day T-bill yield
     "slippage_bps": 5.0,
@@ -431,6 +433,10 @@ def _validated(key: str, value, current):
     if key == "chain_recorder_minutes":
         if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value or not 1 <= value <= 60:
             raise ValueError("chain_recorder_minutes must be a whole number from 1 to 60")
+        return int(value)
+    if key == "chain_recorder_far_minutes":      # 10 at most: a backtest takes a saved price up to 10 minutes old
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value or not 1 <= value <= 10:
+            raise ValueError("chain_recorder_far_minutes must be a whole number from 1 to 10")
         return int(value)
     if key == "chain_recorder_keep_days":
         if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value or not 0 <= value <= 3650:
