@@ -89,6 +89,8 @@ The screenshots use sample data, not real prices.
 ## What's new (22 December 2026)
 
 - **Download all data** (Settings → **Your data**): everything stored on the server as one zip file on your computer, and a restore for moving to another server. See [Your data](#your-data-download-everything-move-to-another-server).
+- **Exit on an expiry day you choose** (positional option strategies, algo and backtest): this week's, the second or third weekly, this month's or next month's expiry, or a number of trading days before it. Example: sell second weekly options on Wednesday and leave on this week's expiry, Tuesday. **Preview entry now** and the open position show the exact exit date. *(tested on practice data only)* See [Exit day of a positional strategy](#exit-day-of-a-positional-strategy).
+- **Exchange holidays are read from NSE by themselves**, once a week, and used in every count of trading days, next to the list in Settings. Past holidays in an option backtest are found from the days with no candles.
 
 ## What's new (17 December 2026)
 
@@ -218,7 +220,7 @@ The bar at the top is always visible:
 
 | Item | Meaning |
 |---|---|
-| **Market open / closed** | NSE cash market hours, 09:15 to 15:30 IST, Monday to Friday. Exchange holidays are not known to the desk. |
+| **Market open / closed** | NSE cash market hours, 09:15 to 15:30 IST, Monday to Friday. Exchange holidays come from NSE's list and from Settings. |
 | **Buying open until 15:00** | Your trade window. New buys are accepted only inside it (see Settings). |
 | **Kite: …** | *not connected*, *read-only* (prices and portfolio only) or *trading* (can place orders). |
 | **Paper / Live** | Which account orders go to. Live turns red. |
@@ -794,10 +796,10 @@ The same bot can close positions, show P&L and place your saved orders. Turn it 
 List the days NSE is closed, one per line as `YYYY-MM-DD`. On those days the top bar shows **Holiday**, orders are refused and algos do not run.
 
 - **Add the fixed-date holidays** fills in the five that never move (26 Jan, 1 May, 15 Aug, 2 Oct, 25 Dec) for this year and next.
-- The festival holidays change every year. NSE publishes the list each December (nseindia.com → Resources → Holidays). Paste the *trading holidays* once a year and Save.
+- The festival holidays change every year. The desk reads NSE's own list once a week and uses it together with this one. If NSE refuses the desk (common on a cloud server), Settings → Alerts says the list could not be loaded: then paste the *trading holidays* from nseindia.com → Resources → Holidays once a year and Save.
 - The note under the box warns when the current year looks incomplete (NSE usually has about 15).
 
-A holiday missing from the list is treated as a normal day: the desk will try, and the broker will reject the orders.
+A holiday missing from both lists is treated as a normal day: the desk will try, and the broker will reject the orders.
 
 **MCX holidays** are a separate list under it, because MCX often trades its evening session on NSE holidays. See [Gold & silver (MCX)](#gold--silver-mcx).
 
@@ -1829,7 +1831,7 @@ The model prices every leg with Black-Scholes at one volatility. For figures on 
 | Run | How it trades |
 |---|---|
 | **Intraday** | On the ticked weekdays, open at the **entry time** on 1, 2, 3, 4, 5, 15 or 30-minute candles and close at the **exit time** (or at expiry on expiry day). |
-| **Positional** | Day candles: open on the ticked weekdays at the open, close **N trading days before expiry** (holidays in Settings left out, as the algo counts them) or settle at expiry (intrinsic value). **Exit on** a weekday closes at that day's close instead, the first such weekday after the entry (on a holiday the trading day before it), unless the expiry rule comes first. |
+| **Positional** | Day candles: open on the ticked weekdays at the open, close **N trading days before expiry** (holidays in Settings left out, as the algo counts them) or settle at expiry (intrinsic value). **Exit on** another expiry (this week's, second weekly, this month's…) or a weekday closes at that day's close instead: see [Exit day of a positional strategy](#exit-day-of-a-positional-strategy). An entry that would have to leave the same day is not made. |
 **Days to expiry at entry** (intraday, enter today exit tomorrow, positional): trading days left to the nearest expiry, holidays left out; **0** is expiry day and **7+** is 7 or more. All ticked means any day. It works together with the weekdays: both must allow the day. Example: a SENSEX "DTE 1-4" strategy ticks 1, 2, 3 and 4, so it never opens on expiry day, whether that was Friday (until 2024), Tuesday (January to August 2025) or Thursday (from September 2025). The F&O algo form has the same boxes, counted to the nearest listed expiry; when the contract list cannot be read, the algo does not open that day.
 
 **Model prices.** Without stored real prices, every premium comes from Black-Scholes on India VIX, with the same volatility at entry and exit. Real option prices usually sit above the moves that follow, and that gap is what option selling earns, so the model shows short-option strategies (especially overnight) worse than real prices would. Use a model run to compare settings, not to forecast. SENSEX and BANKEX are always modelled: the stored real prices are NSE's.
@@ -2194,9 +2196,28 @@ The stock algo list also has **Exit**: sell what the algo holds now and stop it.
 | Trade | Runs | Opens | Closes |
 |---|---|---|---|
 | **Option strategy, intraday** | On the weekdays you tick | At the **Entry time** | At the **Exit time** the same day (MIS) |
-| **Option strategy, positional** | On the weekdays you tick | At the **Entry time** (any time to 15:29; it may be later than the exit time, since the exit is on a later day) | **Exit on** a weekday: the first such weekday after the entry, at the exit time (a holiday moves it to the trading day before). Otherwise on expiry day at the exit time, or **Exit days before expiry** trading days earlier (0 by default). Whichever comes first, NRML; earlier on a stoploss or target. Example: enter Tuesday 15:16, Exit on Friday, Exit time 15:15. Settings → Trade window (09:30-15:00 unless changed) also holds entries: a 15:16 entry needs it widened or off |
+| **Option strategy, positional** | On the weekdays you tick | At the **Entry time** (any time to 15:29; it may be later than the exit time, since the exit is on a later day) | On the **Exit on** day at the exit time: the legs' own expiry, another expiry, or a weekday (see [Exit day of a positional strategy](#exit-day-of-a-positional-strategy)), NRML; earlier on a stoploss or target. Example: enter Tuesday 15:16, Exit on Friday, Exit time 15:15. Settings → Trade window (09:30-15:00 unless changed) also holds entries: a 15:16 entry needs it widened or off |
 | **Option strategy, on a signal** | Directional structures only | When a strategy on the index's candles turns on (bearish structures: turns off) | When the signal changes, or at expiry (then it re-enters in the next expiry). On minute candles, **Trade type** decides: *Intraday* sells at the exit time (MIS); *Positional* holds overnight (NRML) |
 | **Index futures** | Long, short, or long and short | On the signal from the index's day candles, read at the entry time | When the signal changes; rolls to the next month at the exit time on expiry day |
+
+#### Exit day of a positional strategy
+
+**Exit on** and the days box beside it decide the day; **Exit time** decides the time.
+
+| Exit on | Leaves on | Trading days before |
+|---|---|---|
+| **The legs' own expiry day** | The expiry of the earliest leg | Counts back from that expiry |
+| **This week's / second / third weekly expiry day** (NIFTY, SENSEX) | The first / second / third weekly expiry after the entry day | Counts back from the expiry chosen |
+| **This month's / next month's expiry day** | The first / second monthly expiry after the entry day | Counts back from the expiry chosen |
+| **A weekday** | The first such weekday after the entry; on a holiday the trading day before | The latest exit: that many days before the legs' expiry |
+
+- Example: enter Wednesday 23 Dec with second weekly legs (5 Jan), **Exit on** This week's expiry day, 0 days: out on Tuesday 29 Dec. With 1 day: out on Monday 28 Dec.
+- Expiry dates are the ones in the contract list, which the exchange has already moved for holidays. Days before are trading days: weekends and exchange holidays are left out.
+- The legs' own expiry day is always the last exit, whatever is chosen.
+- On an expiry day, "this week's expiry" is next week's, because a positional trade is held at least one night, but "second weekly" legs still count today's expiry as the first. Both are then the same date and the trade runs to its own expiry. To leave a week early every time, set **Enter only if expiry is at least** 1 day, or do not tick that weekday. Preview entry now warns about it.
+- An entry whose exit day would be today is not made.
+- The exit day can be changed while legs are open (stop a live algo first); a date already gone by is refused.
+
 
 Strikes are counted from the at-the-money strike when the algo enters: **k** for the sold legs, **w** for the wings, exactly as in the backtest. The **Legs** table works as in the backtest ([Your own legs](#your-own-legs-and-strikes)): set each leg to **Buy** or **Sell**, Call, Put or Futures, its strike and lots, add one with **Add leg** or remove one. Pick **Your own strategy (build the legs)** to make the whole position yourself; set **Which way your legs lean** to *Bullish* or *Bearish* to let it run on a signal. Editing an algo shows its saved legs; while it holds them they cannot change. Press **Preview entry now** to see the contracts, premiums, the order they would be sent in, and the margin (Zerodha's, or the desk's estimate) against your funds.
 

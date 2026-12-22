@@ -73,6 +73,7 @@ class KiteReminder:
             stored = json.loads(self.path.read_text(encoding="utf-8"))
             if isinstance(stored, dict):
                 self._state.update({k: stored[k] for k in self._state if k in stored})
+        self._share_holidays()
 
     def _save(self) -> None:
         with contextlib.suppress(OSError):
@@ -93,14 +94,25 @@ class KiteReminder:
 
     # -- NSE holidays ------------------------------------------------------
 
+    def _share_holidays(self) -> None:
+        """Hand NSE's list to the market clock, so trading days before an expiry, exit days and the next trading day
+        leave its holidays out without anyone typing them into Settings."""
+        dates = self._state.get("nse_holidays")
+        if isinstance(dates, list) and dates:
+            market.set_exchange_holidays(dates)
+
     def _fetch_holidays(self) -> None:
         try:
             dates = parse_nse_holidays(self.nse.json("holiday-master", {"type": "trading"}))
             if not dates:
                 raise ValueError("NSE's holiday list came back empty")
+            # NSE lists one year at a time: when next year's replaces this year's, the days still to come stay.
+            years = {d[:4] for d in dates}
+            dates = sorted({*dates, *(d for d in self._state.get("nse_holidays") or [] if d[:4] not in years)})
             with self._lock:
                 self._state.update(nse_holidays=dates, nse_fetched=self._wall(), nse_error=None)
                 self._save()
+            self._share_holidays()
         except Exception as exc:  # noqa: BLE001 - Settings' own list still applies
             logger.info("NSE holiday list not fetched: %s", exc)
             with self._lock:
@@ -135,6 +147,7 @@ class KiteReminder:
             self._save()
 
     def tick(self) -> None:
+        self._holidays_ready()                  # weekly, whether or not the reminder is on: the algos use the list
         if not self.settings.get("kite_reminder"):
             return
         now = self._now()
