@@ -106,6 +106,9 @@ class KiteReminder:
             dates = parse_nse_holidays(self.nse.json("holiday-master", {"type": "trading"}))
             if not dates:
                 raise ValueError("NSE's holiday list came back empty")
+            # NSE lists one year at a time: when next year's replaces this year's, the days still to come stay.
+            years = {d[:4] for d in dates}
+            dates = sorted({*dates, *(d for d in self._state.get("nse_holidays") or [] if d[:4] not in years)})
             with self._lock:
                 self._state.update(nse_holidays=dates, nse_fetched=self._wall(), nse_error=None)
                 self._save()

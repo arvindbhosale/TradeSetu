@@ -168,3 +168,18 @@ def test_nse_holidays_reach_the_market_clock_even_with_the_reminder_off(tmp_path
     market.set_exchange_holidays([])
     KiteReminder(Off(), None, None, nse=Nse(), path=path, background=False)     # a restart: read back from the file
     assert "2026-12-25" in market.HOLIDAYS
+
+
+def test_next_years_holiday_list_keeps_what_is_left_of_this_year(tmp_path):
+    class Nse:
+        day = "25-Dec-2026"
+
+        def json(self, path, params):
+            return {"CM": [{"tradingDate": self.day}]}
+
+    nse = Nse()
+    reminder = KiteReminder(None, None, None, nse=nse, path=tmp_path / "reminder.json", background=False)
+    reminder._fetch_holidays()
+    nse.day = "26-Jan-2027"
+    reminder._fetch_holidays()
+    assert {"2026-12-25", "2027-01-26"} == market.HOLIDAYS
