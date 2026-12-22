@@ -2269,6 +2269,21 @@ A held entry is checked again every 20 seconds and goes ahead once prices are fi
 - Every opening leg counts towards **Max orders per day**: a four-leg condor uses four.
 - Close in-the-money legs before 15:30 on expiry day: every leg is closed at the exit time on its expiry day for this reason.
 
+#### Breakeven alerts
+
+On for every option strategy algo, paper and live; untick **Breakeven alerts on Telegram** in the algo's form to stop them. The messages need **Send alerts to Telegram** on in Settings, and are always kept in the alert log and the algo's Activity.
+
+1. **Breakevens set**: sent once every leg has filled. The breakevens come from the prices your orders really got, with charges paid so far.
+2. **Near a breakeven**: the index is within the distance you set. Left empty it is 25 points on NIFTY, 0.1% of the level on other indices (about 85 on SENSEX at 85,000) and 0.25% on stocks and metals.
+3. **Reached a breakeven**: the index is on it or past it. A gap that jumps straight over the near distance still sends this one.
+
+- **They are breakevens at expiry.** Reaching one early does not mean the position is at zero now: the options still hold time value, and volatility moves their prices. Each near and reached alert also gives the P&L now.
+- **Legs on different expiries** (calendars, diagonals): the breakevens are estimates at the earliest expiry. They move with volatility, so they are worked out again on every check and marked "about".
+- When a leg closes, is added or enters at its own time, the breakevens are worked out again. A message says so if they moved by more than the near distance.
+- An index hovering at a level does not repeat the alerts. The pair is ready again once the index has moved twice the near distance away, and the same alert is not repeated within 15 minutes.
+- Prices are checked about every 20 seconds while the algo is running, so a spike that comes back between two checks can be missed. A stopped algo is not watched.
+- The alerts only inform. They never close anything: use a maximum loss or stoploss for that.
+
 ### Overnight option buying (paper and live)
 
 **Algos → Overnight buying.** A fixed set of rules that buys a NIFTY option in the afternoon and sells it the next morning. It trades on the **paper** account, or with **real money** at Kite once you switch it to Live (see [Overnight buying with real money](#overnight-buying-with-real-money)). Paper trade it first.

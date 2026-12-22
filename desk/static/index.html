@@ -511,6 +511,14 @@
         </div>
         <p class="hint">Lock profit: reach ₹2,000, lock ₹750: the whole position closes if its profit falls back to ₹750. With every ₹20 more, lock ₹10 more: at a best of ₹2,040 it closes at ₹770; a fall never lowers it. <b>Each leg time slot</b>: legs with the same own times (say a 09:22-10:30 straddle and a 13:35 one) count and close on their own; hedges (bought legs with no own times, or a slot of only bought legs) are left out and stay open until their own exit time. 0 is off.</p>
         <div id="fno-steps"></div>
+        <div class="fno-structure">
+          <h3>Breakeven alerts</h3>
+          <div class="row">
+            <label><span><input name="be_alert" type="checkbox" checked> Breakeven alerts on Telegram</span></label>
+            <label>First alert this many points before a breakeven <input name="be_near" type="number" min="0" max="5000" step="any" placeholder="automatic: NIFTY 25"></label>
+          </div>
+          <p class="hint">Once every order has filled, the breakevens at expiry are worked out from your real prices. You get one alert when the index comes near a breakeven and one when it reaches it, paper and live. Empty uses 25 points on NIFTY, 0.1% on other indices and 0.25% on stocks. Needs Telegram alerts on in Settings.</p>
+        </div>
         <details class="advanced"><summary>Advanced settings</summary>
         <div class="row">
           <label>Limit price buffer % <input name="limit_buffer_pct" type="number" min="0.1" max="10" step="0.1" value="2"></label>
