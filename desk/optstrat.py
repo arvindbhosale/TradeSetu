@@ -514,6 +514,59 @@ def exit_day(entry: date, weekday: int, trading) -> date:
     return day
 
 
+# "Exit on" an expiry other than the legs' own, for positional strategies: the first (second, third) weekly or monthly
+# expiry after the entry day. Entering on an expiry day, that day's own expiry does not count: a positional trade is
+# held at least one night.
+EXIT_EXPIRIES = {"w1": "this week's expiry", "w2": "the second weekly expiry", "w3": "the third weekly expiry",
+                 "m1": "this month's expiry", "m2": "next month's expiry"}
+
+
+def check_exit_expiry(value, underlying: str) -> str | None:
+    """An ``EXIT_EXPIRIES`` choice, checked; None when blank."""
+    if value in (None, ""):
+        return None
+    if value not in EXIT_EXPIRIES:
+        raise ValueError(f"Exit on must be one of: {', '.join(EXIT_EXPIRIES.values())}, a weekday, or the legs' own expiry.")
+    if value.startswith("w") and underlying not in ("NIFTY", "SENSEX"):
+        raise ValueError(f"{underlying} has no weekly expiry to exit on. Choose a monthly expiry, a weekday, or the "
+                         f"legs' own expiry.")
+    return value
+
+
+def exit_expiry_words(series: str, before: int = 0) -> str:
+    """"this week's expiry", or "2 trading days before this week's expiry"."""
+    return (f"{before} trading day{'' if before == 1 else 's'} before " if before else "") + EXIT_EXPIRIES[series]
+
+
+def days_before(expiry: date, before: int, trading) -> date:
+    """The trading day ``before`` trading days ahead of ``expiry`` (0: the expiry day itself, or the trading day
+    before it should that day turn out to be a holiday)."""
+    day = expiry
+    while not trading(day):
+        day -= timedelta(days=1)
+    for _ in range(before):
+        day -= timedelta(days=1)
+        while not trading(day):
+            day -= timedelta(days=1)
+    return day
+
+
+def missing_weekdays(days) -> set[str]:
+    """The weekdays without a candle between the first and last of ``days``: past exchange holidays, which no list in
+    Settings goes back to. More than three in a row is a gap in the data, not a holiday."""
+    have = {pd.Timestamp(d).date() for d in days}
+    out: set[str] = set()
+    run: list[str] = []
+    for stamp in pd.bdate_range(min(have), max(have)) if have else []:
+        if stamp.date() not in have:
+            run.append(stamp.date().isoformat())
+            continue
+        if len(run) <= 3:
+            out.update(run)
+        run = []
+    return out
+
+
 def rules_words(r: ExitRules) -> str:
     """A leg's own rules in short words: stoploss ₹30, target 50%, trail every ₹10 by ₹5."""
     def v(x):
@@ -808,7 +861,8 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                   risk_free_rate_pct: float = 6.5, leg_exits: ExitRules | None = None, leg_scope: str = "sold", history=None, legs=None,
                   stop_rs: float = 0.0, target_rs: float = 0.0, expiry_ahead: int = 0, steps: Steps = NO_STEPS,
                   adds: Adds = NO_ADDS, rr: float = 0.0, hedge_exit: str = "all", dte=(), lock: ProfitLock = NO_LOCK,
-                  entry_filter: EntryFilter = NO_FILTER, pct_of: str = "premium", exit_weekday: int | None = None) -> dict:
+                  entry_filter: EntryFilter = NO_FILTER, pct_of: str = "premium", exit_weekday: int | None = None,
+                  exit_expiry: str | None = None) -> dict:
     """Backtest one structure. ``leg_exits`` are each option leg's own exit rules (stoploss, target, trailing,
     stoploss to cost, re-entry; ``risk.ExitRules``, distances on the leg's premium) for the legs ``leg_scope``
     names: ``sold``, ``bought`` or ``all``. Without them ``leg_sl_pct`` is a % stoploss on each sold leg.
@@ -842,7 +896,10 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
     enter only inside a price range (``min_price`` / ``max_price``): an entry is held back, and tried again as the
     entry conditions are, while a leg entering now is outside its range; a leg with its own later entry time waits
     for its range. ``exit_weekday`` (positional, 0 Monday - 4 Friday): close at that day's close, the first such
-    weekday after the entry (on a holiday the trading day before it), or at the expiry rule if that comes first."""
+    weekday after the entry (on a holiday the trading day before it), or at the expiry rule if that comes first.
+    ``exit_expiry`` (positional, one of ``EXIT_EXPIRIES``): close on that expiry day instead, counted from the entry
+    day, or ``exit_days_before`` trading days before it; an entry that would have to leave the same day is not made.
+    Weekdays with no candle inside the period count as exchange holidays."""
     legs, ahead = expiry_shift(legs, expiry_ahead)
     specs = legs_for(structure, k, w, legs)
     gaps = check_leg_times(specs, mode, entry_time, exit_time)
@@ -858,6 +915,10 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
         raise ValueError(f"mode must be one of {', '.join(MODES)}")
     if exit_weekday is not None and (mode != "positional" or exit_weekday not in range(5)):
         raise ValueError("An exit weekday (Monday to Friday) is for positional strategies.")
+    exit_expiry = check_exit_expiry(exit_expiry, underlying)
+    if exit_expiry and (mode != "positional" or exit_weekday is not None):
+        raise ValueError("Exit on an expiry is for positional strategies, and in place of an exit weekday.")
+    holidays = frozenset(holidays) | missing_weekdays(bars.index.normalize().unique())
     intraday = mode in ("intraday", "overnight")       # both run on intraday candles
     night = mode == "overnight"                         # enter today at the entry time, exit tomorrow at the exit time
     if intraday and bars.index.normalize().nunique() == len(bars):
@@ -983,6 +1044,9 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
         """How much of a leg is open: its share of the position's lots, and lots added to it alone."""
         return book["qty"] * g["ratio"] + g.get("extra", 0)
 
+    def trading(day) -> bool:
+        return bool(np.is_busday(day, holidays=busday_holidays))
+
     def pick_expiry(stamp, after, least, kind=None):
         """The first expiry ``least`` days after ``after``: one NSE listed that day when the history has the day."""
         kind = kind or expiry_kind
@@ -1013,7 +1077,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
             out[series] = at
         return out
 
-    held = {"vix": set(), "premium": set(), "leg_price": set()}            # days an entry was held back, by which rule
+    held = {"vix": set(), "premium": set(), "leg_price": set(), "exit_day": set()}            # days an entry was held back, by which rule
     vix_raw = vix.sort_index() if entry_filter.uses_vix else None
     vix_seen: dict = {}
 
@@ -1116,6 +1180,18 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
 
     def open_book(i, spot, stamp):
         nonlocal cash, total_charges, skipped, book
+        exit_on = None
+        if exit_weekday is not None:
+            exit_on = exit_day(stamp.date(), exit_weekday, trading)
+        elif exit_expiry:
+            kind, n = series_kind(exit_expiry)
+            at = stamp.normalize() + pd.Timedelta(days=1)
+            for _ in range(n + 1):
+                at = pick_expiry(stamp, at, 0.0, kind) + pd.Timedelta(minutes=1)
+            exit_on = days_before(at.date(), exit_days_before, trading)
+            if exit_on <= stamp.date():
+                held["exit_day"].add(stamp.normalize())
+                return False                    # it would have to leave today
         options = [x for x in specs if x["type"] != "FUT"]
         dates = series_expiries(stamp, {x["series"] for x in options} or {"near"})
         # The position settles at its earliest leg's expiry; a leg on a later one is sold back then.
@@ -1166,8 +1242,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                 # the loss the first entry's whole-position stoploss planned, in rupees (0: none set)
                 "risk": max(stop_rs, stop_pct / 100 * (margin if on_capital else abs(net) or margin))
                 if (stop_rs or stop_pct) else 0.0,
-                "exit_on": (exit_day(stamp.date(), exit_weekday, lambda d: bool(np.is_busday(d, holidays=busday_holidays)))
-                            if exit_weekday is not None else None)}
+                "exit_on": exit_on}
         return True
 
     def settle_leg(g, price, size, side_fee=True, extra=0) -> float:
@@ -1695,10 +1770,11 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                     if reason:
                         close_book(i, spot, stamp + pd.Timedelta(hours=15, minutes=30), reason)
                         stopped_i = i
-                    elif exit_days_before and days_left <= exit_days_before:
+                    elif exit_days_before and not exit_expiry and days_left <= exit_days_before:
                         close_book(i, spot, stamp + pd.Timedelta(hours=15, minutes=30), "days before expiry")
                     elif book["exit_on"] is not None and stamp.date() >= book["exit_on"]:
                         close_book(i, spot, stamp + pd.Timedelta(hours=15, minutes=30),
+                                   f"exit day ({exit_expiry_words(exit_expiry, exit_days_before)})" if exit_expiry else
                                    f"exit day ({WEEKDAY_NAMES[exit_weekday]})")
                     elif mode == "signal" and i > 0 and not want[i - 1]:
                         close_book(i, opens[i], stamp + pd.Timedelta(hours=9, minutes=15), "signal")
@@ -1755,6 +1831,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                        "leg_exits": leg_exits.as_dict(), "leg_scope": leg_scope, "rr": rr or 0.0,
                        "hedge_exit": hedge_exit, "lock": lock.as_dict() if lock.active else None, "slippage_pct": slippage_pct, "slippage_pts": slip_pts,
                        "entry_filter": entry_filter.as_dict() if entry_filter.active else None,
+                       **({"exit_expiry": exit_expiry_words(exit_expiry)} if exit_expiry else {}),
                        **({"exit_weekday": exit_weekday} if exit_weekday is not None else {})},
             "simulated": pricer.used is None or pricer.used["model"] > 0, "pricing": pricer.used, "warnings": gaps,
             "notes": ([f"Entry conditions: {entry_filter.text(premium_words)}. India VIX here is the day's: an entry reads "
@@ -1763,7 +1840,9 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
             + ([f"Days an entry was held back by a leg's entry prices: {len(held['leg_price'])}."]
                if any(x.get("min_price") or x.get("max_price") for x in specs) else [])
             + (["Positional backtests run on day candles: they enter at the open and leave at the close of the exit "
-                "day; the algo uses your entry and exit times."] if exit_weekday is not None else []),
+                "day; the algo uses your entry and exit times."] if exit_weekday is not None or exit_expiry else [])
+            + ([f"Entries not made because {exit_expiry_words(exit_expiry, exit_days_before)} was not after the entry "
+                f"day: {len(held['exit_day'])}."] if held["exit_day"] else []),
             "symbol": underlying, "skipped_entries": skipped,
             "period": {"start": curve.index[0].strftime("%Y-%m-%d"), "end": curve.index[-1].strftime("%Y-%m-%d"),
                        "bars": len(bars), "days": len(curve)},

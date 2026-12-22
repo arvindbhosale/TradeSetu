@@ -15,6 +15,7 @@ import webbrowser
 import uvicorn
 
 from . import APP_NAME
+from .backup import apply_pending, hold
 from .server import create_app
 
 # The usual local port: a fixed one keeps the Kite Connect redirect URL the same at every start.
@@ -49,6 +50,7 @@ def main(argv: list[str] | None = None) -> None:
         serve_hosted(args.host or "0.0.0.0", args.port or int(os.environ.get("PORT", "8000")))
         return
 
+    apply_pending()
     port = args.port or _free_port()
     if args.desktop:
         _desktop_diagnostics()
@@ -58,14 +60,7 @@ def main(argv: list[str] | None = None) -> None:
     _resume_kite(app, f"http://127.0.0.1:{port}/broker/callback")
     app.state.self_url = f"http://127.0.0.1:{port}"
     atexit.register(app.state.script_host.stop_all)
-    app.state.algos.start()
-    app.state.chain_recorder.start()
-    app.state.scalper.start()
-    app.state.overnight_buy.start()
-    app.state.sectors.start()
-    app.state.price_alerts.start()
-    app.state.telegram_control.start()
-    _start_indices(app)
+    _start_engines(app)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     url = f"http://127.0.0.1:{port}/"
 
@@ -112,6 +107,8 @@ def _resume_kite(app, redirect_uri: str) -> bool:
     from .brokers import resume as resume_rest
     from .kiteconnect import resume
 
+    if hold():
+        return False
     try:
         return resume(app.state.kite, app.state.settings, redirect_uri) or resume_rest(
             app.state.kite, app.state.settings, redirect_uri)
@@ -164,6 +161,25 @@ def _quit_when_stdin_closes(server: uvicorn.Server) -> None:
     threading.Thread(target=watch, name="desk-parent-watch", daemon=True).start()
 
 
+def _start_engines(app) -> None:
+    """Start the clocks. After a restore only market data runs: whatever can trade, watch a position or read the
+    Telegram bot waits until the user starts this desk, because the old one may still be doing it."""
+    trading = [app.state.algos, app.state.chain_recorder, app.state.scalper, app.state.overnight_buy,
+               app.state.price_alerts, app.state.telegram_control]
+
+    def start_trading():
+        for engine in trading:
+            engine.start()
+
+    app.state.start_trading = start_trading
+    if hold():
+        logging.getLogger(__name__).warning("Restored from a backup: on hold until started in Settings → Your data.")
+    else:
+        start_trading()
+    app.state.sectors.start()
+    _start_indices(app)
+
+
 def _start_indices(app) -> None:
     """Keep the index board fresh: constituent lists daily, levels and live quotes through the day."""
     indices = app.state.indices
@@ -196,6 +212,7 @@ def serve_hosted(host: str, port: int) -> None:
     from .auth import Auth, AuthNotConfigured
     from .settings import DEFAULT_MCP_CONFIG, Settings
 
+    apply_pending()                 # a restore waiting to be put in place, before anything reads the old files
     try:
         auth = Auth.from_env()
     except AuthNotConfigured as exc:
@@ -216,18 +233,11 @@ def serve_hosted(host: str, port: int) -> None:
                      kite_proxy=kite_url.rsplit("/", 1)[0] if kite_url else None)
     app.state.self_url = f"http://127.0.0.1:{port}"     # Python scripts call back here, inside the container
     atexit.register(app.state.script_host.stop_all)
-    app.state.algos.start()
-    app.state.chain_recorder.start()
-    app.state.scalper.start()
-    app.state.overnight_buy.start()
-    app.state.sectors.start()
-    app.state.price_alerts.start()
-    app.state.telegram_control.start()
-    _start_indices(app)
+    _start_engines(app)
     public_url = (os.environ.get("DESK_PUBLIC_URL") or "").strip().rstrip("/")
     if _resume_kite(app, f"{public_url}/broker/callback" if public_url else ""):
         kite_url = ""            # today's Kite Connect login is back; no MCP server to wait for
-    if kite_url and settings.get("broker") == "kite" and not getattr(app.state.kite, "is_direct", False):
+    if kite_url and not hold() and settings.get("broker") == "kite" and not getattr(app.state.kite, "is_direct", False):
         # Reconnect to the Kite server after a redeploy without waiting for a click.
         # Signing in to Kite itself is still the user's step, every morning.
         def connect_kite():

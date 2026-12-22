@@ -12,12 +12,26 @@ TICK = 0.05   # a multiple of 0.05 is valid at every tick size the exchanges use
 
 
 # Exchange holidays as "YYYY-MM-DD". Filled from Settings; the exchange publishes the list each year.
+# HOLIDAYS is the days in Settings and the days on NSE's own list together.
 HOLIDAYS: set[str] = set()
+_LISTS: dict[str, set[str]] = {"settings": set(), "exchange": set()}
+
+
+def _merge(which: str, dates) -> None:
+    _LISTS[which] = {str(d) for d in dates}
+    merged = _LISTS["settings"] | _LISTS["exchange"]
+    HOLIDAYS.intersection_update(merged)            # never empty in between: algos read it from other threads
+    HOLIDAYS.update(merged)
 
 
 def set_holidays(dates) -> None:
-    HOLIDAYS.clear()
-    HOLIDAYS.update(str(d) for d in dates)
+    """The holidays listed in Settings."""
+    _merge("settings", dates)
+
+
+def set_exchange_holidays(dates) -> None:
+    """The holidays on NSE's own list, fetched by the desk (``kitereminder``). They count with the ones in Settings."""
+    _merge("exchange", dates)
 
 
 def is_trading_day(moment: datetime) -> bool:

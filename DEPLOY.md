@@ -139,6 +139,12 @@ to the desk and to Kite again after each deploy.
 
 ## Backup
 
+From the desk: **Settings → Your data → Download all data** saves everything as one zip file on your computer, and
+**Restore from a backup file** puts it on a new server (the restored desk stays on hold until you start it, so it
+never trades beside the old one). The environment variables of step 4 are not in the file.
+
+From the VPS itself:
+
 Everything is in the Docker volume `desk_data` (settings with your API keys,
 paper account, algos, order journal). Back it up from the VPS:
 

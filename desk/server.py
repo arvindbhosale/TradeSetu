@@ -46,6 +46,7 @@ from tradingagents.portfolio import PortfolioContext, Position
 from . import (
     APP_NAME,
     __version__,
+    backup as backup_module,
     charts,
     custom as custom_module,
     data,
@@ -451,6 +452,16 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         response.set_cookie(REMEMBER_COOKIE, value, max_age=REMEMBER_DAYS * 86400, httponly=True, samesite="lax",
                             secure=_secure(request), path="/")
 
+    # After a restore the desk only shows its data until the user starts it: the old desk may still be trading.
+    held = {"on": backup_module.hold() is not None}
+
+    def allowed_on_hold(method: str, path: str) -> bool:
+        if path.startswith(("/broker/", "/kite/", "/hook/", "/api/v1/")):
+            return False                         # broker sign-ins, webhooks and API programs
+        return method in ("GET", "HEAD") or path.startswith((
+            "/api/backup", "/api/restore", "/api/login", "/api/logout", "/api/passkey", "/api/2fa", "/api/devices",
+            "/api/disclaimer", "/api/settings", "/api/download/handoff"))
+
     @app.middleware("http")
     async def guard(request: Request, call_next):
         host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
@@ -461,6 +472,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                                                         and host not in local_hosts):
             return JSONResponse({"error": "forbidden host"}, status_code=403)
         if path.startswith(("/api/v1/", "/hook/")):
+            if held["on"]:
+                return JSONResponse({"error": backup_module.ON_HOLD, "on_hold": True}, status_code=423)
             # Programs, not browsers: an API key (scripts, Amibroker, Excel) or a webhook's secret URL
             # (TradingView, ChartInk). No session, no page token; desk/automation.py checks each.
             if path.startswith("/api/v1/"):
@@ -514,6 +527,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             sent = request.headers.get("x-desk-token", "")
             if not hmac.compare_digest(sent, token):
                 return JSONResponse({"error": "missing or wrong session token"}, status_code=401)
+        if held["on"] and not allowed_on_hold(request.method, path):
+            return JSONResponse({"error": backup_module.ON_HOLD, "on_hold": True}, status_code=423)
         started = time.monotonic()
         response = await call_next(request)
         took = time.monotonic() - started
@@ -884,7 +899,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             "today": get_current_date(), "settings": settings.public(),
             "providers": dict(PROVIDER_API_KEY_ENV.items()),
             "kite": kite.status(), "brokers": broker_catalog(), "session": market.session_status(), "llm_problem": llm_ready(),
-            "hosted": hosted, "user": auth.username if hosted else None,
+            "hosted": hosted, "user": auth.username if hosted else None, "hold": backup_module.hold(),
             "window": desk.window_status(), "llm_presets": LLM_PRESETS, "llm_models": _llm_models(),
             "trend_methods": __import__("desk.trend", fromlist=["METHODS"]).METHODS,
             "fundamental_labels": FUNDAMENTAL_LABELS, "optimise_objectives": OBJECTIVES,
@@ -4358,6 +4373,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             min_days=_number(payload, "min_days", 0 if minutes else 1), weekdays=tuple(weekdays),
             entry_time=times[0], exit_time=times[1], exit_days_before=int(_number(payload, "exit_days_before", 0)),
             exit_weekday=_exit_weekday(payload) if mode == "positional" else None,
+            exit_expiry=payload.get("exit_expiry") if mode == "positional" else None,
             leg_sl_pct=_number(payload, "leg_sl_pct", 0), stop_pct=_number(payload, "stop_pct", 0),
             target_pct=_number(payload, "target_pct", 0), pct_of=str(payload.get("pct_of") or "premium"), signal=signal, margin_pct=_number(payload, "margin_pct", 12),
             iv_scale=_number(payload, "iv_scale", 1.0), skew=_number(payload, "skew", 0.0),
@@ -4716,6 +4732,97 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         data_ = btexport.workbook(result, checks=checks, notes=notes, app_name=APP_NAME)
         return Response(data_, media_type=XLSX_TYPE,
                         headers={"Content-Disposition": f'attachment; filename="{btexport.filename(result, APP_NAME)}"'})
+
+    # -- all data as one file, and back (Settings → Your data) -------------------------------------------------
+
+    def everything_live() -> list[str]:
+        names = [a["name"] for a in algos.list() if a["enabled"] and a["mode"] == "live"]
+        for more in algos.extra_live:
+            names += more()
+        return names
+
+    backups = app.state.backups = backup_module.Backups(live_names=everything_live)
+    algos.extra_ticks.append(backups.tick)
+
+    @app.get("/api/backup")
+    def backup_status(sizes: bool = False):
+        return {**backups.status(), "hosted": hosted, **({"stored": backup_module.inventory()} if sizes else {})}
+
+    @app.post("/api/backup")
+    def backup_start(payload: dict):
+        password = str(body_of(payload).get("password") or "")
+        if password and hosted and not auth.check_password(password):
+            raise ValueError("That is not this desk's sign-in password.")
+        backups.start(password)
+        if password:
+            desk.notifier.notify("Backup with keys", "A backup file holding your broker keys (locked with the desk "
+                                 "password) is being made. If that was not you, change the desk password.", "warn")
+        return backups.status()
+
+    @app.post("/api/backup/cancel")
+    def backup_cancel():
+        backups.cancel()
+        return backups.status()
+
+    @app.delete("/api/backup")
+    def backup_delete():
+        backups.delete()
+        return backups.status()
+
+    @app.get("/dl/backup/{token}")
+    def backup_file(token: str):
+        """The finished file, by its own random link: a browser can carry on a broken download with it (byte
+        ranges) after the sign-in ended or the desk restarted, and the phone app can hand it to the browser."""
+        path = backups.path_of(token)
+        if path is None:
+            return HTMLResponse("<p>This download has expired. Make a new file in Settings, Your data.</p>", status_code=404)
+        return FileResponse(path, media_type="application/zip", filename=path.name)
+
+    @app.post("/api/restore/upload")
+    def restore_upload(payload: dict):
+        payload = body_of(payload)
+        return backups.upload_begin(str(payload.get("name") or ""), payload.get("size"))
+
+    @app.post("/api/restore/chunk")
+    async def restore_chunk(request: Request, offset: int):
+        if int(request.headers.get("content-length") or 0) > backup_module.UPLOAD_CHUNK_MAX:
+            raise ValueError("That piece is too large.")
+        raw = bytearray()
+        async for block in request.stream():
+            raw += block
+            if len(raw) > backup_module.UPLOAD_CHUNK_MAX:
+                raise ValueError("That piece is too large.")
+        return await run_in_threadpool(backups.upload_chunk, offset, bytes(raw))
+
+    @app.get("/api/restore")
+    def restore_describe():
+        return backups.describe()
+
+    @app.delete("/api/restore")
+    def restore_drop():
+        backups.upload_drop()
+        return backups.status()
+
+    @app.post("/api/restore")
+    def restore_run(payload: dict):
+        payload = body_of(payload)
+        if payload.get("confirm") is not True:
+            raise ValueError("Confirm that everything on this desk is to be replaced.")
+        backups.restore(str(payload.get("password") or ""))
+        return backups.status()
+
+    @app.post("/api/restore/start")
+    def restore_start_desk(payload: dict):
+        """End the hold: the user says the old desk is off."""
+        if body_of(payload).get("old_desk_off") is not True:
+            raise ValueError("Switch the old desk off first, then tick the box.")
+        if held["on"]:
+            backup_module.release_hold()
+            held["on"] = False
+            start = getattr(app.state, "start_trading", None)
+            if start:
+                start()
+        return backups.status()
 
     handoffs: dict[str, tuple[float, str, str, bytes]] = {}
 

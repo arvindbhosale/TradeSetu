@@ -223,6 +223,10 @@ class FnoAlgoEngine:
             conditions = entryfilter.from_saved(algo.get("entry_filter"))
             algo["entry_filter_text"] = (conditions.text(optstrat.SERIES.get(conditions.premium_series, "").lower())
                                          if conditions.active else "")
+            if algo["schedule"] == "positional":
+                algo["exit_text"] = self.exit_words(algo)
+            if algo["book"]:
+                algo["book"]["exit_plan"] = self.exit_plan(algo, algo["book"])
         return out
 
     def get(self, algo_id: str) -> dict:
@@ -474,6 +478,15 @@ class FnoAlgoEngine:
             if out["schedule"] != "positional" or kind != "structure":
                 raise AlgoError("Exit on a weekday is for positional option strategies.")
             out["exit_weekday"] = number("exit_weekday", 4, 0, 4, "Exit day (0 Monday to 4 Friday)", True)
+        try:
+            out["exit_expiry"] = optstrat.check_exit_expiry(raw.get("exit_expiry"), underlying)
+        except ValueError as exc:
+            raise AlgoError(str(exc)) from None
+        if out["exit_expiry"]:
+            if out["schedule"] != "positional" or kind != "structure":
+                raise AlgoError("Exit on an expiry is for positional option strategies.")
+            if out["exit_weekday"] is not None:
+                raise AlgoError("Choose one exit day: a weekday or an expiry.")
         out["expiry_ahead"] = ahead if kind == "structure" else 0
         expiry = str(raw.get("expiry") or "").strip()
         if expiry:
@@ -542,7 +555,8 @@ class FnoAlgoEngine:
     # While legs are open, only these can change: they are read afresh on every check and touch no leg's state.
     OPEN_EDITABLE = ("be_alert", "be_near", "max_loss", "target", "stop_pct", "target_pct", "pct_of", "rr", "hedge_exit", "limit_buffer_pct",
                      "max_spread_pct", "spread_cost_pct", "leg_exits", "leg_scope", "lock", "entry_filter",
-                     "steps", "adds", "exit_weekday")
+                     "steps", "adds", "exit_weekday", "exit_expiry", "exit_days_before")
+    _EXIT_DAY = ("exit_weekday", "exit_expiry", "exit_days_before", "exit_time")
     _DERIVED = ("exchange", "structure_name", "naked", "leg_sl_pct", "strategy_name", "legs_text", "leg_gaps")
 
     def update(self, algo_id: str, raw: dict) -> dict:
@@ -565,6 +579,9 @@ class FnoAlgoEngine:
             for key in ("expiry", "expiry_ahead", "entry_filter"):   # an edit that does not mention them keeps them
                 if key not in raw and algo.get(key) and str(raw.get("kind", algo["kind"])) == "structure":
                     keep[key] = algo[key]
+            if algo.get("exit_expiry") and not {"exit_expiry", "exit_weekday"} & set(raw) \
+                    and str(raw.get("schedule", algo["schedule"])) == "positional":
+                keep["exit_expiry"] = algo["exit_expiry"]
             config = self.validate({**raw, **keep, "name": algo["name"]})
             changed = [k for k in config if k not in self._DERIVED and config[k] != algo.get(k)]
             if algo.get("leg_exits") is None and "leg_exits" in changed \
@@ -573,14 +590,22 @@ class FnoAlgoEngine:
             for key, default in (("rr", 0.0), ("hedge_exit", "all")):
                 if key in changed and algo.get(key) is None and config[key] == default:
                     changed.remove(key)                      # saved before this setting, left at its default
+            if algo.get("exit_expiry") is None and "exit_expiry" in changed and config["exit_expiry"] is None:
+                changed.remove("exit_expiry")                # saved before this setting
             if not changed:
                 return _copy(algo)
             if algo["book"]:
                 locked = [k for k in changed if k not in self.OPEN_EDITABLE]
                 if locked:
                     raise AlgoError("This algo has open legs. While it does, only the maximum loss, the target, the "
-                                    "exit rules for each leg, the profit steps, the adds and the limit buffer can "
-                                    "change. Exit, or clear the legs, to change the rest.")
+                                    "exit rules for each leg, the exit day, the profit steps, the adds and the limit "
+                                    "buffer can change. Exit, or clear the legs, to change the rest.")
+                if any(k in changed for k in self._EXIT_DAY):
+                    now, plan = self._now(), self.exit_plan({**algo, **config}, algo["book"])
+                    if plan and (now.strftime("%Y-%m-%d"), now.strftime("%H:%M")) >= (plan["date"], plan["time"]):
+                        raise AlgoError(f"With this exit day the open position should already have left on "
+                                        f"{_day(plan['date'])} at {plan['time']}. Choose a later one, or press Exit to "
+                                        f"close it now.")
             was_enabled = algo["enabled"]
             algo.update(config)
             core = [k for k in changed if k not in self.OPEN_EDITABLE]
@@ -599,10 +624,7 @@ class FnoAlgoEngine:
         what = algo["structure_name"] if algo["kind"] == "structure" else f"{algo['underlying']} futures {algo['direction']}"
         how = {"intraday": f"intraday {algo['entry_time']}-{algo['exit_time']}",
                "positional": f"positional from {algo['entry_time']}, out "
-                             + (f"on {_WEEKDAYS[algo['exit_weekday']]} at {algo['exit_time']} (or "
-                                if algo.get("exit_weekday") is not None else "")
-                             + f"{algo['exit_days_before']} trading day(s) before expiry"
-                             + (")" if algo.get("exit_weekday") is not None else ""),
+                             + self.exit_words(algo),
                "overnight": f"{'sell' if algo.get('direction') == 'short' else 'enter'} today at {algo['entry_time']}, "
                             f"exit next trading day at {algo['exit_time']}",
                "signal": f"on {algo.get('strategy_name')} signals"
@@ -813,8 +835,25 @@ class FnoAlgoEngine:
         return dates
 
     @staticmethod
-    def _exit_rule_text(algo: dict) -> str:
-        if algo["schedule"] == "positional" and algo["exit_days_before"]:
+    def exit_words(algo: dict) -> str:
+        """The day and time a positional algo leaves, in words: "on this week's expiry at 15:10"."""
+        before, at = int(algo.get("exit_days_before") or 0), f"at {algo['exit_time']}"
+        if algo.get("exit_expiry"):
+            return ("" if before else "on ") + f"{optstrat.exit_expiry_words(algo['exit_expiry'], before)} {at}"
+        own = f"{before} trading day(s) before the legs' expiry" if before else "on the legs' expiry day"
+        if algo.get("exit_weekday") is not None:
+            return f"on {_WEEKDAYS[algo['exit_weekday']]} {at} (or {own}, if sooner)"
+        return f"{own} {at}"
+
+    @staticmethod
+    def _own_before(algo: dict) -> int:
+        """Trading days before the legs' own expiry a position is closed. "Exit days before expiry" counts from the
+        expiry chosen in "Exit on" when there is one; the legs' own expiry day is then the latest exit."""
+        return algo["exit_days_before"] if algo["schedule"] == "positional" and not algo.get("exit_expiry") else 0
+
+    @classmethod
+    def _exit_rule_text(cls, algo: dict) -> str:
+        if cls._own_before(algo):
             return f"out {algo['exit_days_before']} trading day(s) before expiry at {algo['exit_time']}"
         return f"out on expiry day at {algo['exit_time']}"
 
@@ -825,8 +864,10 @@ class FnoAlgoEngine:
         now = self._now()
         if self._metal(algo) and mcx.in_delivery_window(expiry, now, self.desk.settings.get("mcx_exit_days")):
             return True
+        if not self._metal(algo):               # a holiday announced after the entry moves the expiry a day earlier
+            expiry = optstrat.days_before(datetime.strptime(expiry, "%Y-%m-%d").date(), 0, self._trading).isoformat()
         days = self.sessions_to(expiry, now)
-        before = algo["exit_days_before"] if algo["schedule"] == "positional" else 0
+        before = self._own_before(algo)
         return days < before or (days <= before and now.strftime("%H:%M") >= algo["exit_time"])
 
     @staticmethod
@@ -1007,6 +1048,15 @@ class FnoAlgoEngine:
                 raise ExpiryInsideExit(
                     f"The {_day(near)} {u} expiry of this algo's earliest leg is already inside the exit rule "
                     f"({self._exit_rule_text(algo)}), so no entry is made today.")
+        exits = self._exit_expiries(algo, self._now().strftime("%Y-%m-%d")) if algo.get("exit_expiry") else {}
+        if algo.get("exit_expiry"):
+            leave = self.exit_day(algo, {"day": self._now().strftime("%Y-%m-%d"), "exits": exits})
+            if leave is None:
+                raise AlgoError(f"{optstrat.EXIT_EXPIRIES[algo['exit_expiry']].capitalize()}, the exit day, is not in the "
+                                f"contract list for {u}. Refresh the contract list on the F&O tab.")
+            if leave <= self._now().strftime("%Y-%m-%d"):
+                raise ExpiryInsideExit(f"The exit day, {self.exit_words(algo)}, is {_day(leave)}: not after today, so no "
+                                       f"entry is made today.")
         if metal:
             # MCX options are written on a futures contract, not on spot: that future's price is the "spot" here.
             underlying_future = self._future(algo, after=near)
@@ -1082,7 +1132,7 @@ class FnoAlgoEngine:
         margin = optstrat.estimate_margin([{**g, "entry": g["ltp"]} for g in legs], spot, algo["lots"] * lot,
                                           margin_pct) * factor
         net = sum(-g["action"] * g["ratio"] * g["ltp"] for g in legs if g["type"] != "FUT") * algo["lots"] * lot * factor
-        out = {"spot": spot, "atm": atm, "near": near, "far": far, "legs": legs, "margin": round(margin, 0), "quotes": quotes,
+        out = {"spot": spot, "atm": atm, "near": near, "far": far, "exits": exits, "legs": legs, "margin": round(margin, 0), "quotes": quotes,
                "net_premium": round(net, 2), "expiry_day_margin": expiry_day, "margin_source": "estimate",
                "margin_estimate": round(margin, 0), "hedge_benefit": None, "margin_note": None}
         if exact and not any(g.get("price_held") for g in legs):    # a held entry asks Zerodha once it can enter
@@ -1146,6 +1196,7 @@ class FnoAlgoEngine:
             held = self._entry_held(algo)
         order = sorted(plan["legs"], key=lambda g: g["action"] < 0)        # bought legs first
         return {"spot": plan["spot"], "atm": plan["atm"], "near_expiry": plan["near"], "far_expiry": plan["far"],
+                "exit_plan": self.exit_plan(algo, self._plan_book(plan)),
                 "margin": plan["margin"], "funds": funds, "net_premium": plan["net_premium"],
                 "naked": algo["naked"], "expiry_day_margin": plan["expiry_day_margin"],
                 "margin_source": plan["margin_source"], "margin_estimate": plan["margin_estimate"],
@@ -1158,6 +1209,7 @@ class FnoAlgoEngine:
                 + [f"Entry would be held now: {p}." for p in self.entry_problems(algo, plan)]
                 + ([f"Entry would wait now: {held}."] if held else [])
                 + [f"Entry would wait now: {g['price_held']}." for g in plan["legs"] if g.get("price_held")]
+                + [w for w in [self._exit_note(algo, plan), self._no_holidays_note(algo, plan)] if w]
                 + self.exit_checks(algo, [{**g, "price": g["ltp"]} for g in plan["legs"] if g.get("ltp")],
                                    capital=plan["margin"]),
                 "notes": ["Bought legs are sent first; sold legs only after every bought leg has filled.",
@@ -1402,15 +1454,89 @@ class FnoAlgoEngine:
             return MCX_LAST if algo.get("underlying") in mcx.METALS else "15:29"
         return algo["exit_time"]
 
+    @staticmethod
+    def _trading(day) -> bool:
+        return market.is_trading_day(datetime(day.year, day.month, day.day, 12, tzinfo=market.IST))
+
+    def _exit_expiries(self, algo: dict, day: str) -> dict[str, str]:
+        """The expiry of each "Exit on" choice (``optstrat.EXIT_EXPIRIES``) for a position opened on ``day``: the listed
+        ones after that day, which the exchange has already moved for holidays. For a day gone by, when earlier ones have
+        dropped off the list, an index's are worked out from the calendar."""
+        u, today = algo["underlying"], self._now().strftime("%Y-%m-%d")
+        out: dict[str, str] = {}
+        for kind in ("weekly", "monthly") if u in WEEKLY else ("monthly",):
+            listed = [d for d in self._expiries({**algo, "expiry_kind": kind}) if d > day] if day >= today else []
+            for series in optstrat.EXIT_EXPIRIES:
+                of, n = optstrat.series_kind(series)
+                if of != kind:
+                    continue
+                if day >= today:
+                    if len(listed) > n:
+                        out[series] = listed[n]
+                elif u in INDICES:
+                    moment = pd.Timestamp(day) + pd.Timedelta(days=1)
+                    out[series] = optstrat.expiry_ahead_of(u, moment, kind, 0.0, n,
+                                                           frozenset(market.HOLIDAYS)).strftime("%Y-%m-%d")
+        return out
+
     def exit_day(self, algo: dict, book: dict) -> str | None:
-        """The day a positional algo with an exit weekday leaves on (YYYY-MM-DD), from the day its position opened;
-        None without an exit weekday."""
-        weekday = algo.get("exit_weekday")
-        if weekday is None or algo.get("schedule") != "positional" or not book.get("day"):
+        """The day a positional algo with an exit weekday or an exit expiry leaves on (YYYY-MM-DD), from the day its
+        position opened; None without either. A day that turns out to be a holiday moves to the trading day before."""
+        weekday, series = algo.get("exit_weekday"), algo.get("exit_expiry")
+        if algo.get("schedule") != "positional" or not book.get("day") or (weekday is None and not series):
             return None
+        if series:
+            at = (book.get("exits") or self._exit_expiries(algo, book["day"])).get(series)
+            return at and optstrat.days_before(datetime.strptime(at, "%Y-%m-%d").date(), algo["exit_days_before"],
+                                               self._trading).isoformat()
         opened = datetime.strptime(book["day"], "%Y-%m-%d").date()
-        return optstrat.exit_day(opened, int(weekday), lambda d: market.is_trading_day(
-            datetime(d.year, d.month, d.day, 12, tzinfo=market.IST))).isoformat()
+        return optstrat.exit_day(opened, int(weekday), self._trading).isoformat()
+
+    def exit_plan(self, algo: dict, book: dict) -> dict | None:
+        """The date and time a positional option position leaves by its exit day or its legs' expiry, whichever is
+        first, and why: {"date", "time", "why", "text"}. None for other schedules."""
+        if algo.get("schedule") != "positional" or algo["kind"] != "structure" or not book.get("near"):
+            return None
+        near, before = datetime.strptime(book["near"], "%Y-%m-%d").date(), self._own_before(algo)
+        if self._metal(algo):                       # out before physical delivery, whatever the days before expiry say
+            cutoff = near - timedelta(days=int(self.desk.settings.get("mcx_exit_days")))
+            own, why = min(cutoff, optstrat.days_before(near, before, self._trading)), "delivery cut-off"
+        else:
+            own = optstrat.days_before(near, before, self._trading)
+            why = f"{before} trading day{'' if before == 1 else 's'} before the legs' expiry" if before else \
+                "the legs' expiry day"
+        day, chosen = own.isoformat(), self.exit_day(algo, book)
+        if chosen and chosen <= day:
+            day = chosen
+            why = (optstrat.exit_expiry_words(algo["exit_expiry"], algo["exit_days_before"]) if algo.get("exit_expiry")
+                   else f"exit on {_WEEKDAYS[algo['exit_weekday']]}")
+        words = datetime.strptime(day, "%Y-%m-%d").strftime("%a %d %b %Y")
+        return {"date": day, "time": algo["exit_time"], "why": why, "text": f"{words}, {algo['exit_time']} ({why})"}
+
+    def _no_holidays_note(self, algo: dict, plan: dict) -> str | None:
+        """A warning when the exit is counted in trading days, or on a weekday, in a year whose holidays are not known."""
+        leaving = self.exit_plan(algo, self._plan_book(plan))
+        if not leaving or not (algo["exit_days_before"] or algo.get("exit_weekday") is not None):
+            return None
+        years = sorted({self._now().strftime("%Y"), leaving["date"][:4], plan["near"][:4]})
+        unknown = [y for y in years if not any(d.startswith(y) for d in market.HOLIDAYS)]
+        if not unknown:
+            return None
+        return (f"No exchange holidays are known for {' and '.join(unknown)}: the exit date counts every weekday as a trading "
+                f"day. The desk reads NSE's list by itself; if it cannot, add the holidays in Settings.")
+
+    def _plan_book(self, plan: dict) -> dict:
+        return {"day": self._now().strftime("%Y-%m-%d"), "near": plan["near"], "exits": plan.get("exits")}
+
+    def _exit_note(self, algo: dict, plan: dict) -> str | None:
+        """A warning when the exit expiry chosen is no earlier than the legs' own expiry, so it closes nothing early:
+        "second weekly" legs entered on an expiry day count that day's expiry as the first."""
+        leave = self.exit_day(algo, self._plan_book(plan)) if algo.get("exit_expiry") else None
+        if not leave or not plan["near"] or leave < plan["near"]:
+            return None
+        return (f"Entered today, the legs expire on {_day(plan['near'])} and {self.exit_words(algo)} is {_day(leave)}, so the "
+                f"position is held until its own expiry day. On an expiry day the legs count that day's expiry as the "
+                f"first one: to leave a week early every time, set Enter only if expiry is at least 1 day.")
 
     def _wanted(self, algo: dict, force: bool) -> int:
         """+1 (or -1 for a short future) when the algo should open now, else 0."""
@@ -1612,7 +1738,7 @@ class FnoAlgoEngine:
                 g["wait"] = True                 # its own entry time is later: its strike is picked then
         algo["book"] = {"phase": "opening", "direction": direction, "opened": self._now().strftime("%Y-%m-%d %H:%M"),
                         "day": today, "spot": round(plan["spot"], 2), "near": plan["near"], "far": plan["far"],
-                        "margin": plan["margin"], "legs": plan["legs"], "reason": None, "peak": 0.0,
+                        "exits": plan["exits"], "margin": plan["margin"], "legs": plan["legs"], "reason": None, "peak": 0.0,
                         "lots_open": algo["lots"], "steps_done": 0, "partials": [], "adds_done": 0, "adds": [],
                         "floor": None}
         legs = ", ".join(f"{'+' if g['action'] > 0 else '−'}{g['quantity']} {g['tradingsymbol']} @ "
@@ -1624,6 +1750,9 @@ class FnoAlgoEngine:
         margin = (f"{plan.get('margin_owner') or 'Zerodha'}'s margin ₹{plan['margin']:,.0f}" if plan["margin_source"] == "kite"
                   else f"Margin about ₹{plan['margin']:,.0f} (estimate)")
         self._log(algo, f"Entering at {algo['underlying']} {plan['spot']:,.2f}: {legs}. {margin}.")
+        leaving = self.exit_plan(algo, algo["book"])
+        if leaving:
+            self._log(algo, f"Exits {leaving['text']}, unless a stoploss, target or other exit rule comes first.")
         return self._work_open(algo)
 
     def entry_problems(self, algo: dict, plan: dict) -> list[str]:
@@ -1845,7 +1974,9 @@ class FnoAlgoEngine:
                 return self._begin_close(algo, why, block=False)
         leave = self.exit_day(algo, book)
         if leave and (today > leave or (today == leave and now.strftime("%H:%M") >= algo["exit_time"])):
-            return self._begin_close(algo, f"exit day: {_WEEKDAYS[algo['exit_weekday']]} {algo['exit_time']}"
+            what = (optstrat.exit_expiry_words(algo["exit_expiry"], algo["exit_days_before"]) if algo.get("exit_expiry")
+                    else _WEEKDAYS[algo["exit_weekday"]])
+            return self._begin_close(algo, f"exit day: {what} {algo['exit_time']}"
                                      + ("" if today == leave else f" (due {leave}; the desk was not running then)"),
                                      block=True)
         rules = entryfilter.from_saved(algo.get("entry_filter"))
