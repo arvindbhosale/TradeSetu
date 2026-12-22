@@ -302,6 +302,7 @@
     const banner = $("#banner");
     const s = state.app.settings;
     const parts = [];
+    if (state.app.hold) parts.push("Restored desk, on hold: nothing trades yet. Settings → Your data → Start this desk.");
     if (s.kill_switch) parts.push("Kill switch is on: no orders can be placed.");
     if (state.mode === "live") {
       if (!s.live_enabled) parts.push("Live mode selected, but live orders are switched off in Settings.");
@@ -3708,6 +3709,16 @@
       const credential = await Passkey.create(begun.options);
       const done = await api("/passkeys", { method: "POST", body: { token: begun.token, credential, name: name.value || navigator.platform || "Passkey" } });
       renderPasskeys(done.passkeys); }) })), fail);
+  }
+
+  // Settings → Your data loads when it is first looked at: it measures every stored file.
+  function startYourData() {
+    const watch = new IntersectionObserver((seen) => {
+      if (!seen.some((s) => s.isIntersecting)) return;
+      watch.disconnect();
+      import("/static/backup.js").then((mod) => mod.mount($("#data-panel")));
+    });
+    watch.observe($("#data-panel"));
   }
 
   async function startDevices() {
@@ -7465,7 +7476,7 @@
     bta.start.value = iso(month); bta.end.value = today; bta.end.max = today;
     $("#form-order").product.value = state.app.settings.product;
     $("#form-order").risk_pct.value = state.app.settings.risk_per_trade_pct;
-    fillSettings(); setMode("paper"); startSectors(); startCharts(); startSecurity(); startOptimiser(); startPairs(); startSignalTest(); startPriceAlerts(); startAiScan(); startOptionsBacktest(); startPrevdayBacktest(); startEmaRetestBacktest(); startFuturesBacktest(); startStructures(); startPortfolios(); startScreens(); startOptionChain(); startMarginCalc(); startAlgos(); startFnoAlgos(); startDeltaAlgos(); startDeltaBacktest(); startCryptoOptions(); startBuilder(); startScanner(); startGtt(); startMarketTools(); renderTheme(); startTicker(); applyMarkets();
+    fillSettings(); setMode("paper"); startSectors(); startCharts(); startSecurity(); startYourData(); startOptimiser(); startPairs(); startSignalTest(); startPriceAlerts(); startAiScan(); startOptionsBacktest(); startPrevdayBacktest(); startEmaRetestBacktest(); startFuturesBacktest(); startStructures(); startPortfolios(); startScreens(); startOptionChain(); startMarginCalc(); startAlgos(); startFnoAlgos(); startDeltaAlgos(); startDeltaBacktest(); startCryptoOptions(); startBuilder(); startScanner(); startGtt(); startMarketTools(); renderTheme(); startTicker(); applyMarkets();
     syncSharedDates(); showBacktestPane($("#bt-what").value);
     if (state.app.hosted) { $("#logout").hidden = false; $("#logout-2").hidden = false; $("#logout").title = "Signed in as " + state.app.user; }
     const wanted = location.hash.slice(1);        // an app shortcut or a reload opens the same section
