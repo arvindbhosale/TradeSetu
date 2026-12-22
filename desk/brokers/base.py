@@ -92,7 +92,7 @@ class RestBroker:
         self.masters = MasterCache(self._load_instruments)
         self.tools = {}
         self.local_gtt = LocalGtt(self, None if session_path is None else Path(session_path).with_name("broker-gtts.json"))
-        self._auto_login_at = 0.0
+        self._auto_login_at = float("-inf")      # never tried; 0 would mean "when the machine booted"
         self._auto_login_failed: str | None = None
 
     # -- lifecycle ---------------------------------------------------------
