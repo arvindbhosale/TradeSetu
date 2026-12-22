@@ -186,6 +186,7 @@ A `desk` container that says `Restarting` is crashing at start, and the browser 
 | "Wrong username or password" with the right ones | The container received a different value than you typed in the panel, usually because of `$`, `#` or quotes in the password. Check with `docker exec -it <desk-container-name> python -m desk.auth check`, and see the reason in `docker logs <desk-container-name> \| grep -i sign-in`. Change the password to letters, digits, `-`, `_` and redeploy |
 | Locked out of two-factor sign-in (phone and recovery codes lost) | Add `DESK_2FA_RESET=1` to the service's environment, redeploy, sign in with the password, set two-factor up again, then remove the variable and redeploy |
 | Results Drift or Whale Deals: "403 Forbidden" | NSE/BSE block the VPS address. Set `DESK_EXCHANGE_PROXY` (step 4) and redeploy |
+| Every deploy downloads all Python packages again | Dokploy's **Daily Docker Cleanup** (Web Server settings, on by default) deletes the Docker build cache every night. Switch it off to keep the package cache, and clean up unused images by hand when the disk fills |
 | "Too many failed sign-ins" | 5 wrong passwords lock that IP for 15 minutes. Redeploy to clear it sooner |
 | Kite pill says "not connected" | Trade → Connect. Check `kite-mcp` logs: wrong API key/secret stops it |
 | Kite login ends on an error page | Redirect URL in the Kite console is not exactly `https://<domain>/kite/callback` |

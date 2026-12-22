@@ -1,12 +1,23 @@
 # TradeSetu, hosted. Built by Dokploy (or `docker build .`) from the repo root.
+FROM python:3.12-slim AS deps
+COPY pyproject.toml /pyproject.toml
+RUN python -c "import tomllib; p = tomllib.load(open('/pyproject.toml', 'rb')); \
+print(*p['build-system']['requires'], *p['project']['dependencies'], *p['project']['optional-dependencies']['desk'], sep='\n')" > /deps.txt
+
 FROM python:3.12-slim AS builder
 
-ENV PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+# Long timeout and extra retries: a VPS can get PyPI at well under 100 kB/s.
+ENV PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_DEFAULT_TIMEOUT=120 PIP_RETRIES=10
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 WORKDIR /build
+# Packages first, app code last: a normal code change reuses the package layer and downloads nothing.
+# deps.txt holds only the package names, so other pyproject.toml edits keep that layer too.
+COPY --from=deps /deps.txt /deps.txt
+# The pip cache mount survives a failed or interrupted build, so a retry or a new package only fetches what is missing.
+RUN --mount=type=cache,target=/root/.cache/pip pip install -r /deps.txt
 COPY . .
-RUN pip install --no-cache-dir ".[desk]"
+RUN pip install --no-cache-dir --no-deps --no-build-isolation .
 
 FROM python:3.12-slim
 
