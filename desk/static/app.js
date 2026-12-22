@@ -542,7 +542,7 @@
     };
     return el;
   }
-  const CONDITION_FIELDS = ["cond_vix_min", "cond_vix_max", "cond_vix_exit_below", "cond_vix_exit_above", "cond_premium_series", "cond_premium_min", "cond_premium_max"];
+  const CONDITION_FIELDS = ["cond_vix_min", "cond_vix_max", "cond_vix_exit_below", "cond_vix_exit_above", "cond_premium_series", "cond_premium_min", "cond_premium_max", "be_alert", "be_near"];
 
   function exitRulesBox(leg = false) {
     const what = leg ? "premium" : "price";
@@ -2065,6 +2065,7 @@
     ["stop_pct", "target_pct"].forEach((key) => { form.elements[key].value = a[key] || 0; });
     loadLock(form, a.lock);
     $("#fno-conds").load(a.entry_filter);
+    form.elements.be_alert.checked = a.be_alert !== false; form.elements.be_near.value = a.be_near || "";
     if (a.base_times) { form.entry_time.value = a.base_times[0]; form.exit_time.value = a.base_times[1]; }   // the strategy's own, not the legs' window
     const note = a.book ? `“${a.name}” has open legs, so only the whole position's stoploss and target, each leg's exit rules, the profit steps, the adds and the limit buffer can change. Exit, or clear the legs, to change the rest.`
       : `Editing “${a.name}”. ${a.enabled ? "It keeps running with the new settings." : "It stays stopped."} Changing Paper/Live stops it.`;
@@ -2859,6 +2860,12 @@
     const n = (name) => Number(form[name].value || 0);
     return n("lock_at") ? { at: n("lock_at"), keep: n("lock_keep"), every: n("lock_every"), by: n("lock_by"), per: form.lock_per.value } : null;
   }
+  // "about 24,183 and 24,620 at expiry" for an open option algo with breakeven alerts on.
+  function breakevenWords(a) {
+    const be = a.be_alert && a.book && a.book.breakevens;
+    if (!be || !be.points.length) return "";
+    return `${be.estimate ? "about " : ""}${be.points.map((p) => p.level.toLocaleString("en-IN", { maximumFractionDigits: 2 })).join(" and ")} at expiry`;
+  }
   function loadLock(form, lock) {
     const x = lock || {};
     [["lock_at", "at"], ["lock_keep", "keep"], ["lock_every", "every"], ["lock_by", "by"]].forEach(([name, key]) => { form[name].value = x[key] || 0; });
@@ -2881,7 +2888,7 @@
       lock: lockOf(form), k: num("k"), w: num("w"), lots: num("lots"), leg_exits: legExitsOf(form, "fno-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, max_loss: num("max_loss"), target: num("target"),
       stop_pct: num("stop_pct"), target_pct: num("target_pct"), pct_of: form.kind.value === "structure" ? form.pct_of.value : "premium", ...rrFields(form, ["target", "target_pct"]), limit_buffer_pct: num("limit_buffer_pct"), margin_pct: num("margin_pct"), max_spread_pct: num("max_spread_pct"), spread_cost_pct: num("spread_cost_pct"), mode: form.mode.value, steps: $("#fno-steps").read(), adds: $("#fno-adds").read(),
       ...(form.kind.value === "structure" && fnoLegs ? { legs: fnoLegs.own() || null } : {}),
-      ...(form.kind.value === "structure" ? { entry_filter: $("#fno-conds").read() } : {}),
+      ...(form.kind.value === "structure" ? { entry_filter: $("#fno-conds").read(), be_alert: form.elements.be_alert.checked, be_near: num("be_near") || 0 } : {}),
       ...(form.kind.value === "structure" && form.structure.value === "custom" ? { bias: form.bias.value || null } : {}),
       ...(form.kind.value === "futures" ? { expiry: null, expiry_ahead: 0 } : readExpiryPick(form.expiry_pick)) };
   }
@@ -3119,6 +3126,7 @@
             h("td", { text: g.expiry }), h("td", { class: "num", text: g.quantity }), h("td", { class: "num", text: g.open_qty + (g.stopped ? " (stoploss hit)" : "") + (g.reentry ? " (re-entry)" : "") }),
             h("td", { class: "num", text: g.avg ? rupees(g.avg, 2) : "–" }),
             h("td", { text: g.pending.map((p) => `${p.side} ${p.quantity} @ ${p.price} (#${p.order_id})`).join(", ") || "–" })))))) : null,
+        breakevenWords(a) ? h("p", { class: "hint", text: `Breakevens: ${breakevenWords(a)}` }) : null,
         h("details", {}, h("summary", { text: "Activity" }),
           h("pre", { class: "log", text: a.log.slice().reverse().map((e) => `${e.time_ist}  ${e.message}`).join("\n") })));
     }));

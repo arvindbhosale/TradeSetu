@@ -59,6 +59,9 @@ Rules that matter with real money:
   stoploss planned (``pct_risk``), as the backtest has it.
 - **Expiry.** Every leg is closed at the exit time on its expiry day rather than left to settle (an in-the-money
   option left to expire pays STT on its full value).
+- **Breakeven alerts** (``be_alert``, ``be_near``). Once every leg has filled, the breakevens at expiry are worked out from
+  the real fill prices (``desk.breakeven``) and an alert goes out when the index comes near one and when it reaches it.
+  They only tell; they never place or hold an order.
 """
 
 from __future__ import annotations
@@ -74,13 +77,24 @@ from datetime import datetime, timedelta
 import numpy as np
 import pandas as pd
 
-from . import data, entryfilter, market, mcx, optstrat, quotecheck, risk, scalein, scaleout
+from . import (
+    breakeven,
+    data,
+    entryfilter,
+    market,
+    mcx,
+    optstrat,
+    quotecheck,
+    risk,
+    scalein,
+    scaleout,
+)
 from .algo import AlgoError
 from .broker import Desk, OrderRejected, fees
 from .fno import INDICES
 from .kite import KiteError
 from .margin import MarginUnavailable, basket as zerodha_basket, why_not as margin_why_not
-from .options import SPOT, STRIKE_STEP, YAHOO_SPOT
+from .options import EXPIRY_CLOSE, SPOT, STRIKE_STEP, YAHOO_SPOT
 from .settings import home
 
 logger = logging.getLogger(__name__)
@@ -448,6 +462,9 @@ class FnoAlgoEngine:
             raise AlgoError(str(exc)) from None
         if out["dte"] and out["schedule"] == "signal":
             raise AlgoError("Days to expiry is for scheduled entries (intraday, overnight, positional), not signals.")
+        out["be_alert"] = kind != "structure" or raw.get("be_alert", True) is not False   # option strategies only
+        out["be_near"] = number("be_near", 0, 0, 5000, "Points before a breakeven for the first alert") \
+            if kind == "structure" else 0.0
         out["min_days"] = number("min_days", 0, 0, 30, "Minimum days to expiry")
         out["exit_days_before"] = number("exit_days_before", 0, 0, 10, "Exit days before expiry", True)
         weekday = raw.get("exit_weekday")
@@ -523,7 +540,7 @@ class FnoAlgoEngine:
             return _copy(algo)
 
     # While legs are open, only these can change: they are read afresh on every check and touch no leg's state.
-    OPEN_EDITABLE = ("max_loss", "target", "stop_pct", "target_pct", "pct_of", "rr", "hedge_exit", "limit_buffer_pct",
+    OPEN_EDITABLE = ("be_alert", "be_near", "max_loss", "target", "stop_pct", "target_pct", "pct_of", "rr", "hedge_exit", "limit_buffer_pct",
                      "max_spread_pct", "spread_cost_pct", "leg_exits", "leg_scope", "lock", "entry_filter",
                      "steps", "adds", "exit_weekday")
     _DERIVED = ("exchange", "structure_name", "naked", "leg_sl_pct", "strategy_name", "legs_text", "leg_gaps")
@@ -542,6 +559,9 @@ class FnoAlgoEngine:
                     and str(raw.get("structure", algo.get("structure"))) == algo.get("structure") else {})
             if "bias" not in raw and algo.get("bias") and keep.get("legs"):
                 keep["bias"] = algo["bias"]
+            for key in ("be_alert", "be_near"):
+                if key not in raw:
+                    keep[key] = algo[key]
             for key in ("expiry", "expiry_ahead", "entry_filter"):   # an edit that does not mention them keeps them
                 if key not in raw and algo.get(key) and str(raw.get("kind", algo["kind"])) == "structure":
                     keep[key] = algo[key]
@@ -1841,11 +1861,17 @@ class FnoAlgoEngine:
         if timed:
             return timed
         open_legs = [g for g in book["legs"] if g["open_qty"]]
-        prices = self._marks([g["instrument"] for g in open_legs])
+        underlying = self._breakeven_price_name(algo)
+        prices = self._marks([g["instrument"] for g in open_legs] + ([underlying] if underlying else []))
         for g in open_legs:
             if prices.get(g["instrument"]):
                 g["seen"] = prices[g["instrument"]]          # the last price seen, for a paper square-off without one
         pnl = self.mtm(algo, prices)
+        if underlying and prices.get(underlying):
+            try:
+                self._breakeven_alerts(algo, prices, prices[underlying], pnl)
+            except Exception:  # noqa: BLE001 - an alert must never stand between a position and its stoploss
+                logger.exception("breakeven alerts of %s failed", algo["name"])
         if pnl is None:
             missing = [g["tradingsymbol"] for g in open_legs if not prices.get(g["instrument"])]
             why = self._price_error or "Kite did not return these contracts; trying again"
@@ -1954,6 +1980,85 @@ class FnoAlgoEngine:
                    or (g.get("reentry") and g["open_qty"] < g["quantity"]) for g in book["legs"]):
             return self._begin_close(algo, "every leg has exited on its own rules", block=True)
         return f"Running: open, P&L {'−' if pnl < 0 else ''}₹{abs(pnl):,.0f}", True
+
+    # -- breakeven alerts -----------------------------------------------------------------------------------------
+
+    def _breakeven_price_name(self, algo: dict) -> str | None:
+        """The instrument whose price is watched against the breakevens; None when the alerts are off."""
+        if algo["kind"] != "structure" or not algo.get("be_alert"):
+            return None
+        if not self._metal(algo):
+            return spot_name(algo["underlying"])
+        near = breakeven.horizon(algo["book"]["legs"])       # an MCX option is on a future, not on spot
+        future = next((c for c in self.derivatives.metal_futures(algo["underlying"]) if near and c["expiry"] >= near), None)
+        return f"{mcx.EXCHANGE}:{future['tradingsymbol']}" if future else None
+
+    def _breakeven_alerts(self, algo: dict, prices: dict, spot: float, pnl: float | None) -> None:
+        """Work out the breakevens once every order has filled, again after a leg closes or is added, and alert when
+        the price nears or reaches one. What was sent is kept in the book, so a restart repeats nothing."""
+        book, now = algo["book"], self._now()
+        legs = book["legs"]
+        if any(g["pending"] or g["closing"] or g.get("late") for g in legs):
+            return
+        held, state = breakeven.signature(legs), book.get("breakevens")
+        if not held:
+            return
+        guess, fresh = breakeven.estimated(legs), state is None or state["legs"] != held
+        near = algo.get("be_near") or breakeven.default_near(algo["underlying"], spot, algo["underlying"] in INDICES)
+        if fresh or guess:
+            points = breakeven.find(legs, prices, spot, now, mcx.CLOSE_SUMMER if self._metal(algo) else EXPIRY_CLOSE)
+            if points is None and fresh:
+                self._log(algo, "The breakevens cannot be worked out from the prices now; trying again.")
+                return
+            if points is not None:                       # else the last ones stand until the prices return
+                same = breakeven.carry(state["points"], points, within=near if fresh else None) if state else None
+                book["breakevens"] = {"legs": held, "expiry": breakeven.horizon(legs), "estimate": guess,
+                                      "points": breakeven.arm(points, spot) if same is None else same,
+                                      "sent": state["sent"] if state else []}
+                if fresh and same is None:
+                    self._say_breakevens(algo, book["breakevens"], spot, near, changed=state is not None)
+                state = book["breakevens"]
+        for kind, p in breakeven.track(state["points"], spot, near):
+            if breakeven.repeated(state["sent"], kind, p, near, now):
+                continue
+            level, at_expiry = f"{p['level']:,.2f}", f"if held to expiry ({_day(state['expiry'])})"
+            word = "about " if state["estimate"] else ""
+            if kind == "near":
+                title = f"F&O algo “{algo['name']}” is near a breakeven"
+                body = (f"{algo['underlying']} {spot:,.2f} is {abs(spot - p['level']):,.2f} points from the breakeven at "
+                        f"{word}{level}. {'Below' if p['loss_below'] else 'Above'} it the position loses {at_expiry}.")
+                tone = "info" if breakeven.in_loss(p) else "warn"
+            else:
+                lost = breakeven.in_loss(p)
+                title = f"F&O algo “{algo['name']}” reached a breakeven"
+                body = (f"{algo['underlying']} {spot:,.2f} has reached the breakeven at {word}{level}. "
+                        + (f"Exactly on it the position neither gains nor loses {at_expiry}." if spot == p["level"] else
+                           f"From here the position is {'losing' if lost else 'in profit'} {at_expiry}."))
+                tone = "warn" if lost else "good"
+            if pnl is not None:
+                body += f" P&L now {'−' if pnl < 0 else ''}₹{abs(pnl):,.0f}."
+            self._log(algo, body)
+            self.desk.notifier.notify(title, f"{body} · {algo['mode']}", tone)
+
+    def _say_breakevens(self, algo: dict, state: dict, spot: float, near: float, changed: bool) -> None:
+        """Log and send the breakevens the alerts are set on, after the entry and when the legs change them."""
+        points = state["points"]
+        if not points:
+            self._log(algo, "This position has no breakeven at expiry within 50% of the price; no breakeven alerts.")
+            return
+        levels = " and ".join(f"{p['level']:,.2f}" for p in points)
+        body = (f"{levels} at expiry ({_day(state['expiry'])}). "
+                f"{algo['underlying']} is {spot:,.2f} now. You get an alert within {near:g} points of a breakeven and on reaching it.")
+        if state["estimate"]:
+            body += " Estimates: a leg on a later expiry makes them move with volatility."
+        if any(breakeven.in_loss(p) for p in points):
+            body += " At this price the position loses if held to expiry."
+        later = sorted(g["at"] for g in algo["book"]["legs"] if g.get("wait"))
+        if later:
+            body += f" They are worked out again when the leg due at {later[0]} enters."
+        self._log(algo, f"Breakevens: {body}")
+        self.desk.notifier.notify(f"F&O algo “{algo['name']}”: breakevens {'changed' if changed else 'set'}",
+                                  f"{body} · {algo['mode']}", "info")
 
     # -- booking profit in steps ----------------------------------------------------------------------------------
 
@@ -2584,5 +2689,5 @@ _BLANK = {
     "enabled": False, "exit_requested": False, "status": "Stopped", "log": [], "book": None,
     "last_entry_day": None, "blocked_day": None, "last_signal": None, "ready": False,
     "realized": 0.0, "trades": 0, "history": [], "hold_until": None, "expiry": None, "expiry_ahead": 0, "bias": None,
-    "interval": "1d", "entry_filter": None,
+    "interval": "1d", "entry_filter": None, "be_alert": True, "be_near": 0.0,
 }
