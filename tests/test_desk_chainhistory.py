@@ -223,19 +223,19 @@ def test_recorder_saves_the_near_expiries_and_backtests_read_them(tmp_path):
     recorder = Recorder(store, kite, FakeDerivatives(), FakeSettings(chain_recorder=["NIFTY"], chain_recorder_minutes=5),
                         now=lambda: clock["now"])
     recorder.tick()
-    assert kite.calls == 1 and recorder.last["NIFTY"]["rows"] == 2 * 41 * 2
+    assert kite.calls == 2 and recorder.last["NIFTY"]["rows"] == 3 * 41 * 2     # near two, then the later one
     recorder.tick()                                                               # not due yet
-    assert kite.calls == 1
+    assert kite.calls == 2
     clock["now"] += timedelta(minutes=5)
     recorder.tick()
-    assert kite.calls == 2
+    assert kite.calls == 4
     price = store.snapshot("NIFTY", datetime(2026, 11, 23, 10, 3), date(2026, 11, 24), 24000.0, "CE")
     assert price is not None and price >= 100.0
     assert store.snapshot("NIFTY", datetime(2026, 11, 23, 9, 50), date(2026, 11, 24), 24000.0, "CE") is None
     assert store.snapshot("NIFTY", datetime(2026, 11, 23, 11, 30), date(2026, 11, 24), 24000.0, "CE") is None   # too old
     clock["now"] = datetime(2026, 11, 23, 16, 0, tzinfo=market.IST)              # market closed
     recorder.tick()
-    assert kite.calls == 2
+    assert kite.calls == 4
 
 
 def test_api_reports_history_and_the_backtest_note(tmp_path, monkeypatch):
@@ -324,18 +324,18 @@ def test_recorder_every_minute_adds_the_monthly_expiry_and_keeps_going_when_one_
     recorder.tick()
     assert recorder.state == "recording"
     assert "rate limited" in recorder.last["BANKNIFTY"]["error"] and recorder.last["BANKNIFTY"]["rows"] == 0
-    assert recorder.last["NIFTY"]["rows"] == 3 * 41 * 2 and recorder.last["NIFTY"]["at"] == "2026-12-01 09:15"
+    assert recorder.last["NIFTY"]["rows"] == 4 * 41 * 2 and recorder.last["NIFTY"]["at"] == "2026-12-01 09:15"
     clock["now"] += timedelta(seconds=50)                                          # 09:15:54, same minute
     recorder.tick()
-    assert kite.calls == 1
+    assert kite.calls == 2
     clock["now"] += timedelta(seconds=10)                                          # 09:16:04, next minute
     recorder.tick()
-    assert kite.calls == 2 and recorder.last["NIFTY"]["at"] == "2026-12-01 09:16"
+    assert kite.calls == 4 and recorder.last["NIFTY"]["at"] == "2026-12-01 09:16"
     assert store.snapshot("NIFTY", datetime(2026, 12, 1, 9, 16), date(2026, 12, 29), 24000.0, "CE") is not None
     kite.connected = False
     clock["now"] += timedelta(minutes=1)
     recorder.tick()
-    assert recorder.state == "no-broker" and kite.calls == 2
+    assert recorder.state == "no-broker" and kite.calls == 4
 
 
 def test_recorder_drops_old_days_once_after_the_close(tmp_path):
@@ -371,3 +371,113 @@ def test_recorder_runs_on_its_own_thread(tmp_path):
         assert recorder.state == "off" and recorder._thread.name == "desk-option-recorder"
     finally:
         recorder.stop()
+
+
+class ManyExpiries:
+    """Three near expiries, then seven later ones with a few wide strikes each."""
+
+    NEAR = ("2026-12-01", "2026-12-08", "2026-12-29")
+    FAR = ("2026-12-15", "2027-01-26", "2027-03-30", "2027-06-29", "2027-12-28", "2028-12-26", "2030-12-31")
+
+    def contracts(self, underlying):
+        return [{"exchange": "NFO", "tradingsymbol": f"{underlying}|{e}|{k}|{t}", "expiry": e, "strike": float(k),
+                 "type": t, "lot_size": 65} for e in self.NEAR + self.FAR for k in (23000, 24000, 25000) for t in ("CE", "PE")]
+
+
+def saved_expiries(store, moment):
+    stamp = moment.strftime("%Y-%m-%d %H:%M")
+    return {r["expiry"] for r in store.snapshot_rows("NIFTY", moment.date()) if r["time"] == stamp}
+
+
+def far_recorder(tmp_path, clock, **settings):
+    store, kite = ChainHistory(tmp_path / "h.db"), FakeKite()
+    return store, kite, Recorder(store, kite, ManyExpiries(), FakeSettings(chain_recorder=["NIFTY"], **settings),
+                                 now=lambda: clock["now"])
+
+
+def test_recorder_saves_every_expiry_the_later_ones_in_turn(tmp_path):
+    from desk import market
+    clock = {"now": datetime(2026, 12, 1, 9, 15, 4, tzinfo=market.IST)}
+    store, _, recorder = far_recorder(tmp_path, clock)
+    turns = []
+    for _ in range(12):
+        recorder.tick()
+        got = saved_expiries(store, clock["now"])
+        assert set(ManyExpiries.NEAR) <= got                                       # near ones every minute
+        turns.append(got - set(ManyExpiries.NEAR))
+        clock["now"] += timedelta(minutes=1)
+    assert max(len(t) for t in turns) == 2                                         # seven within five minutes: two a minute
+    for first in range(len(turns) - 4):
+        assert set().union(*turns[first:first + 5]) == set(ManyExpiries.FAR)       # any five minutes hold them all
+    assert recorder.last["NIFTY"]["expiries"] == 10
+    assert store.snapshot("NIFTY", datetime(2026, 12, 1, 9, 25), date(2030, 12, 31), 24000.0, "CE") is not None
+
+
+def test_recorder_every_minute_for_all_and_a_slower_near_setting(tmp_path):
+    from desk import market
+    clock = {"now": datetime(2026, 12, 1, 10, 0, tzinfo=market.IST)}
+    store, _, recorder = far_recorder(tmp_path, clock, chain_recorder_far_minutes=1)
+    recorder.tick()
+    assert len(saved_expiries(store, clock["now"])) == 10
+    recorder.settings["chain_recorder_minutes"] = 15                               # never less often than asked for
+    assert recorder.far_turn("NIFTY", list(ManyExpiries.FAR)) == sorted(ManyExpiries.FAR)
+    recorder.settings.update(chain_recorder_minutes=3, chain_recorder_far_minutes=10)
+    assert len(recorder.far_turn("NIFTY", list(ManyExpiries.FAR))) == 3            # 7 over 3 rounds
+
+
+def test_a_refusal_pauses_only_the_later_expiries(tmp_path):
+    from desk import market
+    clock = {"now": datetime(2026, 12, 1, 10, 0, tzinfo=market.IST)}
+    store, kite, recorder = far_recorder(tmp_path, clock)
+    good, asked = kite.quotes, []
+
+    def quotes(names):
+        if any(e in n for n in names for e in ManyExpiries.FAR):
+            asked.append(clock["now"])
+            raise RuntimeError("429 too many requests")
+        return good(names)
+
+    kite.quotes = quotes
+    for _ in range(5):
+        recorder.tick()
+        assert saved_expiries(store, clock["now"]) == set(ManyExpiries.NEAR)
+        assert "429" in recorder.last["NIFTY"]["later_error"] and "error" not in recorder.last["NIFTY"]
+        clock["now"] += timedelta(minutes=1)
+    assert len(asked) == 1
+    kite.quotes = good
+    recorder.tick()
+    assert "later_error" not in recorder.last["NIFTY"] and len(saved_expiries(store, clock["now"])) == 5
+    recorder.SLOW_SECONDS = -1.0                                                   # a slow broker: one at a time
+    clock["now"] += timedelta(minutes=1)
+    recorder.tick()
+    assert len(saved_expiries(store, clock["now"])) == 4
+
+
+def test_an_old_last_price_of_a_far_option_is_not_taken_as_real(tmp_path):
+    from desk.chainhistory import fair_price
+    assert fair_price(10000, 9900, 10100, 5, 20) == 10000                          # traded, inside the spread
+    assert fair_price(15000, 9900, 10100, 5, 20) == 10000                          # outside it: the middle
+    assert fair_price(10050, 9900, 10100, 5, 0) == 10000                           # no trade today: the middle
+    assert fair_price(10000, 5000, 20000, 5, 0) is None                            # no trade, wide apart
+    assert fair_price(10000, 5000, 20000, 5, 3) == 10000                           # traded today, inside a wide spread
+    assert fair_price(30000, 5000, 20000, 5, 3) is None
+    assert fair_price(10000, 0, 0, 5, 0) is None and fair_price(10000, 0, 0, 5, 9) == 10000
+    assert fair_price(9500, None, None, 0, 0) == 9500                              # nothing but a last price
+    assert fair_price(0, 9900, 10100, 5, 5) is None
+    store = ChainHistory(tmp_path / "h.db")
+    store.record("NIFTY", datetime(2026, 12, 1, 10, 0), "2030-12-31", {"spot": 24000.0, "rows": [
+        {"strike": 24000.0, "CE": {"ltp": 6000.0, "bid": 7000.0, "ask": 7100.0, "oi": 9, "volume": 0}, "PE": None}]})
+    assert store.snapshot("NIFTY", datetime(2026, 12, 1, 10, 0), date(2030, 12, 31), 24000.0, "CE") == 7050.0
+    assert store.snapshot_rows("NIFTY", date(2026, 12, 1))[0]["price"] == 6000.0   # the raw number is kept
+
+
+def test_status_counts_saved_minutes_per_index(tmp_path):
+    store = ChainHistory(tmp_path / "h.db")
+    chain = {"spot": 24010.0, "rows": [{"strike": 24000.0, "CE": {"ltp": 100.0}, "PE": {"ltp": 90.0}}]}
+    for minute in (0, 1, 2):
+        store.record("NIFTY", datetime(2026, 12, 1, 10, minute), "2026-12-01", chain)
+        store.record("NIFTY", datetime(2026, 12, 1, 10, minute), "2026-12-29", chain)
+    store.record("SENSEX", datetime(2026, 12, 2, 11, 0), "2026-12-03", chain)
+    assert store.status()["snapshots"] == [
+        {"underlying": "NIFTY", "first": "2026-12-01 10:00", "last": "2026-12-01 10:02", "snapshots": 3},
+        {"underlying": "SENSEX", "first": "2026-12-02 11:00", "last": "2026-12-02 11:00", "snapshots": 1}]
