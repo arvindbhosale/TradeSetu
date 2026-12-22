@@ -1100,7 +1100,7 @@
       } else if (kind === "structure") {
         await api("/fno-algos", { method: "POST", body: { name, kind: "structure", structure: body.structure, underlying: body.underlying,
           expiry_kind: body.expiry_kind, ...readExpiryPick($("#bt-deploy-expiry")), schedule: body.mode, entry_time: body.entry_time, exit_time: body.exit_time,
-          exit_days_before: body.exit_days_before, exit_weekday: body.exit_weekday ?? null, min_days: body.min_days, strategy: body.strategy, weekdays: body.weekdays, dte: body.dte || [], k: body.k, w: body.w,
+          exit_days_before: body.exit_days_before, exit_weekday: body.exit_weekday ?? null, exit_expiry: body.exit_expiry ?? null, min_days: body.min_days, strategy: body.strategy, weekdays: body.weekdays, dte: body.dte || [], k: body.k, w: body.w,
           legs: body.legs, lots: body.lots, leg_exits: body.leg_exits, leg_scope: body.leg_scope, hedge_exit: body.hedge_exit || "all", max_loss: maxLoss, target: Number(body.target_rs || 0),
           stop_pct: Number(body.stop_pct || 0), target_pct: Number(body.target_pct || 0), pct_of: body.pct_of || "premium", rr: Number(body.rr || 0), margin_pct: body.margin_pct, mode, steps: body.steps, adds: body.adds, lock: body.lock || null, entry_filter: body.entry_filter || null } });
         made.push(name); await refreshFnoAlgos();
@@ -2053,7 +2053,8 @@
       .forEach((key) => { if (a[key] != null && form.elements[key]) form.elements[key].value = a[key]; });
     form.elements.rr.value = a.rr || 0;
     form.elements.hedge_exit.value = a.hedge_exit || "all";
-    form.elements.exit_weekday.value = a.exit_weekday == null ? "" : String(a.exit_weekday);
+    form.exit_on.value = a.exit_expiry || (a.exit_weekday == null ? "" : String(a.exit_weekday));
+    syncExitOn(form);
     $$("input[name=fwd]", form).forEach((c) => { c.checked = (a.weekdays || []).includes(Number(c.value)); });
     $$("input[name=fdte]", form).forEach((c) => { c.checked = !(a.dte || []).length || a.dte.includes(Number(c.value)); });
     $("#fno-exits").load(a.leg_exits || { unit: "pct", stop_loss: a.leg_sl_pct || 0 });
@@ -2066,7 +2067,7 @@
     loadLock(form, a.lock);
     $("#fno-conds").load(a.entry_filter);
     if (a.base_times) { form.entry_time.value = a.base_times[0]; form.exit_time.value = a.base_times[1]; }   // the strategy's own, not the legs' window
-    const note = a.book ? `“${a.name}” has open legs, so only the whole position's stoploss and target, each leg's exit rules, the profit steps, the adds and the limit buffer can change. Exit, or clear the legs, to change the rest.`
+    const note = a.book ? `“${a.name}” has open legs, so only the whole position's stoploss and target, each leg's exit rules, the profit steps, the adds, the exit day and the limit buffer can change. Exit, or clear the legs, to change the rest.`
       : `Editing “${a.name}”. ${a.enabled ? "It keeps running with the new settings." : "It stays stopped."} Changing Paper/Live stops it.`;
     beginAlgoEdit("fno", a, note, a.book ? ["max_loss", "target", "stop_pct", "target_pct", "pct_of", "rr", "hedge_exit", "leg_rules", "limit_buffer_pct", "max_spread_pct", "spread_cost_pct", "leg_scope", "exits", "steps", "adds", "lock_at", "lock_keep", "lock_every", "lock_by", "lock_per", ...CONDITION_FIELDS] : null);
     if (form.rrSync) form.rrSync();                    // the target boxes stay off while a risk:reward is set
@@ -2865,6 +2866,21 @@
     form.lock_per.value = x.per || "position";
   }
 
+  // "Exit on": the legs' own expiry (blank), another expiry (w1, w2, m1…) or a weekday (0-4). The days before count
+  // from the expiry chosen; with a weekday they stay the latest exit, before the legs' own expiry.
+  function exitOnOf(form, positional) {
+    const v = positional ? form.exit_on.value : "";
+    return { exit_weekday: /^[0-4]$/.test(v) ? Number(v) : null, exit_expiry: /^[wm]/.test(v) ? v : null };
+  }
+
+  function syncExitOn(form) {
+    const weekly = ["NIFTY", "SENSEX"].includes(form.underlying.value), pick = form.exit_on;
+    [...pick.options].forEach((o) => { if (o.value.startsWith("w")) o.disabled = !weekly; });
+    if (pick.selectedOptions[0] && pick.selectedOptions[0].disabled) pick.value = "m1";
+    $(".exit-days-label", form).textContent = /^[wm]/.test(pick.value) ? "Trading days before that expiry (0: on the day)"
+      : pick.value ? "Or, if sooner, trading days before the legs' expiry" : "Trading days before the legs' expiry (0: on the day)";
+  }
+
   function fnoBody(form) {
     const num = (name) => Number(form[name].value || 0);
     const params = {};
@@ -2875,7 +2891,7 @@
       interval: form.kind.value === "structure" && form.schedule.value === "signal" ? form.interval.value : "1d",
       ...(form.kind.value === "structure" && form.schedule.value === "signal" ? { trade_type: form.trade_type.value } : {}), entry_time: form.entry_time.value, exit_time: form.exit_time.value,
       exit_days_before: num("exit_days_before"), min_days: num("min_days"), strategy: form.strategy.value, strategy_params: params,
-      exit_weekday: form.kind.value === "structure" && form.schedule.value === "positional" && form.exit_weekday.value !== "" ? Number(form.exit_weekday.value) : null,
+      ...exitOnOf(form, form.kind.value === "structure" && form.schedule.value === "positional"),
       weekdays: $$("input[name=fwd]", form).filter((c) => c.checked).map((c) => Number(c.value)),
       dte: form.kind.value === "structure" ? dteOf(form, "fdte") : [],
       lock: lockOf(form), k: num("k"), w: num("w"), lots: num("lots"), leg_exits: legExitsOf(form, "fno-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, max_loss: num("max_loss"), target: num("target"),
@@ -2963,6 +2979,7 @@
     };
     form.kind.addEventListener("change", sync); form.schedule.addEventListener("change", sync); form.strategy.addEventListener("change", params);
     form.pct_of.addEventListener("change", sync);
+    form.exit_on.addEventListener("change", () => syncExitOn(form)); form.underlying.addEventListener("change", () => syncExitOn(form)); syncExitOn(form);
     form.interval.addEventListener("change", sync); form.trade_type.addEventListener("change", sync);
     form.bias.addEventListener("change", sync);
     form.structure.addEventListener("change", fnoLegs.structureChanged);
@@ -3011,6 +3028,7 @@
             r.margin_source === "kite" ? `Margin needed (Zerodha): ${rupees(r.margin)}${r.hedge_benefit ? `, after a hedge benefit of ${rupees(r.hedge_benefit)}` : ""}`
               : `Margin about ${rupees(r.margin)} (desk's estimate${r.expiry_day_margin ? ", with the 2% expiry-day extra" : ""})`,
             ` against ${rupees(r.funds)} available.`),
+          ...(r.exit_plan ? [h("p", {}, h("strong", { text: `Exits ${r.exit_plan.text}` }), ", unless a stoploss, target or other exit rule comes first.")] : []),
           ...(r.margin > r.funds ? [h("div", { class: "warnbox", text: "Not enough funds: the entry would be skipped." })] : []),
           ...(r.margin_note ? [h("p", { class: "hint warn", text: r.margin_note })] : []),
           ...(r.naked ? [h("p", { class: "error", text: "Naked short: a sold option has no bought option covering it. The loss is unlimited or very large." })] : []),
@@ -3090,7 +3108,7 @@
     host.replaceChildren(...notes, ...data.algos.map((a) => {
       const act = (label, action, cls) => h("button", { class: cls || null, type: "button", text: label, onclick: (e) => fnoAction(a, action, e.target) });
       const blocked = /^Blocked/.test(a.status), book = a.book;
-      const how = { overnight: `${a.kind === "futures" && a.direction === "short" ? "sell" : "enter"} today at ${a.entry_time}, exit next trading day at ${a.exit_time}`, intraday: `intraday ${a.entry_time}–${a.exit_time}`, positional: a.exit_weekday != null ? `positional from ${a.entry_time}, out on ${["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"][a.exit_weekday]} at ${a.exit_time} (or ${a.exit_days_before} trading day(s) before expiry)` : `positional from ${a.entry_time}, out ${a.exit_days_before} trading day(s) before expiry at ${a.exit_time}`, signal: `on ${a.strategy_name} (day candles), read at ${a.entry_time}` }[a.schedule];
+      const how = { overnight: `${a.kind === "futures" && a.direction === "short" ? "sell" : "enter"} today at ${a.entry_time}, exit next trading day at ${a.exit_time}`, intraday: `intraday ${a.entry_time}–${a.exit_time}`, positional: `positional from ${a.entry_time}, out ${a.exit_text}`, signal: `on ${a.strategy_name} (day candles), read at ${a.entry_time}` }[a.schedule];
       const risk = [a.max_loss ? `maximum loss ${rupees(a.max_loss)}` : "no maximum loss", a.target ? `target ${rupees(a.target)}` : null,
         a.leg_exits_text ? `each ${a.leg_scope === "all" ? "" : a.leg_scope + " "}leg: ${a.leg_exits_text}` : null,
         a.entry_filter_text || null].filter(Boolean).join(" · ");
@@ -3111,7 +3129,7 @@
         h("dl", { class: "kv" },
           h("dt", { text: "Trades" }), h("dd", { text: `${a.kind === "futures" ? `${a.underlying} near-month futures, ${{ long: "buy only", short: "sell only", both: "buy and sell" }[a.direction] || a.direction}` : `${a.structure_name}${a.legs_text ? ` (${a.legs_text})` : ""} · ${a.underlying} ${a.expiry_text || a.expiry_kind}`} · ${a.lots} lot(s) · ${how}` }),
           h("dt", { text: "Exit rules" }), h("dd", { text: risk }),
-          h("dt", { text: "Position" }), h("dd", { text: book ? `${book.phase}${book.pnl != null ? ` · P&L ${fnoRupees(book.pnl)}` : ""} · margin about ${rupees(book.margin)} · opened ${book.opened} IST` : "flat" }),
+          h("dt", { text: "Position" }), h("dd", { text: book ? `${book.phase}${book.pnl != null ? ` · P&L ${fnoRupees(book.pnl)}` : ""} · margin about ${rupees(book.margin)} · opened ${book.opened} IST${book.exit_plan ? ` · exits ${book.exit_plan.text}` : ""}` : "flat" }),
           h("dt", { text: "Realised" }), h("dd", { text: `${fnoRupees(a.realized)} over ${a.trades} trade(s), after charges` })),
         book ? h("div", { class: "scroll" }, h("table", {},
           h("thead", {}, h("tr", {}, ["Leg", "Expiry", "Qty", "Held", "Avg", "Pending"].map((t) => h("th", { text: t })))),
@@ -3544,7 +3562,7 @@
     try { r = await api("/kite/reminder"); } catch (err) { return; }
     const last = r.last_day ? `Last: ${r.last_day}, ${r.last_outcome}.` : "";
     const missing = !r.telegram ? "Needs the bot token and chat id above. " : !r.link ? "Open the desk once from its usual address so the message can carry a login link. " : "";
-    const nse = r.nse_holidays ? ` NSE's holiday list is loaded (${r.nse_holidays} days).` : " NSE's holiday list could not be loaded, so only your holiday list below is used.";
+    const nse = r.nse_holidays ? ` NSE's holiday list is loaded (${r.nse_holidays} days).` : " NSE's holiday list could not be loaded, so only your holiday list below is used: add this and next year's holidays there, or exit days and expiry counts will miss them.";
     $("#kr-status").textContent = r.enabled ? (missing + last + nse).trim() : "Off.";
   }
 
@@ -5326,6 +5344,7 @@
     };
     form.expiry_kind.addEventListener("change", aheadWords);
     form.underlying.addEventListener("change", () => { if (!["NIFTY", "SENSEX"].includes(form.underlying.value)) form.expiry_kind.value = "monthly"; aheadWords(); legEd.loadSpot(); });
+    form.exit_on.addEventListener("change", () => syncExitOn(form)); form.underlying.addEventListener("change", () => syncExitOn(form)); syncExitOn(form);
     legEd.reset(); aheadWords(); legEd.loadSpot();
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -5336,7 +5355,7 @@
       const body = { structure: form.structure.value, underlying: form.underlying.value, mode: form.mode.value, start: form.start.value, end: form.end.value,
         expiry_kind: form.expiry_kind.value, expiry_ahead: Number(form.expiry_ahead.value || 0), interval: form.interval.value, entry_time: form.entry_time.value, exit_time: form.exit_time.value,
         min_days: num("min_days"), exit_days_before: num("exit_days_before"), strategy: form.strategy.value, weekdays, dte,
-        exit_weekday: form.mode.value === "positional" && form.exit_weekday.value !== "" ? Number(form.exit_weekday.value) : null,
+        ...exitOnOf(form, form.mode.value === "positional"),
         k: num("k"), w: num("w"), legs: ownLegs(), leg_exits: legExitsOf(form, "sbt-exits"), leg_scope: form.leg_scope.value, hedge_exit: form.hedge_exit.value, stop_pct: num("stop_pct"), target_pct: num("target_pct"), pct_of: form.pct_of.value,
         stop_rs: num("stop_rs"), target_rs: num("target_rs"), ...rrFields(form, ["target_pct", "target_rs"]), lots: num("lots"), lock: lockOf(form),
         margin_pct: num("margin_pct"), iv_scale: num("iv_scale"), skew: num("skew"), slippage_pct: num("slippage_pct"), slippage_pts: num("slippage_pts"), capital: num("capital"),

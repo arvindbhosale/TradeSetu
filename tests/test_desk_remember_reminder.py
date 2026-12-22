@@ -42,9 +42,11 @@ def _isolated(tmp_path, monkeypatch):
     saved = copy.deepcopy(config_module._config)
     config_module.set_config({"default_exchange": "NSE"})
     market.set_holidays([])
+    market.set_exchange_holidays([])
     yield
     config_module._config = saved
     market.set_holidays([])
+    market.set_exchange_holidays([])
 
 
 class Clock:
