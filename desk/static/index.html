@@ -444,11 +444,11 @@
         </div>
         <p class="hint" id="fno-desc"></p>
         <div class="row">
-          <label>When to trade <select name="schedule"><option value="intraday">Intraday: buy and sell the same day</option><option value="positional">Positional: hold for days (exit on a weekday or near expiry)</option><option value="signal">When a strategy says buy (bullish or bearish strategies)</option><option value="overnight">Enter today, exit tomorrow (BTST / STBT)</option></select></label>
+          <label>When to trade <select name="schedule"><option value="intraday">Intraday: buy and sell the same day</option><option value="positional">Positional: hold for days (exit on an expiry or weekday)</option><option value="signal">When a strategy says buy (bullish or bearish strategies)</option><option value="overnight">Enter today, exit tomorrow (BTST / STBT)</option></select></label>
           <label>Entry time <input name="entry_time" value="09:35" pattern="\d{1,2}:\d{2}" required></label>
           <label><span id="fno-exit-label">Exit time</span> <input name="exit_time" value="15:10" pattern="\d{1,2}:\d{2}" required></label>
-          <label class="fno-positional">Exit this many trading days before expiry <input name="exit_days_before" type="number" min="0" max="10" value="0"></label>
-          <label class="fno-positional">Exit on <select name="exit_weekday"><option value="">Only by the expiry rule</option><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option></select></label>
+          <label class="fno-positional">Exit on <select name="exit_on"><option value="">The legs' own expiry day</option><optgroup label="An expiry after the entry day"><option value="w1">This week's expiry day</option><option value="w2">Second weekly expiry day</option><option value="w3">Third weekly expiry day</option><option value="m1">This month's expiry day</option><option value="m2">Next month's expiry day</option></optgroup><optgroup label="A weekday"><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option></optgroup></select></label>
+          <label class="fno-positional"><span class="exit-days-label">Trading days before the legs' expiry (0: on the day)</span> <input name="exit_days_before" type="number" min="0" max="10" value="0"></label>
           <label class="fno-structure">Enter only if expiry is at least (days) <input name="min_days" type="number" min="0" max="30" step="0.5" value="0"></label>
           <label class="fno-signal">Strategy that decides <select name="strategy"></select></label>
           <label class="fno-signal fno-candles">Candle size <select name="interval"></select></label>
@@ -976,8 +976,8 @@
           <label class="sbt-intraday">Entry time <input name="entry_time" value="09:20" pattern="\d{1,2}:\d{2}" required></label>
           <label class="sbt-intraday"><span id="sbt-exit-label">Exit time</span> <input name="exit_time" value="15:15" pattern="\d{1,2}:\d{2}" required></label>
           <label class="sbt-daily">Enter only if expiry is at least (days) <input name="min_days" type="number" min="0" max="40" step="0.5" value="1"></label>
-          <label class="sbt-daily">Exit this many trading days before expiry <input name="exit_days_before" type="number" min="0" max="20" value="0"></label>
-          <label class="sbt-positional">Exit on <select name="exit_weekday"><option value="">Only by the expiry rule</option><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option></select></label>
+          <label class="sbt-positional">Exit on <select name="exit_on"><option value="">The legs' own expiry day</option><optgroup label="An expiry after the entry day"><option value="w1">This week's expiry day</option><option value="w2">Second weekly expiry day</option><option value="w3">Third weekly expiry day</option><option value="m1">This month's expiry day</option><option value="m2">Next month's expiry day</option></optgroup><optgroup label="A weekday"><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option></optgroup></select></label>
+          <label class="sbt-daily"><span class="exit-days-label">Trading days before the legs' expiry (0: on the day)</span> <input name="exit_days_before" type="number" min="0" max="20" value="0"></label>
           <label class="sbt-signal">Strategy that decides <select name="strategy"></select></label>
         </div>
         <fieldset class="days sbt-days"><legend>Enter on</legend>
@@ -1961,7 +1961,7 @@
       </div>
       <div class="panel">
         <h2>Exchange holidays</h2>
-        <p class="hint">One date per line, as YYYY-MM-DD. On these days the desk treats the market as closed: no orders, no algo runs. NSE publishes the list each December (nseindia.com → Resources → Holidays); paste the trading holidays here once a year.</p>
+        <p class="hint">One date per line, as YYYY-MM-DD. On these days the desk treats the market as closed: no orders, no algo runs. The desk also reads NSE's own list once a week and uses both, so you only need this list if NSE's cannot be loaded (the line below says).</p>
         <textarea name="holidays" rows="8" spellcheck="false" placeholder="2026-12-25"></textarea>
         <div class="row"><button type="button" id="holidays-fixed">Add the fixed-date holidays</button><span class="hint" id="holidays-note"></span></div>
         <h3>MCX holidays</h3>
