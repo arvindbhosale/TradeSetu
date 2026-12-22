@@ -6,6 +6,7 @@ The screenshots use sample data, not real prices.
 
 ## Contents
 
+- [What's new (22 December 2026)](#whats-new-22-december-2026)
 - [What's new (17 December 2026)](#whats-new-17-december-2026)
 - [What's new (11 to 14 December 2026)](#whats-new-11-to-14-december-2026)
 - [What's new (20 November to 10 December 2026)](#whats-new-20-november-to-10-december-2026)
@@ -84,6 +85,10 @@ The screenshots use sample data, not real prices.
 14. [Words used in this manual](#14-words-used-in-this-manual)
 
 ---
+
+## What's new (22 December 2026)
+
+- **Download all data** (Settings → **Your data**): everything stored on the server as one zip file on your computer, and a restore for moving to another server. See [Your data](#your-data-download-everything-move-to-another-server).
 
 ## What's new (17 December 2026)
 
@@ -876,6 +881,24 @@ If the page Kite sends you to after login does not load (the app was on another 
 TradeSetu does not log in for you with a stored password and TOTP: Kite Connect's terms require you to log in yourself.
 
 **Your IP address.** Reading your account, prices and charts works from any connection. Placing, changing or cancelling orders and GTTs through the API works only from the static IP registered under **IP Whitelist** on your Kite Connect app (SEBI rule, since 1 April 2026). Most home connections change their IP, so a desktop at home can read but not send live orders until you get a static IP from your internet provider and register it. Paper trading needs no IP.
+
+### Your data: download everything, move to another server
+
+**Settings → Your data → Download all data** packs everything the desk has stored into one zip file and saves it on your computer: option prices, Option Simulator prices, stock and index candles, index stocks flow, trades, paper account, algos, strategies, journals, settings and AI reports. The desk keeps working while the file is made, but do it after market hours when you can.
+
+- **Large files.** If the download breaks, press **Resume** in the browser's downloads list. The file stays on the server for 24 hours, or until you press **Remove from the server**. Making it needs free disk space; the desk refuses, and says how much is missing, rather than fill the disk.
+- **Opening it.** It is an ordinary zip. The `.db` files open in any SQLite program (for example DB Browser for SQLite), the rest in a text editor or Excel. `README.txt` inside says what is what.
+- **Your keys are not in it** unless you tick **Also include my broker and AI keys** and type your desk password. They are then locked with that password; the rest of the file is not locked, so keep it private: it holds your trades. The day's broker login, two-factor, passkeys and remembered browsers are never included.
+
+**Moving to another server:**
+
+1. After market hours, download the file from the old desk (with keys, to save typing them again).
+2. Deploy the desk on the new server and sign in. Settings kept in the hosting panel (domain, password, exchange proxy) are not in the file: set them there again.
+3. New desk → **Settings → Your data → Restore from a backup file** → choose the zip. If the connection drops it carries on; if you closed the page, choose the same file again. Tick **Replace everything on this desk** and press **Restore**. The desk restarts by itself.
+4. The restored desk is **on hold**: you can look at everything, but nothing trades and no broker connects. **Stop the old desk first**, because two desks running the same live algos would send every order twice. Then tick **The old desk is switched off** and press **Start this desk**.
+5. Register the new server's IP address with your broker (and the redirect URL if the domain changed), log in to the broker, and set up two-factor and passkeys again.
+
+Anything recorded on the old desk after the download is not on the new one.
 
 ### Broker connection (MCP)
 
