@@ -616,19 +616,19 @@ function snapshot(svg, name) {
   copy.setAttribute("xmlns", SVGNS); copy.setAttribute("width", String(W * scale)); copy.setAttribute("height", String(H * scale));
   const panel = svg.closest(".sim-panel");
   copy.insertBefore(s("rect", { x: 0, y: 0, width: W, height: H, fill: panel ? getComputedStyle(panel).backgroundColor : "#fff" }), copy.firstChild);
-  const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(copy)], { type: "image/svg+xml" }));
+  const failed = () => { S.error = "The picture could not be made in this browser."; render(); };
   const img = new Image();
   img.onload = () => {
     const canvas = document.createElement("canvas");
     canvas.width = W * scale; canvas.height = H * scale;
     const g = canvas.getContext("2d");
-    if (!g) return;
+    if (!g) { failed(); return; }
     g.drawImage(img, 0, 0, W * scale, H * scale);
-    URL.revokeObjectURL(url);
-    canvas.toBlob((blob) => { if (blob) saveBlob(blob, `${name}-${S.underlying}-${S.at.replace(/[-:T]/g, "")}.png`); }, "image/png");
+    canvas.toBlob((blob) => { if (!blob) { failed(); return; } saveBlob(blob, `${name}-${S.underlying}-${S.at.replace(/[-:T]/g, "")}.png`); }, "image/png");
   };
-  img.onerror = () => { URL.revokeObjectURL(url); S.error = "The picture could not be made in this browser."; render(); };
-  img.src = url;
+  img.onerror = failed;
+  // A data: address, not a blob: one: the desk's Content-Security-Policy (img-src) refuses blob: pictures.
+  img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(copy));
 }
 
 /** Crosshair and a tooltip box that follows the pointer. ``at(x)`` gives the snapped x and the lines to show. */
