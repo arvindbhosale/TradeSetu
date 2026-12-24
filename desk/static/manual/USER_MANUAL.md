@@ -88,6 +88,7 @@ The screenshots use sample data, not real prices.
 
 ## What's new (22 December 2026)
 
+- **Manual backtests** (Option Simulator): replay a strategy trade by trade, press **Add trade** after each one, and see the results over the whole period, with an Excel download. See [Option Simulator](#option-simulator-practise-option-trades-on-past-days).
 - **Download all data** (Settings → **Your data**): everything stored on the server as one zip file on your computer, and a restore for moving to another server. See [Your data](#your-data-download-everything-move-to-another-server).
 - **Estimated margin corrected.** The estimate for hedged positions left out the exposure margin, so it was far too low (a Nifty butterfly showed ₹2,425 where Zerodha asks about ₹62,000). It now follows the exchanges' SPAN + exposure rules in the Option Simulator, Payoff now, option backtests and F&O algos. Returns on margin of hedged strategies are therefore lower than before, and a stoploss or target set as **% of capital deployed** is now more rupees where the desk's estimate is used: check yours. See [Margin (estimate)](#option-strategies-straddles-condors-spreads-hedges).
 - **Exit on an expiry day you choose** (positional option strategies, algo and backtest): this week's, the second or third weekly, this month's or next month's expiry, or a number of trading days before it. Example: sell second weekly options on Wednesday and leave on this week's expiry, Tuesday. **Preview entry now** and the open position show the exact exit date. *(tested on practice data only)* See [Exit day of a positional strategy](#exit-day-of-a-positional-strategy).
@@ -1899,6 +1900,20 @@ Left menu → **Option Simulator**. It shows the option chain of an index (NIFTY
 - Not every ratio exists. A straddle always uses the at-the-money strike, so its ratio is whatever the prices give; the page says so and shows the closest it found.
 - A higher reward for the same risk always means a lower **chance of profit**. No ratio makes a strategy profitable by itself.
 - The ratio is at expiry, for one lot of each leg (two for ratio legs), before brokerage and taxes. Narrow positions lose a larger share to charges.
+
+**Manual backtests: results of the trades you replay.** Use this to test a strategy by hand, trade by trade.
+
+1. Open a position at a past minute, then move the clock to when you would have exited. You can also exit lots at different times.
+2. In the **Manual backtest** box under the positions, choose **New backtest…**, type a name, and press **Add trade**. Lots still open are closed at the price at the clock's minute, and the positions clear for the next trade.
+3. Repeat for each day or week. **Manual backtests** at the top of the page shows the results over the whole period: total and average profit, best and worst trade, how many won and lost and their averages, maximum drawdown, longest winning and losing runs, profit factor, the P&L curve and each month.
+4. Press a trade to see its positions, rename it or write notes. **Open in Simulator** brings it back so you can change it and press **Save changes**. Trades can be moved or copied to another backtest, or removed. **Download Excel** saves the results, trades, positions and months.
+
+How the numbers are worked out:
+
+- **Count charges** takes off brokerage, STT, exchange fees, stamp duty and GST at today's rates, so a small win can become a loss. Untick it to see the result before charges.
+- **Return** and drawdown % are of the largest estimated margin needed at one time. Trades held together add up.
+- **Maximum drawdown** is the largest fall in the total as trades closed. It does not include a loss a trade was sitting on before it recovered.
+- Read the warnings under the results: too few trades, model prices, or one trade making most of the profit. Knowing what happened next also makes manual results look better than live trading, so fix your entry and exit rules before you start, and add the losing trades too.
 
 **Where the prices come from** (each price says which):
 

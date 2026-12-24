@@ -8,6 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 ### Added
+- **Manual backtests on the Option Simulator.** Add trades replayed one by one to a named backtest and see the results over the whole period: total and average profit, best and worst trade, win and loss rates with averages, maximum drawdown, longest runs, profit factor, return on the largest margin needed at one time, a P&L curve and months. Each trade keeps its fills, where every price came from, charges and margin, and can be reopened, changed, moved, copied or removed; the whole backtest downloads as an Excel workbook. Warnings say when there are too few trades, model prices or one trade behind the result (`desk/simlog.py`, `/api/sim/tests`, `sim_backtests.json`).
 - **Download all data, and restore it on another server** (Settings → Your data). One zip with everything the desk has stored; SQLite databases are copied inside one read transaction while the recorder keeps writing, the file is built on disk by a low-priority thread, and the download resumes (byte ranges). Keys are left out, or locked with a password in `keys.enc`; sign-in state is never included. A restore uploads in resumable pieces, is checked, swapped in at the next start, and leaves the desk on hold (no engine, broker, webhook or order) until it is started (`desk/backup.py`, `desk/static/backup.js`, `/api/backup`, `/api/restore`, `/dl/backup/<token>`).
 
 ### Fixed

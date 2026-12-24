@@ -77,7 +77,8 @@ function lastClose() {
 }
 
 const KEEP = ["underlying", "at", "expiry", "atm", "legs", "lotSize", "multiplier", "notes", "target", "targetFollows", "ivChange", "ivCrush",
-  "mtmStep", "straddleStep", "wheelZoom", "showOi", "sortBy", "view", "plan", "askRr", "riskBy", "group", "riskFilter"];
+  "mtmStep", "straddleStep", "wheelZoom", "showOi", "sortBy", "view", "plan", "askRr", "riskBy", "group", "riskFilter",
+  "page", "test", "editing", "charges"];
 
 const S = {
   root: /** @type {HTMLElement|null} */ (null), shown: false, busy: false, timer: 0, histTimer: 0,
@@ -90,6 +91,10 @@ const S = {
   showOi: false, sortBy: "",
   strategies: /** @type {any[]} */ ([]), group: "neutral", riskFilter: "all", askRr: "1", riskBy: { kind: "move", move: 2, amount: 5000 },
   plan: /** @type {any} */ (null), undo: /** @type {any} */ (null),
+  // Manual backtests: the page shown, the backtest chosen, its results, the trade being changed and what was just added.
+  page: "sim", test: "", tests: /** @type {any[]} */ ([]), report: /** @type {any} */ (null), charges: true,
+  editing: /** @type {any} */ (null), added: /** @type {any} */ (null), newTest: "", tradeName: "",
+  openTrades: /** @type {Set<string>} */ (new Set()), ask: "", rename: /** @type {string|null} */ (null),
 };
 
 function load() {
@@ -169,7 +174,7 @@ function importFile() {
       if (!x || x.kind !== "option-simulation" || !Array.isArray(x.legs)) throw new Error("That file is not a saved simulation.");
       if (!UNDERLYINGS.includes(x.underlying)) throw new Error(`Unknown index in the file: ${x.underlying}.`);
       Object.assign(S, { underlying: x.underlying, at: x.at, expiry: "", legs: x.legs, lotSize: x.lot_size || 0, multiplier: x.multiplier || 1,
-        notes: x.notes || "", zoom: {}, targetFollows: true, spotRef: null, plan: null, undo: null });
+        notes: x.notes || "", zoom: {}, targetFollows: true, spotRef: null, plan: null, undo: null, editing: null });
       await loadChain(""); await analyse();
     });
   });
@@ -261,8 +266,12 @@ function toggleRun(on = !S.run) {
 function render() {
   if (!S.root || !S.shown) return;
   const scroll = S.root.querySelector(".sim-chain")?.scrollTop;
+  if (S.page === "tests") {
+    S.root.replaceChildren(...[pageSwitch(), S.error ? h("div", { class: "error" }, S.error) : null, ...testsPage()].filter(Boolean));
+    return;
+  }
   S.root.replaceChildren(...[
-    toolbar(), infoBar(),
+    pageSwitch(), addedLine(), toolbar(), infoBar(),
     S.error ? h("div", { class: "error" }, S.error) : null,
     S.drawer === "saved" ? savedDrawer() : S.drawer === "history" ? historyDrawer() : S.drawer === "notes" ? notesDrawer() : null,
     h("div", { class: "sim-grid" + (S.hideChain ? " wide" : "") }, S.hideChain ? null : chainPanel(), rightPanel()),
@@ -280,7 +289,7 @@ function toolbar() {
   const mins = h("select", { "aria-label": "Minute", onchange: (e) => setClock(day, hh, e.target.value) },
     ...Array.from({ length: 60 }, (_, x) => h("option", { value: pad(x), selected: pad(x) === mm }, pad(x))));
   return h("div", { class: "sim-panel sim-bar" },
-    h("select", { "aria-label": "Index", onchange: (e) => { S.underlying = e.target.value; S.expiry = ""; S.lotSize = 0; S.legs = []; S.result = null; S.zoom = {}; S.plan = null; S.undo = null; move(""); } },
+    h("select", { "aria-label": "Index", onchange: (e) => { S.underlying = e.target.value; S.expiry = ""; S.lotSize = 0; S.legs = []; S.result = null; S.zoom = {}; S.plan = null; S.undo = null; S.editing = null; move(""); } },
       ...UNDERLYINGS.map((u) => h("option", { value: u, selected: u === S.underlying }, u))),
     ...BACK.map(([k, label]) => h("button", { type: "button", onclick: () => move(k), title: "Move the clock back" }, label)),
     h("span", { class: "sim-clock" },
@@ -878,13 +887,13 @@ function lowerBlock() {
     h("span", { class: "grow" }),
     h("button", { type: "button", class: "link", onclick: () => openDrawer("notes") }, S.notes ? "Notes ✓" : "Add notes"),
     h("button", { type: "button", class: "link", onclick: exitAll }, "Exit all"),
-    h("button", { type: "button", class: "link", onclick: () => { S.legs = []; S.result = null; S.mtm = null; S.plan = null; S.undo = null; persist(); render(); } }, "Clear"));
+    h("button", { type: "button", class: "link", onclick: () => { S.legs = []; S.result = null; S.mtm = null; S.plan = null; S.undo = null; S.editing = null; persist(); render(); } }, "Clear"));
   const body = S.lower === "greeks" ? greeksTable() : S.lower === "table" ? targetTable() : positionsTable();
   const actions = h("div", { class: "sim-actions" },
     h("span", { class: "src" }, "Worth testing? Send these positions to"),
     h("button", { type: "button", class: "primary", title: "Test these positions over past days in Backtest → Option strategy", onclick: () => handOff("backtest") }, "Backtest"),
     h("button", { type: "button", title: "Make an F&O algo (paper or live) with these positions", onclick: () => handOff("algo") }, "Create algo"));
-  return h("div", {}, tabs, body, footer(), actions);
+  return h("div", {}, tabs, body, footer(), addBar(), actions);
 }
 
 function positionsTable() {
@@ -994,7 +1003,7 @@ function savedDrawer() {
       h("td", {}, h("b", {}, x.name)), h("td", {}, `${x.underlying} · ${x.at.replace("T", " ")} · ${x.legs.length} positions`), h("td", { class: "src" }, x.saved.replace("T", " ")),
       h("td", {}, h("button", { type: "button", class: "link", onclick: () => {
         S.underlying = x.underlying; S.at = x.at; S.legs = x.legs; S.lotSize = x.lot_size || 0; S.multiplier = x.multiplier || 1; S.notes = x.notes || "";
-        S.expiry = ""; S.drawer = ""; S.plan = null; S.undo = null; move("");
+        S.expiry = ""; S.drawer = ""; S.plan = null; S.undo = null; S.editing = null; move("");
       } }, "Open"), h("button", { type: "button", class: "link", onclick: () => work(async () => {
         await api("/sim/saved/" + encodeURIComponent(x.id), { method: "DELETE" }); S.saved = (await api("/sim/saved")).items;
       }) }, "Delete")))))) : h("p", { class: "hint" }, "Nothing saved yet."));
@@ -1041,6 +1050,202 @@ function notesDrawer() {
     h("textarea", { class: "notes", placeholder: "Why this trade, what you expect, what you learned…", oninput: (e) => { S.notes = e.target.value; persist(); } }, S.notes));
 }
 
+// -- manual backtests: replayed trades kept together, and their results (desk/simlog.py) ----------------------------------
+
+const testPath = (id, rest = "") => `/sim/tests/${encodeURIComponent(id)}${rest}`;
+const longDate = (iso) => new Date(iso.slice(0, 10) + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+const perCent = (v) => v == null ? "—" : (v < 0 ? "−" : "") + Math.abs(v).toLocaleString("en-IN", { maximumFractionDigits: 1 }) + "%";
+const tradesWord = (n) => `${n} trade${n === 1 ? "" : "s"}`;
+
+function pageSwitch() {
+  const go = (page) => { if (S.run) toggleRun(false); S.page = page; S.error = ""; S.ask = ""; if (page === "tests") work(loadReport); else if (!S.chain) move(""); else { persist(); render(); } };
+  return h("div", { class: "sim-pages", role: "group", "aria-label": "Page" },
+    ...[["sim", "Simulator"], ["tests", "Manual backtests"]].map(([k, t]) => h("button", { type: "button", "aria-pressed": String(S.page === k), onclick: () => go(k) }, t)));
+}
+
+async function loadReport() {
+  S.tests = (await api("/sim/tests")).items;
+  if (!S.tests.some((t) => t.id === S.test)) S.test = S.tests[0]?.id || "";
+  S.report = S.test ? await api(testPath(S.test, `?charges=${S.charges}`)) : null;
+}
+
+/** Add the positions to a backtest as one finished trade, and clear them for the next one. */
+function addTrade(replace) {
+  work(async () => {
+    let id = replace ? S.editing.test : S.test;
+    if (!id) {
+      if (!S.newTest.trim()) throw new Error("Type a name for the new backtest first.");
+      id = (await api("/sim/tests", { method: "POST", body: { name: S.newTest } })).id;
+      S.test = id; S.newTest = "";
+      S.tests = (await api("/sim/tests")).items;
+    }
+    const got = await api(testPath(id, "/trades"), { method: "POST", body: { underlying: S.underlying, at: S.at, legs: legsBody(), lot_size: S.lotSize,
+      multiplier: S.multiplier, name: S.tradeName, notes: S.notes, trade_id: replace ? S.editing.trade : "" } });
+    S.added = { test: id, name: got.name, net: got.trade.pnl - got.trade.charges, trades: got.trades, pnl: got.pnl, won: got.won_pct, changed: !!replace };
+    Object.assign(S, { legs: [], result: null, mtm: null, plan: null, undo: null, notes: "", tradeName: "", editing: null });
+    S.tests = (await api("/sim/tests")).items;
+  });
+}
+
+function addBar() {
+  const known = S.tests.some((t) => t.id === S.test);
+  const e = S.editing;
+  const enter = (fn) => (ev) => { if (ev.key === "Enter") { ev.preventDefault(); fn(); } };
+  return h("div", { class: "sim-log" },
+    e ? h("span", {}, "Changing a trade of ", h("b", {}, e.name)) : h("b", {}, "Manual backtest"),
+    e ? null : h("select", { "aria-label": "Backtest to add this trade to", onchange: (ev) => { S.test = ev.target.value; persist(); render(); } },
+      ...S.tests.map((t) => h("option", { value: t.id, selected: t.id === S.test }, `${t.name} (${t.trades})`)),
+      h("option", { value: "", selected: !known }, "New backtest…")),
+    e || known ? null : h("input", { type: "text", maxlength: 80, placeholder: "Backtest name", "aria-label": "Backtest name", value: S.newTest,
+      oninput: (ev) => { S.newTest = ev.target.value; }, onkeydown: enter(() => addTrade(false)) }),
+    h("input", { type: "text", maxlength: 80, placeholder: "Trade name (optional)", "aria-label": "Trade name", value: S.tradeName,
+      oninput: (ev) => { S.tradeName = ev.target.value; }, onkeydown: enter(() => addTrade(!!e)) }),
+    h("button", { type: "button", class: "primary", onclick: () => addTrade(!!e) }, e ? "Save changes" : "Add trade"),
+    e ? h("button", { type: "button", onclick: () => { S.editing = null; S.tradeName = ""; persist(); render(); } }, "Stop changing") : null,
+    h("small", {}, `Open lots are closed at the price now (${dayMonth(S.at)} ${clockOf(S.at)}). Then the positions clear for your next trade.`));
+}
+
+function addedLine() {
+  const a = S.added;
+  if (!a) return null;
+  return h("div", { class: "sim-added", role: "status" },
+    h("span", {}, a.changed ? "Trade changed in " : "Trade added to ", h("b", {}, a.name), ": ", h("b", { class: cls(a.net) }, rupees(a.net)), " after charges."),
+    h("span", {}, `Now ${tradesWord(a.trades)}, `, h("b", { class: cls(a.pnl) }, rupees(a.pnl)), ` in total, ${perCent(a.won)} won.`),
+    h("button", { type: "button", class: "link", onclick: () => { S.added = null; S.test = a.test; S.page = "tests"; work(loadReport); } }, "See results"),
+    h("button", { type: "button", class: "link", "aria-label": "Close", onclick: () => { S.added = null; render(); } }, "✕"));
+}
+
+function testsPage() {
+  const r = S.report;
+  if (!S.tests.length) return [h("div", { class: "sim-panel" }, h("h3", {}, "No manual backtest yet"),
+    h("p", {}, "In the Simulator, open a position at a past minute, move the clock to when you would have exited, and press ", h("b", {}, "Add trade"),
+      " under the positions. Repeat for each day or week you want to test. The results over the whole period build up here."),
+    h("button", { type: "button", class: "primary", onclick: () => { S.page = "sim"; if (S.chain) { persist(); render(); } else move(""); } }, "Go to the Simulator"))];
+  const pick = h("div", { class: "sim-tests", role: "group", "aria-label": "Backtests" }, ...S.tests.map((t) => h("button", { type: "button", "aria-pressed": String(t.id === S.test),
+    onclick: () => { S.test = t.id; S.openTrades.clear(); S.ask = ""; S.rename = null; work(loadReport); } },
+    h("b", {}, t.name), h("small", {}, tradesWord(t.trades), t.trades ? [" · ", h("span", { class: cls(t.pnl) }, rupees(t.pnl))] : null))));
+  if (!r || r.id !== S.test) return [pick, h("div", { class: "sim-panel" }, S.busy ? "Loading…" : "Pick a backtest.")];
+  const st = r.stats;
+  return [pick, h("div", { class: "sim-panel" }, testHead(r, st),
+    st ? [resultGroups(st), r.notes.length ? h("ul", { class: "sim-cautions" }, ...r.notes.map((n) => h("li", {}, n))) : null,
+      h("div", { class: "sim-two" }, h("div", {}, h("h4", {}, "Profit and loss as trades closed"), equityChart(r.curve)), h("div", {}, h("h4", {}, "By month"), monthTable(r.months)))]
+      : h("p", { class: "hint" }, "No trades in this backtest yet. Add them from the Simulator.")),
+  st ? h("div", { class: "sim-panel sim-drawer" }, h("div", { class: "sim-head" }, h("h3", {}, "Trades"),
+    h("button", { type: "button", class: "link", onclick: () => { if (S.openTrades.size) S.openTrades.clear(); else r.trades.forEach((t) => S.openTrades.add(t.id)); render(); } }, S.openTrades.size ? "Hide all positions" : "Show all positions")),
+  ...r.trades.map((t, i) => tradeRow(t, i + 1))) : null,
+  st ? h("p", { class: "sim-note" }, "Percentages are of the estimated margin; for the whole backtest, of the largest margin needed at one time. Drawdown counts closed trades only, "
+    + "not the loss a trade was sitting on before it closed. Charges and margin use today's rates. Fills are at the last price, with no bid-ask spread.") : null];
+}
+
+function testHead(r, st) {
+  const saveName = () => work(async () => { await api(testPath(r.id), { method: "POST", body: { name: S.rename } }); S.rename = null; await loadReport(); });
+  return h("div", { class: "sim-testhead" },
+    S.rename != null ? h("span", { class: "sim-bar" }, h("input", { type: "text", maxlength: 80, value: S.rename, "aria-label": "Backtest name", oninput: (e) => { S.rename = e.target.value; },
+      onkeydown: (e) => { if (e.key === "Enter") saveName(); } }), h("button", { type: "button", class: "primary", onclick: saveName }, "Save name"), h("button", { type: "button", onclick: () => { S.rename = null; render(); } }, "Cancel"))
+      : h("div", {}, h("h3", {}, r.name), st ? h("small", {}, `${longDate(st.from)} to ${longDate(st.to)} · ${[...new Set(r.trades.map((t) => t.underlying))].join(", ")}`) : null),
+    h("span", { class: "grow" }),
+    h("label", { class: "sim-check" }, h("input", { type: "checkbox", checked: S.charges, onchange: (e) => { S.charges = e.target.checked; work(loadReport); } }), "Count charges"),
+    st ? h("button", { type: "button", onclick: exportTest }, "Download Excel") : null,
+    S.rename == null ? h("button", { type: "button", onclick: () => { S.rename = r.name; render(); } }, "Rename") : null,
+    S.ask === "test" ? h("span", { class: "sim-bar" }, `Delete this backtest and its ${tradesWord(r.trades.length)}?`,
+      h("button", { type: "button", onclick: () => work(async () => { await api(testPath(r.id), { method: "DELETE" }); if (S.editing?.test === r.id) S.editing = null; if (S.added?.test === r.id) S.added = null; S.ask = ""; S.test = ""; await loadReport(); }) }, "Yes, delete"),
+      h("button", { type: "button", onclick: () => { S.ask = ""; render(); } }, "Keep"))
+      : h("button", { type: "button", onclick: () => { S.ask = "test"; render(); } }, "Delete"));
+}
+
+async function exportTest() {
+  try {
+    const response = await (/** @type {any} */ (window).deskFetch || fetch)("/api" + testPath(S.test, `/export.xlsx?charges=${S.charges}`), { headers: { "X-Desk-Token": TOKEN } });
+    if (!response.ok) throw new Error(`Download failed (${response.status})`);
+    const match = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") || "");
+    saveBlob(await response.blob(), match ? match[1] : "manual-backtest.xlsx");
+  } catch (err) { S.error = err.message || String(err); render(); }
+}
+
+function resultGroups(st) {
+  const line = (label, value, klass, extra) => h("div", {}, h("dt", {}, label), h("dd", {}, h("b", { class: klass || "" }, value), extra ? h("small", {}, extra) : null));
+  const group = (title, ...rows) => h("dl", {}, h("h4", {}, title), ...rows);
+  return h("div", { class: "sim-results" },
+    group("Result", line("Total profit/loss", rupees(st.pnl), "big " + cls(st.pnl), st.return_pct == null ? "" : `${perCent(st.return_pct)} on ${rupees(st.margin)} margin`),
+      line("Average per trade", rupees(st.average), cls(st.average)), line("Best trade", rupees(st.best), cls(st.best)), line("Worst trade", rupees(st.worst), cls(st.worst)),
+      line(S.charges ? "Charges (taken off)" : "Charges (not counted)", rupees(st.charges))),
+    group("Wins and losses", line("Total trades", String(st.trades), "", st.flat ? `${st.flat} at zero` : ""), line("Won", perCent(st.won_pct), "up", tradesWord(st.won)), line("Lost", perCent(st.lost_pct), "down", tradesWord(st.lost)),
+      line("Average win", rupees(st.average_win), "up"), line("Average loss", rupees(st.average_loss), "down"),
+      line("Average win ÷ average loss", st.win_loss == null ? "—" : st.win_loss.toFixed(2))),
+    group("Risk", line("Maximum drawdown", rupees(st.drawdown), "down", st.drawdown < 0 ? `${perCent(st.drawdown_pct)} · ${dayMonth(st.drawdown_from)} to ${longDate(st.drawdown_to)}` : ""),
+      line("Longest losing run", tradesWord(st.longest_loss)), line("Longest winning run", tradesWord(st.longest_win)),
+      line("Profit factor", st.profit_factor == null ? "—" : st.profit_factor.toFixed(2), "", "all wins ÷ all losses"),
+      line("Average time held", `${st.days_held} days`)));
+}
+
+/** Total P&L after each close, evenly spaced (replayed days are often far apart), with the fall from the last high shaded. */
+function equityChart(curve) {
+  const W = (S.root?.clientWidth || 800) < 700 ? 380 : 720, H = W < 700 ? 240 : 260, step = new Map(curve.map((p, i) => [p, i]));
+  const time = (p) => /** @type {number} */ (step.get(p));
+  const xs = curve.map(time), f = frame(W, H, xs, curve.map((p) => p.total));
+  const svg = s("svg", { class: "sim-chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Total profit and loss after each trade closed" });
+  for (const v of ticks(f.y0, f.y1, 5)) svg.append(s("line", { x1: f.pad.l, x2: W - f.pad.r, y1: f.Y(v), y2: f.Y(v), stroke: "var(--line)" }),
+    s("text", { x: f.pad.l - 6, y: f.Y(v) + 3, "text-anchor": "end" }, compact(v)));
+  const last = curve.length - 1, labels = [...new Set((W < 700 ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1]).map((k) => Math.round(k * last)))];
+  for (const i of labels) svg.append(s("text", { x: f.X(i), y: H - 6, "text-anchor": i === 0 ? "start" : i === last ? "end" : "middle" },
+    new Date(curve[i].at + ":00").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "2-digit" })));
+  const path = (get, from = curve) => from.map((p, i) => `${i ? "L" : "M"}${f.X(time(p)).toFixed(1)},${f.Y(get(p)).toFixed(1)}`).join("");
+  svg.append(s("path", { d: path((p) => p.total - p.drawdown) + path((p) => p.total, [...curve].reverse()).replace("M", "L") + "Z", fill: "var(--bad)", opacity: 0.14 }),
+    s("line", { x1: f.pad.l, x2: W - f.pad.r, y1: f.Y(0), y2: f.Y(0), stroke: "var(--line-strong)" }),
+    s("path", { d: path((p) => p.total), fill: "none", stroke: "var(--accent)", "stroke-width": 1.8 }));
+  if (curve.length <= 80) for (const p of curve.slice(1)) svg.append(s("circle", { cx: f.X(time(p)), cy: f.Y(p.total), r: 2.6, fill: p.pnl < 0 ? "var(--bad)" : "var(--good)" }));
+  hover(svg, f, W, H, (x) => {
+    const p = curve.reduce((a, b) => Math.abs(f.X(time(b)) - x) < Math.abs(f.X(time(a)) - x) ? b : a);
+    return { x: f.X(time(p)), lines: [longDate(p.at), `Total ${rupees(p.total)}`, ...(p.trades ? [`${tradesWord(p.trades)}: ${rupees(p.pnl)}`] : ["Start"]), ...(p.drawdown < 0 ? [`Below the high by ${rupees(-p.drawdown)}`] : [])] };
+  });
+  return svg;
+}
+
+function monthTable(months) {
+  const top = Math.max(...months.map((m) => Math.abs(m.pnl)), 1);
+  return h("div", { class: "sim-months" }, h("table", {}, h("thead", {}, h("tr", {}, ...["Month", "Trades", "Won", "P&L", ""].map((t) => h("th", {}, t)))),
+    h("tbody", {}, ...months.map((m) => h("tr", {}, h("td", {}, new Date(m.month + "-01T00:00:00").toLocaleDateString("en-IN", { month: "short", year: "numeric" })),
+      h("td", {}, String(m.trades)), h("td", {}, String(m.won)), h("td", { class: cls(m.pnl) }, rupees(m.pnl)),
+      h("td", { class: "bar" }, h("i", { class: m.pnl < 0 ? "neg" : "pos", style: `width:${Math.max(2, Math.abs(m.pnl) / top * 100)}%` })))))));
+}
+
+/** Open a recorded trade in the simulator, as it was when added; "Save changes" there puts it back. */
+function openTrade(t) {
+  if (S.legs.length && !S.editing && !window.confirm("The Simulator has positions you have not saved. Replace them with this trade?")) return;
+  Object.assign(S, { page: "sim", underlying: t.underlying, at: t.at, expiry: "", legs: JSON.parse(JSON.stringify(t.legs)), lotSize: t.lot_size, multiplier: t.multiplier, notes: t.notes,
+    tradeName: t.name, zoom: {}, plan: null, undo: null, added: null, drawer: "", targetFollows: true, spotRef: null, editing: { test: S.test, trade: t.id, name: S.report.name } });
+  move("");
+}
+
+function tradeRow(t, n) {
+  const open = S.openTrades.has(t.id), at = testPath(S.test, "/trades/" + encodeURIComponent(t.id));
+  const others = S.tests.filter((x) => x.id !== S.test);
+  const change = (body) => work(async () => { try { await api(at, { method: "POST", body }); } finally { await loadReport(); } });
+  const edit = (key, placeholder) => h("input", { type: "text", value: t[key], placeholder, "aria-label": placeholder, maxlength: key === "name" ? 80 : 4000,
+    onchange: (e) => change({ [key]: e.target.value }) });
+  return h("section", { class: "sim-trade" },
+    h("button", { type: "button", class: "sim-tradehead", "aria-expanded": String(open), onclick: () => { if (open) S.openTrades.delete(t.id); else S.openTrades.add(t.id); render(); } },
+      h("span", { class: "n" }, String(n)),
+      h("span", { class: "what" }, h("b", {}, t.name || `${t.underlying} ${dayMonth(t.opened)}`), h("small", {}, `${dayMonth(t.opened)} ${clockOf(t.opened)} to ${dayMonth(t.closed)} ${clockOf(t.closed)}`, t.model ? " · model prices" : "", t.notes && !open ? " · has notes" : "")),
+      h("span", { class: "sum" }, h("b", { class: cls(t.net) }, rupees(t.net)), h("small", {}, t.net_pct == null ? "" : perCent(t.net_pct) + " of margin")), h("i", {}, open ? "▾" : "▸")),
+    open ? h("div", { class: "sim-tradebody" }, h("div", { class: "sim-pos" }, h("table", {},
+      h("thead", {}, h("tr", {}, ...["", "Lots", "Contract", "In", "Out", "Entry", "Exit", "Points", "P&L", "Charges", "Delta in"].map((x) => h("th", {}, x)))),
+      h("tbody", {}, ...t.rows.map((g) => h("tr", {}, h("td", {}, h("span", { class: g.side === "B" ? "side-b" : "side-s" }, g.side)), h("td", {}, String(g.lots)),
+        h("td", {}, g.kind === "FUT" ? "FUT" : `${nf0.format(g.strike)} ${g.kind}`, h("span", { class: "src" }, " " + shortDate(g.expiry))),
+        h("td", {}, `${dayMonth(g.entry_at)}, ${clockOf(g.entry_at)}`), h("td", {}, `${dayMonth(g.exit_at)}, ${clockOf(g.exit_at)}`, g.exits.length > 1 ? h("span", { class: "src" }, ` in ${g.exits.length} parts`) : null),
+        h("td", {}, nf2.format(g.entry), srcTag(g.entry_src)), h("td", {}, nf2.format(g.exit), ...[...new Set(g.exits.map((x) => x.src))].map(srcTag)),
+        h("td", { class: cls(g.points) }, signed(g.points), g.pct == null ? null : h("span", { class: "src" }, ` ${perCent(g.pct)}`)), h("td", { class: cls(g.pnl) }, rupees(g.pnl)), h("td", {}, rupees(g.charges)), h("td", {}, g.delta ?? "—")))))),
+    h("p", { class: "sim-note" }, `Before charges ${rupees(t.pnl)}, charges ${rupees(t.charges)}, estimated margin ${rupees(t.margin)}. Lot size ${t.lot_size}${t.multiplier > 1 ? ` × ${t.multiplier}` : ""}.`),
+    h("div", { class: "sim-bar" }, edit("name", "Trade name"), h("span", { class: "grow" }, edit("notes", "Notes")),
+      h("button", { type: "button", onclick: () => openTrade(t) }, "Open in Simulator"),
+      others.length ? h("select", { "aria-label": "Move or copy to another backtest", onchange: (e) => { const [how, id] = e.target.value.split(":"); if (id) change({ [how]: id }); } },
+        h("option", { value: "" }, "Move or copy to…"), ...others.map((x) => h("option", { value: "move_to:" + x.id }, "Move to " + x.name)), ...others.map((x) => h("option", { value: "copy_to:" + x.id }, "Copy to " + x.name))) : null,
+      S.ask === t.id ? [h("button", { type: "button", onclick: () => work(async () => { await api(at, { method: "DELETE" }); if (S.editing?.trade === t.id) S.editing = null; S.ask = ""; await loadReport(); }) }, "Yes, remove"), h("button", { type: "button", onclick: () => { S.ask = ""; render(); } }, "Keep")]
+        : h("button", { type: "button", onclick: () => { S.ask = t.id; render(); } }, "Remove"))) : null);
+}
+
+const srcTag = (src) => h("span", { class: "src" + (src === "model" ? " model" : ""), title: src === "typed" ? "Price typed by you" : "Price from: " + (SRC[src] || src) }, SRC_SHORT[src] || src);
+
 // -- entry points ------------------------------------------------------------------------------------------------------
 
 export async function mount(root) {
@@ -1048,8 +1253,10 @@ export async function mount(root) {
   S.root = root; S.shown = true;
   if (!S.chain) load();
   if (!S.strategies.length) api("/sim/strategies").then((x) => { S.strategies = x.items; render(); }).catch(() => { /* the panel says so */ });
+  api("/sim/tests").then((x) => { S.tests = x.items; if (S.page !== "tests") render(); }).catch(() => { /* asked again on use */ });
   render();
-  await move("");
+  if (S.page === "tests") await work(loadReport);
+  else await move("");
 }
 
 export function hide() {
