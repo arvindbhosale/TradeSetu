@@ -47,7 +47,7 @@ def test_iron_condor_textbook_figures():
     assert r["max_loss"] == pytest.approx(-(200 - 120) * QTY)
     assert r["breakevens"] == pytest.approx([23780, 24220], abs=0.01)
     assert not r["unlimited_loss"] and not r["unlimited_profit"]
-    assert r["margin"] == pytest.approx(200 * QTY, abs=1)          # the wing; the credit pays for the bought wings
+    assert r["margin"] == pytest.approx((200 + 0.04 * 24000) * QTY, rel=0.02)     # SPAN about the wing + 2% on 2 sold lots
 
 
 def test_short_straddle_and_long_straddle():
@@ -78,7 +78,7 @@ def test_butterflies_and_ratio_spreads():
     assert fly["net_premium"] == -debit
     assert fly["max_profit"] == pytest.approx((200 - debit) * QTY) and fly["max_loss"] == pytest.approx(-debit * QTY)
     assert fly["breakevens"] == pytest.approx([23800 + debit, 24200 - debit], abs=0.01)
-    assert fly["margin"] == pytest.approx(debit * QTY, abs=1)
+    assert fly["margin"] == pytest.approx((debit + 0.04 * 24000) * QTY, abs=1)       # no SPAN, 2% on 2 sold lots
     ratio = given("call_ratio_spread", [200, 110], w=4)                # buy 24000, sell 2×24200: credit 20
     assert ratio["unlimited_loss"] and ratio["max_profit"] == pytest.approx((200 + 20) * QTY)
     assert ratio["breakevens"] == pytest.approx([24420], abs=0.01)
@@ -98,7 +98,8 @@ def test_calendar_values_the_far_leg_at_the_near_expiry():
     remaining = bs_price(24000, 24000, 7 / 365, 0.14, "CE")
     assert best["expiry"] == pytest.approx((remaining - (far["premium"] - near["premium"])) * QTY, rel=0.02)
     assert len(r["breakevens"]) == 2 and r["max_loss"] < 0
-    assert r["margin"] == pytest.approx(far["premium"] * QTY, abs=1)  # no offset for the near short
+    exposure = 0.02 * 24000 * QTY                                      # SPAN on top: the calendar spread charge
+    assert exposure + r["net_rupees"] * -1 < r["margin"] < exposure + far["premium"] * QTY + 0.0175 * 24000 * QTY
     with pytest.raises(ValueError, match="after the near"):
         analyse("NIFTY", "long_call_calendar", spot=24000, iv=0.14, days=7, far_days=5)
 
@@ -136,8 +137,18 @@ def test_probability_of_profit_adds_up():
 def test_margin_counts_ratio_legs_as_lots():
     legs = [{"action": 1, "type": "CE", "strike": 24000, "ratio": 1, "entry": 200},
             {"action": -1, "type": "CE", "strike": 24200, "ratio": 2, "entry": 110}]
-    naked = estimate_margin(legs, 24000, QTY, 12)
-    assert naked >= 0.12 * 24000 * QTY                                 # one of the two sold calls is uncovered
+    two = estimate_margin(legs, 24000, QTY)
+    one = estimate_margin([{**g, "ratio": 1} for g in legs], 24000, QTY)
+    assert two > one + 0.09 * 24000 * QTY                              # one of the two sold calls is uncovered
+
+
+def test_legs_at_different_times_need_the_largest_margin_of_the_day():
+    def straddle(at, until):
+        return [{"action": -1, "type": k, "strike": 24000, "ratio": 1, "entry": 150, "at": at, "until": until}
+                for k in ("CE", "PE")]
+    one = estimate_margin(straddle("09:21", "11:00"), 24000, QTY)
+    assert estimate_margin(straddle("09:21", "11:00") + straddle("11:00", "15:00"), 24000, QTY) == pytest.approx(one)
+    assert estimate_margin(straddle("09:21", "12:00") + straddle("11:00", "15:00"), 24000, QTY) == pytest.approx(2 * one)
 
 
 def test_every_structure_backtests_and_calendars_roll_the_far_leg():

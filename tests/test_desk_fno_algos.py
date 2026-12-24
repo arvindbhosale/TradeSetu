@@ -406,7 +406,7 @@ def test_preview_shows_the_legs_in_sending_order_and_the_margin(tmp_path):
     view = engine.preview({**CONDOR, "structure": "bull_put_spread", "k": 0, "w": 2})
     assert [leg["side"] for leg in view["legs"]] == ["BUY", "SELL"]
     assert view["legs"][0]["strike"] == 24900.0 and view["legs"][1]["strike"] == 25000.0
-    assert 0 < view["margin"] < 20_000 and view["funds"] == 1_000_000 and view["net_premium"] > 0
+    assert 30_000 < view["margin"] < 50_000 and view["funds"] == 1_000_000 and view["net_premium"] > 0
     calendar = engine.preview({**CONDOR, "structure": "long_call_calendar"})
     assert {leg["expiry"] for leg in calendar["legs"]} == {NEAR, NEXT}
 

@@ -380,7 +380,8 @@ function rightPanel() {
   const stat = (label, value, extra, klass) => h("span", {}, label, h("b", { class: klass || "" }, value, extra ? h("small", {}, " " + extra) : null));
   const pct = (v) => v == null ? "" : `(${v}%)`;
   const stats = r ? h("div", { class: "sim-stats", title: "Percentages are of the Est. margin." },
-    stat("Est. margin", rupees(r.margin)),
+    h("span", { title: r.margin_parts ? `SPAN ${rupees(r.margin_parts.span)} + exposure ${rupees(r.margin_parts.exposure)} + net premium paid ${rupees(r.margin_parts.premium)}. Exposure is charged on every sold option, hedged or not.` : "" },
+      "Est. margin", h("b", {}, rupees(r.margin))),
     stat("P&L", rupees(r.pnl), pct(r.pnl_pct), cls(r.pnl)),
     stat("Max profit", r.unlimited_profit ? "Unlimited" : rupees(r.max_profit),
       [pct(r.max_profit_pct), r.max_profit_at === "zero" ? `if ${r.underlying} falls to 0` : r.max_profit_at === "far" ? `only if ${r.underlying} rises far` : ""].filter(Boolean).join(" "), "up"),
@@ -735,19 +736,19 @@ function snapshot(svg, name) {
   copy.setAttribute("xmlns", SVGNS); copy.setAttribute("width", String(W * scale)); copy.setAttribute("height", String(H * scale));
   const panel = svg.closest(".sim-panel");
   copy.insertBefore(s("rect", { x: 0, y: 0, width: W, height: H, fill: panel ? getComputedStyle(panel).backgroundColor : "#fff" }), copy.firstChild);
-  const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(copy)], { type: "image/svg+xml" }));
+  const failed = () => { S.error = "The picture could not be made in this browser."; render(); };
   const img = new Image();
   img.onload = () => {
     const canvas = document.createElement("canvas");
     canvas.width = W * scale; canvas.height = H * scale;
     const g = canvas.getContext("2d");
-    if (!g) return;
+    if (!g) { failed(); return; }
     g.drawImage(img, 0, 0, W * scale, H * scale);
-    URL.revokeObjectURL(url);
-    canvas.toBlob((blob) => { if (blob) saveBlob(blob, `${name}-${S.underlying}-${S.at.replace(/[-:T]/g, "")}.png`); }, "image/png");
+    canvas.toBlob((blob) => { if (!blob) { failed(); return; } saveBlob(blob, `${name}-${S.underlying}-${S.at.replace(/[-:T]/g, "")}.png`); }, "image/png");
   };
-  img.onerror = () => { URL.revokeObjectURL(url); S.error = "The picture could not be made in this browser."; render(); };
-  img.src = url;
+  img.onerror = failed;
+  // A data: address, not a blob: one: the desk's Content-Security-Policy (img-src) refuses blob: pictures.
+  img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(copy));
 }
 
 /** Crosshair and a tooltip box that follows the pointer. ``at(x)`` gives the snapped x and the lines to show. */
