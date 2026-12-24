@@ -522,7 +522,7 @@
         <details class="advanced"><summary>Advanced settings</summary>
         <div class="row">
           <label>Limit price buffer % <input name="limit_buffer_pct" type="number" min="0.1" max="10" step="0.1" value="2"></label>
-          <label>Margin % (sold options without a hedge, futures) <input name="margin_pct" type="number" min="5" max="50" step="0.5" value="12"></label>
+          <label>Margin % of contract value (the exchange's minimum applies if this is lower) <input name="margin_pct" type="number" min="5" max="50" step="0.1" value="11.3"></label>
         </div>
         <div class="row">
           <label>Skip entry if the gap between buyers and sellers is over (% of price) <input name="max_spread_pct" type="number" min="0.5" max="50" step="0.5" value="5"></label>
@@ -1039,7 +1039,7 @@
         <div id="sbt-steps"></div>
         <details class="advanced"><summary>Advanced settings</summary>
         <div class="row">
-          <label>Margin % (sold options without a hedge, futures) <input name="margin_pct" type="number" min="2" max="100" step="0.5" value="12"></label>
+          <label>Margin % of contract value (the exchange's minimum applies if this is lower) <input name="margin_pct" type="number" min="2" max="100" step="0.1" value="11.3"></label>
           <label>Volatility: India VIX × <input name="iv_scale" type="number" min="0.3" max="3" step="0.05" value="1"></label>
           <label>Extra volatility on puts (skew) <input name="skew" type="number" min="0" max="2" step="0.1" value="0"></label>
           <label>Slippage, % of premium <input name="slippage_pct" type="number" min="0" max="20" step="0.25" value="1"></label>

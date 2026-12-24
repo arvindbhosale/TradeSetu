@@ -343,6 +343,16 @@ def test_percentages_use_margin_and_max_profit_at_zero_is_marked(sim):
     assert sp["max_profit_at"] is None and sp["rr"] == pytest.approx(sp["max_profit"] / -sp["max_loss"], abs=0.01)
 
 
+def test_est_margin_of_a_hedged_position_has_the_exposure_of_its_sold_legs(sim):
+    """A butterfly's loss is capped, but the exchange still charges 2% of the contract value of its 2 sold lots."""
+    fly = [{**legs()[0], "id": i, "side": side, "strike": strike, "lots": lots}
+           for i, side, strike, lots in (("a", "B", 26000, 1), ("b", "S", 26200, 2), ("c", "B", 26250, 1))]
+    r = sim.analyse("NIFTY", "2026-01-07T10:16", fly, lot_size=65)
+    parts = r["margin_parts"]
+    assert parts["exposure"] == pytest.approx(0.02 * r["spot"] * 130, abs=1)
+    assert r["margin"] == r["invested"] == pytest.approx(sum(parts.values()), abs=0.05)
+
+
 def test_snapshot_picture_address_is_allowed_by_the_page_policy():
     """The page's policy allows pictures from 'self' and data: only, so a blob: address fails in every browser."""
     root = Path(__file__).resolve().parents[1] / "desk"
@@ -351,3 +361,144 @@ def test_snapshot_picture_address_is_allowed_by_the_page_policy():
     snapshot = code[code.index("function snapshot("):]
     source = re.search(r'img\.src = "(\w+:)', snapshot[:snapshot.index("\n}\n")])
     assert source and source.group(1) in allowed
+
+
+# ---------------------------------------------------------------- ready-made strategies
+
+@pytest.fixture
+def flat_sim(tmp_path):
+    """Every price from the model: index at 26000 all day, VIX 12."""
+    def spot(_underlying, day):
+        stamps = pd.date_range(pd.Timestamp(day) + pd.Timedelta(minutes=555), periods=375, freq="min")
+        return pd.DataFrame({"open": 26000.0, "close": 26000.0}, index=stamps), "test"
+    return Simulator(SimHistory(tmp_path / "flat.db"), now=lambda: NOW, vix=lambda d: 0.12, spot_source=spot)
+
+
+AT = "2026-01-07T10:16"
+
+
+def build(sim, key, rr=1.0, **kw):
+    return sim.build_strategy("NIFTY", AT, "2026-01-13", key, rr, lot_size=65, **kw)
+
+
+def test_catalogue_draws_every_strategy():
+    from desk.simstrategies import STRATEGIES, catalogue
+    items = {x["key"]: x for x in catalogue()}
+    assert len(items) == len(STRATEGIES) == 28
+    assert sum(x["group"] == "neutral" for x in items.values()) == 14
+    for x in items.values():
+        heights = [y for _, y in x["shape"]]
+        assert min(heights) < 0 < max(heights), x["key"]
+        assert x["shape"][0][0] == 0 and x["shape"][-1][0] == 1
+    middle = {k: min(items[k]["shape"], key=lambda p: abs(p[0] - 0.5))[1] for k in ("short_straddle", "long_straddle", "batman")}
+    assert middle["short_straddle"] == max(y for _, y in items["short_straddle"]["shape"]) and middle["long_straddle"] < 0 and middle["batman"] >= 0
+
+
+@pytest.mark.parametrize("rr", [0.5, 1.0, 2.0])
+@pytest.mark.parametrize("key", ["short_iron_condor", "long_iron_condor", "short_iron_butterfly", "double_plateau",
+                                 "bull_call_spread", "bear_call_spread"])
+def test_fixed_risk_strikes_meet_the_ratio(flat_sim, key, rr):
+    got = build(flat_sim, key, rr)
+    r = flat_sim.analyse("NIFTY", AT, got["legs"], lot_size=65)
+    assert got["met"] and not got["note"] and got["basis"] is None
+    assert r["max_profit"] / -r["max_loss"] == pytest.approx(rr, rel=0.11)         # the page's own maximum profit and loss
+    assert got["rr"] == r["rr"] and got["pop"] == r["pop"]
+
+
+def test_iron_condor_legs_are_in_order_and_other_fits_open_exactly(flat_sim):
+    got = build(flat_sim, "short_iron_condor")
+    leg = {(g["side"], g["kind"]): g["strike"] for g in got["legs"]}
+    assert leg["B", "PE"] < leg["S", "PE"] < 26000 < leg["S", "CE"] < leg["B", "CE"]
+    assert got["others"]
+    other = got["others"][0]
+    again = build(flat_sim, "short_iron_condor", params=other["params"])
+    assert again["params"] == other["params"] and again["rr"] == pytest.approx(other["rr"], abs=0.02)
+    assert again["pop"] == pytest.approx(other["pop"], abs=1)
+    wide, tight = build(flat_sim, "short_iron_condor", 0.5), build(flat_sim, "short_iron_condor", 2.0)
+    assert wide["pop"] > got["pop"] > tight["pop"]
+
+
+def test_open_risk_counts_the_loss_at_a_move_or_a_stoploss(flat_sim):
+    moved = build(flat_sim, "short_strangle", 0.4)
+    counted = flat_sim.analyse("NIFTY", AT, moved["legs"], lot_size=65, risk_basis=moved["basis"])["rr_counted"]
+    assert counted["rr"] == moved["rr"] == pytest.approx(0.4, rel=0.1) and counted["low"] < 26000 < counted["high"]
+    stop = build(flat_sim, "short_strangle", 1.0, basis={"kind": "stop", "amount": 8000})
+    credit = sum(g["entry"] for g in stop["legs"]) * 65
+    assert stop["met"] and credit == pytest.approx(8000, rel=0.1)
+    # A put sold is as open-ended as a call: its loss is counted at the move, not at an index of zero.
+    assert build(flat_sim, "sell_put", 0.3)["rr"] == pytest.approx(0.3, rel=0.1)
+
+
+def test_sold_strikes_stay_well_inside_the_counted_move(flat_sim):
+    got = build(flat_sim, "short_strangle", 5.0)          # would "fit" with strikes at the very edge of the move
+    assert not got["met"] and "closest" in got["note"] and "stoploss" in got["note"]
+    counted = flat_sim.analyse("NIFTY", AT, got["legs"], lot_size=65, risk_basis=got["basis"])["rr_counted"]
+    assert max(g["strike"] for g in got["legs"]) < 26000 + 0.8 * (counted["high"] - 26000)
+
+
+def test_straddle_says_its_ratio_cannot_be_chosen(flat_sim):
+    got = build(flat_sim, "short_straddle", 3.0)
+    assert {g["strike"] for g in got["legs"]} == {26000.0} and not got["met"] and "cannot be chosen" in got["note"]
+    assert build(flat_sim, "short_straddle", None)["note"] == ""
+
+
+def test_every_strategy_opens_on_every_index_and_far_expiry(flat_sim):
+    from desk.simstrategies import STRATEGIES
+    for underlying in ("NIFTY", "BANKNIFTY", "SENSEX"):
+        expiries = flat_sim.expiries(underlying, pd.Timestamp(AT))
+        for expiry in (expiries[0], expiries[-1]):
+            for key in STRATEGIES:
+                got = flat_sim.build_strategy(underlying, AT, expiry.isoformat(), key, None)
+                assert got["rr"] and got["rr"] > 0, (underlying, expiry, key)
+
+
+def test_strikes_are_chosen_again_with_kites_own_prices(flat_sim, monkeypatch):
+    first = build(flat_sim, "short_iron_condor")
+    shorts = {g["strike"] for g in first["legs"] if g["side"] == "S"}
+    real = flat_sim._value_legs
+
+    def dearer(*a, **k):
+        out = real(*a, **k)
+        for g in out:
+            if g["strike"] in shorts and g["sign"] < 0:
+                g["ltp"] += 40
+        return out
+    monkeypatch.setattr(flat_sim, "_value_legs", dearer)
+    got = build(flat_sim, "short_iron_condor")
+    assert got["met"] and got["params"] != first["params"]
+
+
+def test_a_stale_price_cannot_make_a_free_profit():
+    import numpy as np
+
+    from desk.simstrategies import Table
+    calls, puts = np.array([300.0, 250, 200, 260, 120]), np.array([50.0, 90, 130, 170, 210])
+    table = Table(100, 50, 100, 0.02, {"CE": calls, "PE": puts}, {"CE": calls * 0 + 0.1, "PE": puts * 0 + 0.1}).clean()
+    assert np.isnan(table.price["CE"][3]) and not np.isnan(table.price["CE"][4]) and not np.isnan(table.price["PE"]).any()
+
+
+@pytest.mark.parametrize("bad", [{"strategy": "nope"}, {"rr": 50.0}, {"expiry": "2026-01-14"}, {"expiry": "x"},
+                                 {"params": {"k": 1}}, {"params": {"k": 0, "w": 1}}, {"basis": {"kind": "stop", "amount": 0}}])
+def test_strategy_refuses_bad_input(flat_sim, bad):
+    ask = {"underlying": "NIFTY", "at": AT, "expiry": "2026-01-13", "strategy": "short_iron_condor", "rr": 1.0, **bad}
+    with pytest.raises(ValueError):
+        flat_sim.build_strategy(**ask)
+
+
+def test_strategy_api(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from desk.server import create_app
+    from desk.settings import Settings
+
+    app = create_app(settings=Settings(tmp_path / "settings.json"), token="t", fetch=lambda *a, **k: None)
+    app.state.sim_history.path = tmp_path / "sim.db"
+    app.state.sim_history.store("NIFTY", app.state.sim_history.parse(day_file(), lambda d: EXPIRY))
+    ask = {"underlying": "NIFTY", "at": AT, "expiry": "2026-01-13", "strategy": "short_strangle", "rr": None, "basis": {"kind": "move", "move": 2}}
+    with TestClient(app, headers={"X-Desk-Token": "t"}) as client:
+        assert len(client.get("/api/sim/strategies").json()["items"]) == 28
+        got = client.post("/api/sim/strategy", json=ask).json()
+        assert len(got["legs"]) == 2 and got["legs"][0]["entry_at"] == AT
+        out = client.post("/api/sim/analyse", json={"underlying": "NIFTY", "at": AT, "legs": got["legs"], "risk_basis": got["basis"]}).json()
+        assert out["rr_counted"]["rr"] == got["rr"]
+        assert client.post("/api/sim/strategy", json={**ask, "rr": 99}).status_code == 400

@@ -77,7 +77,7 @@ function lastClose() {
 }
 
 const KEEP = ["underlying", "at", "expiry", "atm", "legs", "lotSize", "multiplier", "notes", "target", "targetFollows", "ivChange", "ivCrush",
-  "mtmStep", "straddleStep", "wheelZoom", "showOi", "sortBy", "view"];
+  "mtmStep", "straddleStep", "wheelZoom", "showOi", "sortBy", "view", "plan", "askRr", "riskBy", "group", "riskFilter"];
 
 const S = {
   root: /** @type {HTMLElement|null} */ (null), shown: false, busy: false, timer: 0, histTimer: 0,
@@ -88,6 +88,8 @@ const S = {
   history: /** @type {any} */ (null), run: false, runStep: "+1m", exitPick: /** @type {Record<string, number>} */ ({}),
   zoom: /** @type {Record<string, number[]|null>} */ ({}), wheelZoom: false, mtmStep: 5, straddle: /** @type {any} */ (null), straddleStep: 5,
   showOi: false, sortBy: "",
+  strategies: /** @type {any[]} */ ([]), group: "neutral", riskFilter: "all", askRr: "1", riskBy: { kind: "move", move: 2, amount: 5000 },
+  plan: /** @type {any} */ (null), undo: /** @type {any} */ (null),
 };
 
 function load() {
@@ -122,7 +124,8 @@ async function analyse() {
   if (!S.legs.length) { S.result = null; S.mtm = null; return; }
   const spotChange = S.spotRef == null || !S.chain ? 0 : S.spotRef - S.chain.spot;
   S.result = await api("/sim/analyse", { method: "POST", body: { underlying: S.underlying, at: S.at, legs: legsBody(), target_at: S.target,
-    iv_change: S.ivChange, spot_change: spotChange, lot_size: S.lotSize, multiplier: S.multiplier, iv_crush: S.ivCrush || 4 } });
+    iv_change: S.ivChange, spot_change: spotChange, lot_size: S.lotSize, multiplier: S.multiplier, iv_crush: S.ivCrush || 4,
+    risk_basis: S.plan?.basis || null } });
   if (S.view === "mtm") await loadMtm();
 }
 
@@ -166,7 +169,7 @@ function importFile() {
       if (!x || x.kind !== "option-simulation" || !Array.isArray(x.legs)) throw new Error("That file is not a saved simulation.");
       if (!UNDERLYINGS.includes(x.underlying)) throw new Error(`Unknown index in the file: ${x.underlying}.`);
       Object.assign(S, { underlying: x.underlying, at: x.at, expiry: "", legs: x.legs, lotSize: x.lot_size || 0, multiplier: x.multiplier || 1,
-        notes: x.notes || "", zoom: {}, targetFollows: true, spotRef: null });
+        notes: x.notes || "", zoom: {}, targetFollows: true, spotRef: null, plan: null, undo: null });
       await loadChain(""); await analyse();
     });
   });
@@ -277,7 +280,7 @@ function toolbar() {
   const mins = h("select", { "aria-label": "Minute", onchange: (e) => setClock(day, hh, e.target.value) },
     ...Array.from({ length: 60 }, (_, x) => h("option", { value: pad(x), selected: pad(x) === mm }, pad(x))));
   return h("div", { class: "sim-panel sim-bar" },
-    h("select", { "aria-label": "Index", onchange: (e) => { S.underlying = e.target.value; S.expiry = ""; S.lotSize = 0; S.legs = []; S.result = null; S.zoom = {}; move(""); } },
+    h("select", { "aria-label": "Index", onchange: (e) => { S.underlying = e.target.value; S.expiry = ""; S.lotSize = 0; S.legs = []; S.result = null; S.zoom = {}; S.plan = null; S.undo = null; move(""); } },
       ...UNDERLYINGS.map((u) => h("option", { value: u, selected: u === S.underlying }, u))),
     ...BACK.map(([k, label]) => h("button", { type: "button", onclick: () => move(k), title: "Move the clock back" }, label)),
     h("span", { class: "sim-clock" },
@@ -377,12 +380,13 @@ function rightPanel() {
   const stat = (label, value, extra, klass) => h("span", {}, label, h("b", { class: klass || "" }, value, extra ? h("small", {}, " " + extra) : null));
   const pct = (v) => v == null ? "" : `(${v}%)`;
   const stats = r ? h("div", { class: "sim-stats", title: "Percentages are of the Est. margin." },
-    stat("Est. margin", rupees(r.margin)),
+    h("span", { title: r.margin_parts ? `SPAN ${rupees(r.margin_parts.span)} + exposure ${rupees(r.margin_parts.exposure)} + net premium paid ${rupees(r.margin_parts.premium)}. Exposure is charged on every sold option, hedged or not.` : "" },
+      "Est. margin", h("b", {}, rupees(r.margin))),
     stat("P&L", rupees(r.pnl), pct(r.pnl_pct), cls(r.pnl)),
     stat("Max profit", r.unlimited_profit ? "Unlimited" : rupees(r.max_profit),
       [pct(r.max_profit_pct), r.max_profit_at === "zero" ? `if ${r.underlying} falls to 0` : r.max_profit_at === "far" ? `only if ${r.underlying} rises far` : ""].filter(Boolean).join(" "), "up"),
     stat("Max loss", r.unlimited_loss ? "Unlimited" : rupees(r.max_loss), pct(r.max_loss_pct), "down"),
-    stat("Risk : reward", r.rr != null ? `1 : ${r.rr}` : "—", r.rr != null && r.max_profit_at && r.likely_range
+    r.rr_counted ? stat("Risk : reward", r.rr_counted.rr != null ? `1 : ${r.rr_counted.rr}` : "—", "counted, see below") : stat("Risk : reward", r.rr != null ? `1 : ${r.rr}` : "—", r.rr != null && r.max_profit_at && r.likely_range
       ? `best within ${nf0.format(r.likely_range[0])} – ${nf0.format(r.likely_range[1])}: ${rupees(r.max_profit_likely)}` : ""),
     stat("Chance of profit", r.pop == null ? "—" : r.pop + "%"),
     stat(r.credit ? "Net credit" : "Net debit", rupees(Math.abs(r.net))),
@@ -401,19 +405,135 @@ function rightPanel() {
         stat("Later legs lose all time value", rupees(risk.max_loss_no_time_value), "", cls(risk.max_loss_no_time_value))))
     : r.max_loss != null ? h("p", { class: "hint" }, "Max loss is fixed: every leg expires on the same date, so IV cannot change it. It changes only if you add, exit or resize legs.") : null;
   const views = h("div", { class: "sim-tabs" },
-    ...[["payoff", "Payoff"], ["mtm", "P&L over time"], ["straddle", "Rolling straddle"], ["oi", "OI by strike"]].map(([k, t]) => h("button", { type: "button", "aria-pressed": String(S.view === k),
+    ...[["strategies", "Ready-made strategies"], ["payoff", "Payoff"], ["mtm", "P&L over time"], ["straddle", "Rolling straddle"], ["oi", "OI by strike"]].map(([k, t]) => h("button", { type: "button", "aria-pressed": String(S.view === k),
       onclick: () => { S.view = k; if (k === "mtm") work(loadMtm); else if (k === "straddle") work(loadStraddle); else render(); } }, t)),
     h("span", { class: "grow" }),
     S.hideChain ? h("button", { type: "button", class: "link", onclick: () => { S.hideChain = false; render(); } }, "Show chain") : null);
   let body;
-  if (S.view === "oi") body = oiChart();
+  const alone = S.view === "straddle" || S.view === "oi" || S.view === "strategies";      // views that are not about the positions
+  if (S.view === "strategies") body = strategiesPanel();
+  else if (S.view === "oi") body = oiChart();
   else if (S.view === "straddle") body = straddleChart();
-  else if (!r) body = h("p", { class: "hint" }, "Buy (B) or sell (S) from the chain to build positions. Step the clock to see them move.");
+  else if (!r) body = [h("p", { class: "hint" }, "Buy (B) or sell (S) from the chain to build positions, or start from a ready-made strategy. Step the clock to see them move."), strategiesPanel()];
   else body = S.view === "mtm" ? mtmChart() : [r.flat ? h("p", { class: "hint" }, r.legs.some((x) => x.entered)
     ? "These positions cancel each other (same option bought and sold), so the payoff is flat at the booked P&L."
     : "No position is open at this minute: your entries are later in the day. Step forward to see them.") : null, payoffBlock()];
-  return h("div", { class: "sim-panel" }, views, S.view === "straddle" || S.view === "oi" ? null : stats,
-    S.view === "straddle" || S.view === "oi" ? null : ivRisk, body, r ? lowerBlock() : null);
+  return h("div", { class: "sim-panel" }, views, alone || !r ? null : planBar(), alone ? null : stats,
+    !alone && r && r.rr_counted ? h("p", { class: "hint" }, countedText(r.rr_counted)) : null,
+    alone ? null : ivRisk, body, r && S.view !== "strategies" ? lowerBlock() : null);
+}
+
+// -- ready-made strategies ---------------------------------------------------------------------------------------------
+
+/** Positions as one line of text: tells whether the strategy's strikes were changed by hand since they were chosen. */
+const legsKey = () => S.legs.map((g) => [g.side, g.lots, g.kind, g.strike, g.expiry].join(" ")).sort().join("|");
+
+/** Where an open-ended loss or profit was counted, in words. */
+function countedText(c) {
+  const range = `${nf0.format(c.low)} – ${nf0.format(c.high)}`;
+  return c.kind === "stop" && c.open_risk
+    ? `Risk : reward compares the best profit with the index within ${range} at expiry to your ${rupees(c.amount)} stoploss. Chance of profit does not count the stoploss being hit first, so the real chance is lower.`
+    : `Risk : reward counts profit and loss with the index within ${range} at expiry (${c.move} × the expected move). ${c.open_risk ? "The loss grows beyond that." : "The profit grows beyond that."}`;
+}
+
+/** Open a strategy with strikes chosen for the risk : reward typed. It replaces the positions; Undo brings them back. */
+function useStrategy(key, params = null) {
+  work(async () => {
+    const text = String(S.askRr).trim(), rr = text ? Number(text) : null;
+    if (rr != null && !(rr >= 0.05 && rr <= 20)) throw new Error("Type the reward for each ₹1 of risk, from 0.05 to 20, or leave it empty for the usual strikes.");
+    const item = S.strategies.find((x) => x.key === key);
+    const before = { legs: S.legs, plan: S.plan };
+    const got = await api("/sim/strategy", { method: "POST", body: { underlying: S.underlying, at: S.at, expiry: S.expiry, atm: S.chain?.atm, strategy: key, rr,
+      basis: item && (item.open_risk || item.open_reward) ? S.riskBy : null, lot_size: S.lotSize, multiplier: S.multiplier, params } });
+    // Another fit keeps the list it was picked from, so every fit stays one press away.
+    const fits = params && before.plan?.strategy === key ? before.plan.fits : [{ params: got.params, rr: got.rr, pop: got.pop, strikes: got.legs.map(legText) }, ...got.others];
+    S.legs = got.legs;
+    S.plan = { strategy: key, name: got.name, basis: got.basis, note: got.note, params: got.params, fits, key: legsKey() };
+    S.undo = params ? S.undo : before.legs.length ? before : null;
+    S.zoom = {}; S.view = "payoff"; S.sortBy = "";
+    await analyse();
+  });
+}
+
+const legText = (g) => `${g.side === "B" ? "+" : "-"}${g.lots} ${g.strike} ${g.kind}`;
+
+function ratioInput(onEnter) {
+  return h("label", { class: "sim-ratio", title: "How much you want to make for each ₹1 of risk. Leave it empty for the usual strikes." }, "Risk : reward  1 :",
+    h("input", { type: "number", min: 0.05, max: 20, step: 0.1, value: S.askRr, placeholder: "usual", "aria-label": "Reward for each ₹1 of risk",
+      oninput: (e) => { S.askRr = e.target.value; persist(); }, onkeydown: (e) => { if (e.key === "Enter" && onEnter) onEnter(); } }));
+}
+
+/** How to count a loss (or profit) that has no limit. A stoploss makes sense only for the loss. */
+function riskByInput(openRisk = true) {
+  const by = S.riskBy, stop = by.kind === "stop" && openRisk;
+  return h("span", { class: "sim-riskby" }, openRisk ? "No fixed loss? Count it at" : "Count the profit at",
+    h("select", { "aria-label": "Count the loss at", onchange: (e) => {
+      const v = e.target.value;
+      S.riskBy = v === "stop" ? { ...by, kind: "stop" } : { ...by, kind: "move", move: Number(v) };
+      persist(); render();
+    } }, ...[[1, "the expected move"], [1.5, "1.5 × expected move"], [2, "2 × expected move"], [3, "3 × expected move"]]
+      .map(([v, t]) => h("option", { value: v, selected: !stop && by.move === v }, t)),
+    openRisk ? h("option", { value: "stop", selected: stop }, "my stoploss ₹") : null),
+    stop ? h("input", { type: "number", min: 1, step: 500, value: by.amount, "aria-label": "Stoploss in rupees",
+      oninput: (e) => { S.riskBy = { ...S.riskBy, amount: Number(e.target.value) || 0 }; persist(); } }) : null);
+}
+
+function strategiesPanel() {
+  const c = S.chain;
+  if (!c || !S.strategies.length) return h("p", { class: "hint" }, S.busy ? "Loading…" : "The strategies did not load. Press a clock button to try again.");
+  const pick = (list, field) => h("span", { class: "sim-steps" }, ...list.map(([v, t]) => h("button", { type: "button", "aria-pressed": String(S[field] === v),
+    onclick: () => { S[field] = v; persist(); render(); } }, t)));
+  const shown = S.strategies.filter((x) => x.group === S.group && (S.riskFilter === "all" || (S.riskFilter === "open") === x.open_risk));
+  return h("div", { class: "sim-strategies" },
+    h("div", { class: "sim-pickrow" }, pick([["neutral", "Neutral"], ["bullish", "Bullish"], ["bearish", "Bearish"]], "group"), h("span", { class: "grow" }),
+      pick([["all", "All"], ["fixed", "Fixed risk"], ["open", "Open risk"]], "riskFilter")),
+    h("div", { class: "sim-pickrow" },
+      h("label", { class: "sim-ratio" }, "Expiry", h("select", { onchange: (e) => { S.expiry = e.target.value; move(""); } },
+        ...c.expiries.map((e) => h("option", { value: e.date, selected: e.date === c.expiry }, `${shortDate(e.date)} (${e.dte} DTE)`)))),
+      ratioInput(), riskByInput()),
+    shown.length ? h("div", { class: "sim-cards" }, ...shown.map((x) => h("button", { type: "button", class: "sim-card", title: x.about, onclick: () => useStrategy(x.key) },
+      cardPicture(x.shape), h("b", {}, x.name)))) : h("p", { class: "hint" }, "No strategy of this kind here."),
+    h("p", { class: "sim-note" }, "Press a strategy: its call and put strikes are chosen at this minute's prices to come closest to your risk : reward at expiry, before charges. "
+      + "A higher reward for the same risk always comes with a lower chance of profit. Straddles always use the at-the-money strike, so their ratio cannot be chosen."));
+}
+
+/** A strategy's payoff at expiry as a small picture: profit green, loss red. */
+function cardPicture(points) {
+  const W = 120, H = 56, X = (x) => (x * W).toFixed(1), Y = (y) => (H / 2 - y * (H / 2 - 3)).toFixed(1);
+  const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, "aria-hidden": "true" });
+  const area = (part) => "M" + X(points[0][0]) + "," + Y(0) + points.map(([x, y]) => `L${X(x)},${Y(part(y))}`).join("") + `L${X(points[points.length - 1][0])},${Y(0)}Z`;
+  svg.append(s("path", { d: area((y) => Math.max(y, 0)), class: "gain" }), s("path", { d: area((y) => Math.min(y, 0)), class: "loss" }),
+    s("line", { x1: 0, x2: W, y1: Y(0), y2: Y(0), class: "zero" }),
+    s("path", { d: points.map(([x, y], i) => `${i ? "L" : "M"}${X(x)},${Y(y)}`).join(""), class: "line" }));
+  return svg;
+}
+
+/** Above the payoff of a ready-made strategy: change the ratio and choose again, or take another set of strikes. */
+function planBar() {
+  const p = S.plan;
+  if (!p) return null;
+  const same = p.key === legsKey(), item = S.strategies.find((x) => x.key === p.strategy);
+  const again = () => useStrategy(p.strategy);
+  return h("div", { class: "sim-plan" },
+    h("div", { class: "sim-pickrow" }, h("b", {}, p.name), same ? null : h("span", { class: "src" }, "changed by you"), ratioInput(again),
+      item && (item.open_risk || item.open_reward) ? riskByInput(item.open_risk) : null,
+      h("button", { type: "button", class: "primary", title: "Choose strikes at this minute's prices for this risk : reward", onclick: again }, "Choose strikes"),
+      S.undo ? h("button", { type: "button", class: "link", title: "Bring back the positions this strategy replaced", onclick: () => {
+        const u = S.undo; S.undo = null; S.legs = u.legs; S.plan = u.plan; work(analyse);
+      } }, "Undo") : null),
+    same && p.note ? h("p", { class: "sim-warn" }, p.note) : null,
+    p.fits.length > 1 ? h("div", { class: "sim-fits" }, h("span", { class: "src" }, "Strikes that fit:"), ...p.fits.map((o) => {
+      const on = same && JSON.stringify(o.params) === JSON.stringify(p.params);
+      return h("button", { type: "button", "aria-pressed": String(on), title: o.strikes.join(", "), onclick: () => { if (!on) useStrategy(p.strategy, o.params); } },
+        fitText(o), h("small", {}, `1 : ${o.rr} · ${Math.round(o.pop)}% chance`));
+    })) : null);
+}
+
+/** The strikes of a fit, lowest first: "25,600 / 25,850 PE · 26,150 / 26,400 CE". */
+function fitText(o) {
+  const by = { PE: /** @type {number[]} */ ([]), CE: /** @type {number[]} */ ([]) };
+  for (const t of o.strikes) { const [, strike, kind] = t.split(" "); by[kind].push(Number(strike)); }
+  return ["PE", "CE"].filter((k) => by[k].length).map((k) => by[k].sort((a, b) => a - b).map((v) => nf0.format(v)).join(" / ") + " " + k).join(" · ");
 }
 
 function payoffBlock() {
@@ -758,7 +878,7 @@ function lowerBlock() {
     h("span", { class: "grow" }),
     h("button", { type: "button", class: "link", onclick: () => openDrawer("notes") }, S.notes ? "Notes ✓" : "Add notes"),
     h("button", { type: "button", class: "link", onclick: exitAll }, "Exit all"),
-    h("button", { type: "button", class: "link", onclick: () => { S.legs = []; S.result = null; S.mtm = null; persist(); render(); } }, "Clear"));
+    h("button", { type: "button", class: "link", onclick: () => { S.legs = []; S.result = null; S.mtm = null; S.plan = null; S.undo = null; persist(); render(); } }, "Clear"));
   const body = S.lower === "greeks" ? greeksTable() : S.lower === "table" ? targetTable() : positionsTable();
   const actions = h("div", { class: "sim-actions" },
     h("span", { class: "src" }, "Worth testing? Send these positions to"),
@@ -874,7 +994,7 @@ function savedDrawer() {
       h("td", {}, h("b", {}, x.name)), h("td", {}, `${x.underlying} · ${x.at.replace("T", " ")} · ${x.legs.length} positions`), h("td", { class: "src" }, x.saved.replace("T", " ")),
       h("td", {}, h("button", { type: "button", class: "link", onclick: () => {
         S.underlying = x.underlying; S.at = x.at; S.legs = x.legs; S.lotSize = x.lot_size || 0; S.multiplier = x.multiplier || 1; S.notes = x.notes || "";
-        S.expiry = ""; S.drawer = ""; move("");
+        S.expiry = ""; S.drawer = ""; S.plan = null; S.undo = null; move("");
       } }, "Open"), h("button", { type: "button", class: "link", onclick: () => work(async () => {
         await api("/sim/saved/" + encodeURIComponent(x.id), { method: "DELETE" }); S.saved = (await api("/sim/saved")).items;
       }) }, "Delete")))))) : h("p", { class: "hint" }, "Nothing saved yet."));
@@ -927,6 +1047,7 @@ export async function mount(root) {
   if (!document.querySelector('link[href="/static/simulator.css"]')) document.head.append(h("link", { rel: "stylesheet", href: "/static/simulator.css" }));
   S.root = root; S.shown = true;
   if (!S.chain) load();
+  if (!S.strategies.length) api("/sim/strategies").then((x) => { S.strategies = x.items; render(); }).catch(() => { /* the panel says so */ });
   render();
   await move("");
 }

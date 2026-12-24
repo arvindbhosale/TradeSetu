@@ -19,11 +19,10 @@ Three ways to run a structure:
   flat (directional spreads, protective put, covered call). A position still
   on at expiry is rolled to the next expiry.
 
-Margin: a short leg covered by a long leg further out needs about its maximum
-loss; uncovered short options and futures need ``margin_pct`` of the
-contract value (SPAN plus exposure is about 10-14% for index options sold as
-a straddle or strangle). Bought options are paid in full, less the premium
-the sold ones bring in (not for calendars and diagonals). Entries the equity
+Margin (``desk.spanmargin``): SPAN, the position's worst loss over the
+exchange's 16 price and volatility cases, so hedges cut it; plus the exposure
+margin, 2% (index) or 3.5% (stock) of the contract value of every sold option
+and future, hedged or not; plus the net premium paid. Entries the equity
 cannot margin are skipped.
 
 Legs may carry a ratio (two lots of one leg per lot of the position, as in
@@ -77,6 +76,7 @@ from .options import RATE, STRIKE_STEP, bs_greeks, bs_price, implied_vol, option
 from .risk import NO_LOCK, ExitRules, ProfitLock, from_payload, reward_targets, slot_of
 from .scalein import NONE as NO_ADDS, Adds, floor_after, needs_stop
 from .scaleout import NONE as NO_STEPS, Steps
+from .spanmargin import position_margin
 
 # (action, type, offset[, ratio[, series]]): action +1 buy / -1 sell; offset in strikes from the money, k = short
 # distance, w = wing; ratio = lots of this leg per lot of the position (default 1); series "far" = the expiry after the
@@ -93,7 +93,7 @@ STRUCTURES = {
                        "about": "Sell an out-of-the-money call and put. Wider profit range than a straddle, smaller credit, "
                                 "same unlimited tail risk."},
     "iron_condor": {"name": "Iron condor", "legs": [(-1, "CE", "+k"), (1, "CE", "+k+w"), (-1, "PE", "-k"), (1, "PE", "-k-w")],
-                    "markets": ("sideways",), "about": "A short strangle with wings: defined risk, defined reward, low margin."},
+                    "markets": ("sideways",), "about": "A short strangle with wings: defined risk, defined reward, lower margin."},
     "iron_fly": {"name": "Iron butterfly", "legs": [(-1, "CE", "0"), (-1, "PE", "0"), (1, "CE", "+w"), (1, "PE", "-w")],
                  "markets": ("sideways",), "about": "A short straddle with wings at a set distance: larger credit than a condor, "
                                                     "narrower profit zone, defined risk."},
@@ -701,46 +701,21 @@ def _intrinsic(kind: str, strike: float, spot: float) -> float:
 PCT_OF = ("premium", "capital")    # what a whole position's % stoploss and target are of
 
 
-def estimate_margin(legs: list[dict], spot: float, qty: int, margin_pct: float) -> float:
-    """About what a broker blocks for the position: see the module note.
+def estimate_margin(legs: list[dict], spot: float, qty: int, margin_pct: float = 0.0, underlying: str | None = None,
+                    today=None) -> float:
+    """About what a broker blocks for the position, net premium paid included: SPAN with the hedge benefit, plus the
+    exposure margin of every sold leg and future, which a hedge does not reduce (``desk.spanmargin``).
 
-    ``legs`` carry action, type, strike, ratio and entry (premium per unit). A leg of ratio 2 counts as two lots.
+    ``legs`` carry action, type, strike, ratio, entry (premium per unit) and ``years`` to expiry, or ``expiry`` with
+    ``today``. A leg of ratio 2 counts as two lots. Legs with their own entry and exit times (``at``, ``until``) are
+    not all open together: the margin is then the largest one needed at any time.
     """
-    units = [g for g in legs for _ in range(g.get("ratio", 1))]
-    shorts = [g for g in units if g["action"] < 0 and g["type"] != "FUT"]
-    futures = [g for g in units if g["type"] == "FUT"]
-    need = sum(margin_pct / 100 * spot * qty for _ in futures)
-    naked, gaps = [], {"CE": 0.0, "PE": 0.0}
-    used: set = set()
-    for g in shorts:
-        # Any bought option of the same type covers a sold one; the loss is capped at the strike gap (zero
-        # when the bought one is nearer the money, as in a debit spread).
-        cover = [(n, x) for n, x in enumerate(units) if x["action"] > 0 and x["type"] == g["type"] and n not in used]
-        if cover:
-            n, x = min(cover, key=lambda nx: abs(nx[1]["strike"] - g["strike"]))
-            used.add(n)
-            gap = x["strike"] - g["strike"] if g["type"] == "CE" else g["strike"] - x["strike"]
-            gaps[g["type"]] += max(gap, 0.0) * qty
-        elif not (g["type"] == "CE" and futures):          # a call sold against long futures is covered
-            naked.append(g)
-    if naked or futures:
-        need += max(gaps.values())                    # only one side of a condor or fly can lose at expiry
-        if naked:
-            need += margin_pct / 100 * spot * qty * (1 if len(naked) <= 2 else len(naked) / 2)
-    else:
-        # Every short is covered: block the worst loss at expiry from the strikes alone (premiums aside). The
-        # payoff is straight between strikes, so the strikes and zero are the only points to check.
-        points = [0.0] + [g["strike"] for g in units]
-        worst = min(sum(g["action"] * _intrinsic(g["type"], g["strike"], s) for g in units) for s in points)
-        need += max(-worst, 0.0) * qty
-    # Premiums: bought options are paid in full; what the sold ones bring in offsets that, except in a calendar or
-    # diagonal, where the near short loses its cover on its own expiry day and is margined without the offset.
-    options = [g for g in units if g["type"] != "FUT"]
-    paid = sum(g["entry"] for g in options if g["action"] > 0)
-    received = sum(g["entry"] for g in options if g["action"] < 0)
-    split = len({str(g["expiry"]) if g.get("expiry") is not None else g.get("series", "near") for g in options}) > 1
-    need += (paid if split else max(paid - received, 0.0)) * qty
-    return need
+    def open_at(when) -> list[dict]:
+        return [g for g in legs if (not g.get("at") or (when is not None and g["at"] <= when))
+                and (not g.get("until") or when is None or g["until"] > when)]
+
+    moments = [None, *sorted({g["at"] for g in legs if g.get("at")})]
+    return max(position_margin(open_at(t), spot, qty, margin_pct, underlying, today)["total"] for t in moments)
 
 
 def _label(legs: list[dict], near: pd.Timestamp) -> str:
@@ -856,7 +831,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
                   lots: int = 1, capital: float = 500_000.0, k: int = 2, w: int = 4, expiry_kind: str = "weekly",
                   min_days: float = 0.0, weekdays=(0, 1, 2, 3, 4), entry_time: str = "09:20", exit_time: str = "15:15",
                   exit_days_before: int = 0, leg_sl_pct: float = 0.0, stop_pct: float = 0.0, target_pct: float = 0.0,
-                  signal: pd.Series | None = None, margin_pct: float = 12.0, iv_scale: float = 1.0, skew: float = 0.0,
+                  signal: pd.Series | None = None, margin_pct: float = 11.3, iv_scale: float = 1.0, skew: float = 0.0,
                   slippage_pct: float = 1.0, slippage_pts: float = 0.0, holidays=frozenset(),
                   risk_free_rate_pct: float = 6.5, leg_exits: ExitRules | None = None, leg_scope: str = "sold", history=None, legs=None,
                   stop_rs: float = 0.0, target_rs: float = 0.0, expiry_ahead: int = 0, steps: Steps = NO_STEPS,
@@ -1221,7 +1196,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
             if leg["wait"]:
                 leg["open"] = False
             legs.append(leg)
-        margin = estimate_margin(legs, spot, qty, margin_pct)
+        margin = estimate_margin(legs, spot, qty, margin_pct, underlying, stamp)
         if margin > cash:
             skipped += 1
             if pricer.used is not None:             # nothing was filled
@@ -1341,7 +1316,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
         book["adds_done"] += 1
         mids = {id(g): pricer.price(g, spot, stamp, g["expiry"]) for g in book["legs"]}
         need = estimate_margin([{**g, "entry": mids[id(g)]} for g in book["legs"]], spot,
-                               (book["lots"] + n) * lot_size, margin_pct)
+                               (book["lots"] + n) * lot_size, margin_pct, underlying, stamp)
         if need > cash + mtm(spot, stamp):
             adds_skipped += 1
             add_record(stamp, 0, f"add {book['adds_done']} skipped: margin short")
@@ -1853,7 +1828,7 @@ def run_structure(underlying: str, bars: pd.DataFrame, vix: pd.Series, *, struct
 # -- payoff analyser ------------------------------------------------------------------------------------------------
 
 def analyse(underlying: str, structure: str, *, spot: float, iv: float, days: float, far_days: float | None = None,
-            k: int = 2, w: int = 4, lots: int = 1, lot_size: int = 65, margin_pct: float = 12.0,
+            k: int = 2, w: int = 4, lots: int = 1, lot_size: int = 65, margin_pct: float = 11.3,
             premiums: list | None = None, labels: list | None = None, rate: float = RATE, points: int = 241,
             legs=None, series_days: dict | None = None) -> dict:
     """Legs, premiums, payoff, breakevens, maximum profit and loss, Greeks and margin of one structure, now.
@@ -2031,7 +2006,7 @@ def analyse(underlying: str, structure: str, *, spot: float, iv: float, days: fl
     net = sum(-g["action"] * g["ratio"] * g["entry"] for g in legs if g["type"] != "FUT")
     greeks = {name: round(sum(g["action"] * g["ratio"] * g["greeks"][name] for g in legs) * qty, 2)
               for name in ("delta", "gamma", "theta", "vega")}
-    margin = estimate_margin(legs, spot, qty, margin_pct)
+    margin = estimate_margin([{**g, "years": g["days"] / 365} for g in legs], spot, qty, margin_pct, underlying)
     return {
         "structure": structure, "name": strategy_name(structure, legs), "about": spec["about"], "underlying": underlying,
         "legs_text": legs_text(specs),
