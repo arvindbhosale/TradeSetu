@@ -1891,6 +1891,14 @@ Left menu → **Option Simulator**. It shows the option chain of an index (NIFTY
 6. **P&L over time** draws the position's P&L from the first entry to now. **OI by strike** shows call and put open interest (needs the 1-minute history). **Greeks** and **Target P&L** are below the positions.
 7. **Save** keeps the positions, time and notes; **Saved** opens them again.
 
+**Ready-made strategies (strikes chosen for your risk : reward).** Open the **Ready-made strategies** tab, pick Neutral, Bullish or Bearish, the expiry, and type your **Risk : reward** (1 : 1 means the most you can make equals the most you can lose). Press a strategy, for example **Short Iron Condor**: the app chooses the call and put strikes at that minute's prices that come closest to your ratio, and opens the position. **Strikes that fit** lists other sets with about the same ratio. Change the ratio and press **Choose strikes** to pick again; **Undo** brings back the positions it replaced. Leave the ratio empty for the usual strikes.
+
+- **Fixed risk** strategies (iron condor, iron butterfly, spreads, butterflies) use the real maximum loss and profit.
+- **Open risk** strategies (short straddle, short strangle, ratio spreads, Batman, jade lizards, sell call or put) have no fixed loss, so there is no true ratio. Choose how to count the loss: if the index moves 1 to 3 times the **expected move** by expiry, or **my stoploss ₹**. The real loss can be larger: a stoploss can be jumped over by a gap. Buying strategies with no profit limit (long straddle, long strangle, buy call or put) count the profit at the same move.
+- Not every ratio exists. A straddle always uses the at-the-money strike, so its ratio is whatever the prices give; the page says so and shows the closest it found.
+- A higher reward for the same risk always means a lower **chance of profit**. No ratio makes a strategy profitable by itself.
+- The ratio is at expiry, for one lot of each leg (two for ratio legs), before brokerage and taxes. Narrow positions lose a larger share to charges.
+
 **Where the prices come from** (each price says which):
 
 - **real**: the 1-minute history. Press **History data**, tick NIFTY and SENSEX years and **Download**. This is a free set shared on GitHub (nearest weekly expiry, at the money ± 10 strikes, with IV and OI; NIFTY from November 2021, SENSEX from January 2024, about 150 MB a year to download and 50 MB on disk). It has a few missing minutes.

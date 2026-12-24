@@ -52,6 +52,16 @@ from .options import (
     bs_price,
     implied_vol,
 )
+from .simstrategies import (
+    MAX_DISTANCE,
+    MAX_STRIKES,
+    RR_MAX,
+    RR_MIN,
+    STRATEGIES,
+    Table,
+    clean_basis,
+    pick,
+)
 
 OPEN_MIN, LAST_MIN = 9 * 60 + 15, 15 * 60 + 29
 STEPS = {"-1m": -1, "-5m": -5, "-15m": -15, "-30m": -30, "-2h": -120,
@@ -75,6 +85,8 @@ MONTHLY_ONLY_FROM = date(2024, 11, 20)   # other indices lost their weekly expir
 DATA_URL = "https://github.com/Ved-Aghera-15/dhan-nifty-sensex-options-1min/releases/download/data-v1/dhan_rolling_{year}.tar"
 DATA_YEARS = {"NIFTY": tuple(range(2021, 2027)), "SENSEX": tuple(range(2024, 2027))}
 SAVED_MAX = 200
+STRATEGY_ROUNDS = 4                # times a ready-made strategy's strikes are searched again after Kite's prices come in
+STRATEGY_NEAR = 0.1                # a ratio further than 10% from the one asked for is said to be missed
 
 
 def _years(moment: pd.Timestamp, expiry: date) -> float:
@@ -1077,10 +1089,12 @@ class Simulator:
         return out
 
     def analyse(self, underlying: str, at, legs, target_at=None, iv_change: float = 0.0, spot_change: float = 0.0,
-                lot_size: int | None = None, multiplier: int = 1, points: int = 241, iv_crush: float = 4.0) -> dict:
+                lot_size: int | None = None, multiplier: int = 1, points: int = 241, iv_crush: float = 4.0,
+                risk_basis: dict | None = None) -> dict:
         underlying = underlying.upper()
         if underlying not in SPOT:
             raise ValueError(f"underlying must be one of {', '.join(SPOT)}")
+        basis = clean_basis(risk_basis)
         holidays, now = self.holidays(), self.now()
         moment = snap(parse_at(at), holidays, now)
         legs = check_legs(legs)
@@ -1222,6 +1236,20 @@ class Simulator:
             iv_risk["worst_pct"] = round(iv_risk["worst"] / invested * 100, 1)
         if max_profit is not None and max_loss is not None and max_loss < 0 and max_profit_likely is not None:
             rr = round(max(max_profit_likely, 0.0) / -max_loss, 2)
+        # With no fixed limit on the loss or the profit there is no true ratio: count it within a move of the index,
+        # or against the person's own stoploss (see simstrategies).
+        rr_counted = None
+        if basis and live and t_near > 0 and not flat:
+            sd_near = atm_vol * math.sqrt(t_near)
+            ends = [spot * math.exp(-basis["move"] * sd_near), spot * math.exp(basis["move"] * sd_near)]
+            inside = [pnl(s, None, True) for s in ends + [k for k in strikes if ends[0] < k < ends[1]]]
+            if basis["kind"] == "stop" and basis["open_risk"]:
+                risk = basis["amount"]
+            else:
+                risk = -min(inside) if basis["open_risk"] or max_loss is None else -max_loss
+            best = max(inside)
+            rr_counted = {**basis, "low": round(ends[0], 2), "high": round(ends[1], 2), "profit": round(best, 2),
+                          "loss": round(risk, 2), "rr": round(best / risk, 2) if best > 0 and risk > 0 else None}
         legs_out = []
         for g in valued:
             delta = None
@@ -1258,6 +1286,7 @@ class Simulator:
             "max_profit_pct": None if max_profit is None else round(max_profit / invested * 100, 1),
             "max_loss_pct": None if max_loss is None else round(max_loss / invested * 100, 1),
             "unlimited_profit": unlimited_profit, "unlimited_loss": unlimited_loss, "rr": rr, "pop": pop,
+            "rr_counted": rr_counted,
             "net": round(net, 2), "credit": net > 0, "margin": round(margin, 2),
             "breakevens": [round(b, 2) for b in breakevens], "flat": flat, "sigma": sigma_levels, "atm_iv": round(atm_vol * 100, 2),
             "payoff": [{"spot": s, "expiry": round(e, 2), "target": round(t, 2)}
@@ -1267,6 +1296,127 @@ class Simulator:
             "model_legs": sum(1 for g in valued if g["src"] == "model"),
             "iv_risk": iv_risk,
         }
+
+    # ---- ready-made strategies
+
+    def _strategy_table(self, underlying: str, moment: pd.Timestamp, expiry: date, spot: float, atm: float) -> Table:
+        """Every strike the picker may use, priced as the chain prices them."""
+        step = STRIKE_STEP.get(underlying, 50)
+        fallback, _ = self.base_vol(moment)
+        centre = round(spot / step) * step
+        frame = self.frame(underlying, moment, expiry, spot, [centre + i * step for i in range(-KITE_STRIKES, KITE_STRIKES + 1)])
+        if frame["years"] <= 0:
+            raise ValueError("This expiry is over at this minute. Pick a later expiry.")
+        fallback = self._fallbacks(underlying, moment, {expiry: frame}, spot, fallback)[expiry]
+        # A far expiry's expected move spans many strikes: use every 2nd, 4th or 10th so the picker still reaches past it.
+        expected = spot * self.sigma(frame, atm, fallback) * math.sqrt(frame["years"])
+        every = next((m for m in (1, 2, 4) if 2.2 * expected <= MAX_DISTANCE * step * m), 10)
+        price = {k: np.full(2 * MAX_STRIKES + 1, np.nan) for k in ("CE", "PE")}
+        iv = {k: np.full(2 * MAX_STRIKES + 1, np.nan) for k in ("CE", "PE")}
+        for i in range(-MAX_STRIKES, MAX_STRIKES + 1):
+            strike = float(atm + i * step * every)
+            if strike <= 0:
+                continue
+            for kind in ("CE", "PE"):
+                p = self.price(underlying, moment, expiry, strike, kind, spot, frame, fallback)
+                if p["price"] and p["price"] > 0:
+                    price[kind][i + MAX_STRIKES] = round(p["price"], 2)
+                    iv[kind][i + MAX_STRIKES] = p["iv"] or fallback
+        return Table(float(atm), float(step * every), spot, frame["years"], price, iv).clean()
+
+    def build_strategy(self, underlying: str, at, expiry: str, strategy: str, rr: float | None = None, basis: dict | None = None,
+                       atm: float | None = None, lot_size: int | None = None, multiplier: int = 1, params: dict | None = None) -> dict:
+        """The legs of a ready-made strategy at ``at``, with strikes chosen for a risk : reward of 1 : ``rr``.
+
+        The strikes are searched on the chain's prices; the chosen legs are then priced as positions are (Kite's own
+        price of each contract when it is connected) and, if a price moved, searched again with it."""
+        underlying = underlying.upper()
+        if underlying not in SPOT:
+            raise ValueError(f"underlying must be one of {', '.join(SPOT)}")
+        plan = STRATEGIES.get(strategy)
+        if plan is None:
+            raise ValueError("Unknown strategy.")
+        if rr is not None and not RR_MIN <= rr <= RR_MAX:
+            raise ValueError(f"Risk : reward must be 1 : {RR_MIN:g} to 1 : {RR_MAX:g}.")
+        basis = clean_basis(basis) or {"kind": "move", "move": 2.0, "amount": 0.0}
+        basis = {**basis, "open_risk": plan.open_risk} if plan.open_risk or plan.open_reward else None
+        if basis and not plan.open_risk:
+            basis["kind"] = "move"
+        if params is not None:
+            if not isinstance(params, dict) or set(params) != set(plan.params):
+                raise ValueError("Those strikes do not belong to this strategy.")
+            params = {k: _int(v, "Strike distance") for k, v in params.items()}
+            if any(not plan.params[k][0] <= v <= MAX_DISTANCE for k, v in params.items()):
+                raise ValueError("Those strikes are too far from the index.")
+        moment = snap(parse_at(at), self.holidays(), self.now())
+        spot, _ = self.spot_at(underlying, moment)
+        if not spot:
+            raise ValueError(f"No {underlying} prices for {moment:%d %b %Y}.")
+        try:
+            chosen = date.fromisoformat(str(expiry))
+        except ValueError:
+            raise ValueError("Pick an expiry.") from None
+        if chosen not in self.expiries(underlying, moment):
+            raise ValueError("That expiry is not listed on this day. Pick one from the chain.")
+        step = STRIKE_STEP.get(underlying, 50)
+        centre = round(spot / step) * step
+        if atm and abs(atm - spot) <= 0.05 * spot:          # the chain's ATM (spot, futures or synthetic futures)
+            centre = round(atm / step) * step
+        lot = int(lot_size or self.lot_size(underlying))
+        mult = max(1, min(int(multiplier or 1), 100))
+        if lot < 1:
+            raise ValueError("Lot size must be 1 or more.")
+        table = self._strategy_table(underlying, moment, chosen, spot, centre)
+        fallback, _ = self.base_vol(moment)
+        tried: dict = {}
+        found = None
+        for _ in range(STRATEGY_ROUNDS):
+            got = pick(plan, table, rr, basis, lot * mult, params)
+            if got is None:
+                break
+            found = got
+            key = tuple(got["best"]["params"].items())
+            if key in tried:
+                break
+            legs = [{**g, "id": str(i), "sign": 1 if g["side"] == "B" else -1, "expiry": chosen, "entry": g["price"],
+                     "entry_at": moment, "exits": [], "on": True} for i, g in enumerate(got["best"]["legs"])]
+            moved = False
+            for g, v in zip(legs, self._value_legs(underlying, moment, legs, spot, fallback), strict=True):
+                g["entry"] = round(v["ltp"], 2)
+                if abs(g["entry"] - g["price"]) > 0.005:
+                    moved = True
+                    table.price[g["kind"]][g["offset"] + MAX_STRIKES] = g["entry"]
+                    if v["iv"]:
+                        table.iv[g["kind"]][g["offset"] + MAX_STRIKES] = v["iv"]
+            tried[key] = (got, legs)
+            if not moved:
+                break
+        if not tried or found is None:
+            raise ValueError(f"No {plan.name} strikes have both a possible profit and a possible loss at these prices"
+                             + (". Try a bigger move, a later expiry or an earlier time." if basis else ". Try a later expiry or an earlier time."))
+        best = None
+        for got, legs in tried.values():
+            sent = [{"id": uuid.uuid4().hex[:8], "side": g["side"], "lots": g["lots"], "kind": g["kind"], "strike": g["strike"],
+                     "expiry": chosen.isoformat(), "entry": g["entry"], "entry_at": moment.strftime("%Y-%m-%dT%H:%M"), "exits": [],
+                     "on": True} for g in legs]
+            r = self.analyse(underlying, moment.strftime("%Y-%m-%dT%H:%M"), sent, lot_size=lot, multiplier=mult, risk_basis=basis)
+            reached = r["rr_counted"]["rr"] if basis and r["rr_counted"] else r["rr"]
+            miss = abs(math.log(reached / rr)) if rr and reached else math.inf if rr else 0.0
+            if best is None or miss < best["miss"]:
+                best = {"miss": miss, "legs": sent, "rr": reached, "pop": r["pop"], "got": got}
+        others = [{"params": o["params"], "rr": o["rr"], "pop": o["pop"],
+                   "strikes": [f"{'+' if g['side'] == 'B' else '-'}{g['lots']} {g['strike']:.0f} {g['kind']}" for g in o["legs"]]}
+                  for o in best["got"]["others"]]
+        close = not rr or best["miss"] <= math.log(1 + STRATEGY_NEAR)
+        note = ""
+        if not close:
+            shown = "no ratio" if not best["rr"] else f"1 : {best['rr']:g}"
+            note = (f"{plan.name} always uses the at-the-money strike, so its ratio cannot be chosen. It is {shown} here."
+                    if not plan.params else f"1 : {rr:g} is not possible at these prices. The closest is {shown}.")
+            if plan.open_risk and basis["kind"] == "move" and best["rr"] and best["rr"] < rr:
+                note += " Count the loss at your own stoploss to reach a higher one."
+        return {"strategy": plan.key, "name": plan.name, "asked": rr, "rr": best["rr"], "pop": best["pop"], "basis": basis,
+                "met": close, "note": note, "legs": best["legs"], "others": others, "params": best["got"]["best"]["params"]}
 
     def mtm(self, underlying: str, at, legs, lot_size: int | None = None, multiplier: int = 1, points: int = 150,
             step: int = 0) -> dict:

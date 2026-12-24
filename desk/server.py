@@ -64,6 +64,7 @@ from . import (
     ruleplan as ruleplan_module,
     scalein,
     scaleout,
+    simstrategies,
 )
 from .algo import AlgoEngine, AlgoError, arm_phrase
 from .auth import (
@@ -3492,7 +3493,20 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         return simulator.analyse(str(payload.get("underlying", "NIFTY")), payload.get("at"), payload.get("legs") or [],
                                  payload.get("target_at") or None, _number(payload, "iv_change", 0),
                                  _number(payload, "spot_change", 0), int(_number(payload, "lot_size", 0)) or None,
-                                 int(_number(payload, "multiplier", 1)), iv_crush=_number(payload, "iv_crush", 4))
+                                 int(_number(payload, "multiplier", 1)), iv_crush=_number(payload, "iv_crush", 4),
+                                 risk_basis=payload.get("risk_basis"))
+
+    @app.get("/api/sim/strategies")
+    def sim_strategies():
+        return {"items": simstrategies.catalogue()}
+
+    @app.post("/api/sim/strategy")
+    def sim_strategy(payload: dict):
+        payload = body_of(payload)
+        return simulator.build_strategy(str(payload.get("underlying", "NIFTY")), payload.get("at"), str(payload.get("expiry", "")),
+                                        str(payload.get("strategy", "")), _number(payload, "rr", 0) or None, payload.get("basis"),
+                                        _number(payload, "atm", 0) or None, int(_number(payload, "lot_size", 0)) or None,
+                                        int(_number(payload, "multiplier", 1)), payload.get("params"))
 
     @app.post("/api/sim/mtm")
     def sim_mtm(payload: dict):

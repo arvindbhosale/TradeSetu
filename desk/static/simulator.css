@@ -122,3 +122,24 @@
 #simulator-root .sim-ivrisk { border: 1px solid var(--line); border-left: 3px solid var(--bad, #d64545); border-radius: 8px; padding: 8px 10px; margin: 4px 0 8px; }
 #simulator-root .sim-ivrisk-head { font-size: 12px; color: var(--text2); margin-bottom: 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 #simulator-root .sim-ivrisk-head select { font-size: 12px; padding: 2px 4px; }
+#simulator-root .sim-pickrow { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 8px 0; font-size: 12.5px; }
+#simulator-root .sim-pickrow .grow { flex: 1; }
+#simulator-root .sim-pickrow select, #simulator-root .sim-pickrow input { min-width: 0; padding: 4px 6px; font-size: 12.5px; }
+#simulator-root .sim-ratio { display: inline-flex; flex-direction: row; gap: 6px; align-items: center; font-size: 12.5px; color: var(--text); white-space: pre; }
+#simulator-root .sim-ratio input { width: 68px; }
+#simulator-root .sim-riskby { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; color: var(--text2); }
+#simulator-root .sim-riskby input { width: 84px; }
+#simulator-root .sim-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 8px; }
+#simulator-root .sim-card { display: flex; flex-direction: column; gap: 6px; align-items: stretch; padding: 8px; text-align: center; white-space: normal; }
+#simulator-root .sim-card:hover { border-color: var(--accent); }
+#simulator-root .sim-card b { font-size: 12px; font-weight: 600; line-height: 1.25; }
+#simulator-root .sim-card svg { width: 100%; height: auto; display: block; }
+#simulator-root .sim-card .gain { fill: var(--good); opacity: .3; } #simulator-root .sim-card .loss { fill: var(--bad); opacity: .25; }
+#simulator-root .sim-card .zero { stroke: var(--line); } #simulator-root .sim-card .line { fill: none; stroke: var(--text2); stroke-width: 1.2; }
+#simulator-root .sim-plan { border: 1px solid var(--line); border-radius: 8px; padding: 2px 10px 8px; margin: 6px 0 10px; }
+#simulator-root .sim-plan .sim-pickrow button { padding: 4px 10px; font-size: 12.5px; }
+#simulator-root .sim-plan .sim-warn { margin: 0 0 6px; font-size: 12.5px; color: var(--warn-ink); }
+#simulator-root .sim-fits { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#simulator-root .sim-fits button { padding: 4px 9px; font-size: 12px; text-align: left; }
+#simulator-root .sim-fits button small { display: block; color: var(--muted); font-size: 11px; }
+#simulator-root .sim-fits button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
