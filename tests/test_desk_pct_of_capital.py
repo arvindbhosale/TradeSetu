@@ -54,7 +54,7 @@ def test_capital_is_fixed_at_the_fills_with_the_bought_legs_slippage(tmp_path):
 def test_a_condor_closes_at_its_percent_of_capital(tmp_path, factor, word):
     clock = Clock("2026-11-17 09:35")
     engine, desk, prices = setup(tmp_path, clock)
-    algo = engine.create({**CONDOR, "pct_of": "capital", "stop_pct": 30, "target_pct": 20})
+    algo = engine.create({**CONDOR, "pct_of": "capital", "stop_pct": 3, "target_pct": 2})
     engine.set_enabled(algo["id"], True)
     book = engine.evaluate(algo["id"])["algo"]["book"]
     capital = book["capital"]
@@ -63,7 +63,7 @@ def test_a_condor_closes_at_its_percent_of_capital(tmp_path, factor, word):
     assert engine.evaluate(algo["id"])["algo"]["book"] is not None
     gross = sum((round(g["avg"] * factor, 2) - g["avg"]) * g["quantity"] * (1 if g["action"] > 0 else -1)
                 for g in book["legs"])
-    assert (gross >= 0.2 * capital) if word == "target" else (gross <= -0.3 * capital)
+    assert (gross >= 0.02 * capital) if word == "target" else (gross <= -0.03 * capital)
     decay(prices, book, factor)
     out = engine.evaluate(algo["id"])
     assert out["algo"]["book"] is None

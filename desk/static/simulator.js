@@ -377,7 +377,8 @@ function rightPanel() {
   const stat = (label, value, extra, klass) => h("span", {}, label, h("b", { class: klass || "" }, value, extra ? h("small", {}, " " + extra) : null));
   const pct = (v) => v == null ? "" : `(${v}%)`;
   const stats = r ? h("div", { class: "sim-stats", title: "Percentages are of the Est. margin." },
-    stat("Est. margin", rupees(r.margin)),
+    h("span", { title: r.margin_parts ? `SPAN ${rupees(r.margin_parts.span)} + exposure ${rupees(r.margin_parts.exposure)} + net premium paid ${rupees(r.margin_parts.premium)}. Exposure is charged on every sold option, hedged or not.` : "" },
+      "Est. margin", h("b", {}, rupees(r.margin))),
     stat("P&L", rupees(r.pnl), pct(r.pnl_pct), cls(r.pnl)),
     stat("Max profit", r.unlimited_profit ? "Unlimited" : rupees(r.max_profit),
       [pct(r.max_profit_pct), r.max_profit_at === "zero" ? `if ${r.underlying} falls to 0` : r.max_profit_at === "far" ? `only if ${r.underlying} rises far` : ""].filter(Boolean).join(" "), "up"),

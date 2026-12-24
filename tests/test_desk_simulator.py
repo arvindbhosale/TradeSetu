@@ -339,3 +339,13 @@ def test_percentages_use_margin_and_max_profit_at_zero_is_marked(sim):
               {**legs()[0], "id": "b", "side": "S", "strike": 26200, "entry": 30.0, "lots": 1}]
     sp = sim.analyse("NIFTY", "2026-01-07T10:16", spread, lot_size=65)
     assert sp["max_profit_at"] is None and sp["rr"] == pytest.approx(sp["max_profit"] / -sp["max_loss"], abs=0.01)
+
+
+def test_est_margin_of_a_hedged_position_has_the_exposure_of_its_sold_legs(sim):
+    """A butterfly's loss is capped, but the exchange still charges 2% of the contract value of its 2 sold lots."""
+    fly = [{**legs()[0], "id": i, "side": side, "strike": strike, "lots": lots}
+           for i, side, strike, lots in (("a", "B", 26000, 1), ("b", "S", 26200, 2), ("c", "B", 26250, 1))]
+    r = sim.analyse("NIFTY", "2026-01-07T10:16", fly, lot_size=65)
+    parts = r["margin_parts"]
+    assert parts["exposure"] == pytest.approx(0.02 * r["spot"] * 130, abs=1)
+    assert r["margin"] == r["invested"] == pytest.approx(sum(parts.values()), abs=0.05)

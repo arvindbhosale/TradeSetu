@@ -135,6 +135,7 @@ from .scripthost import EXAMPLE as SCRIPT_EXAMPLE, ScriptError, ScriptHost
 from .sectors import Sectors
 from .settings import Settings, home
 from .simulator import SimHistory, SimStore, Simulator
+from .spanmargin import default_margin_pct
 from .stockinfo import stock_view
 from .structwatch import StructureWatch
 from .supervisor import Supervisor
@@ -254,7 +255,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     simulator = Simulator(sim_history, chain_history, kite, derivatives,
                           spot_source=lambda und, day: _sim_spot(kite, fetch, und, day),
                           vix=lambda day: _sim_vix(fetch, day), holidays=lambda: frozenset(market.HOLIDAYS),
-                          now=lambda: pd_now_ist(), margin_pct=12.0)
+                          now=lambda: pd_now_ist())
     app_oi_map = OIMap(kite, derivatives, chain_history)
     app_liq_map = LiquidationMap(get=offline_json)
     algos.extra_live.append(fno_algos.live_names)
@@ -4375,7 +4376,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             exit_weekday=_exit_weekday(payload) if mode == "positional" else None,
             exit_expiry=payload.get("exit_expiry") if mode == "positional" else None,
             leg_sl_pct=_number(payload, "leg_sl_pct", 0), stop_pct=_number(payload, "stop_pct", 0),
-            target_pct=_number(payload, "target_pct", 0), pct_of=str(payload.get("pct_of") or "premium"), signal=signal, margin_pct=_number(payload, "margin_pct", 12),
+            target_pct=_number(payload, "target_pct", 0), pct_of=str(payload.get("pct_of") or "premium"), signal=signal, margin_pct=_number(payload, "margin_pct", default_margin_pct(underlying)),
             iv_scale=_number(payload, "iv_scale", 1.0), skew=_number(payload, "skew", 0.0),
             slippage_pct=_number(payload, "slippage_pct", 1.0), slippage_pts=_number(payload, "slippage_pts", 0.0),
             holidays=frozenset(market.HOLIDAYS),
@@ -4577,7 +4578,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         premiums = payload.get("premiums") or None
         labels = payload.get("labels") if premiums else None
         args = {"k": int(_number(payload, "k", 2)), "w": int(_number(payload, "w", 4)), "lots": int(_number(payload, "lots", 1)),
-                "lot_size": lot, "margin_pct": _number(payload, "margin_pct", 12)}
+                "lot_size": lot, "margin_pct": _number(payload, "margin_pct", default_margin_pct(underlying))}
 
         def work(iv_now, near_days, far_now, given, given_labels):
             return optstrat.analyse(

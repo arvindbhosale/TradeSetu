@@ -379,7 +379,8 @@ def test_a_paper_goldm_spread_trades_in_the_evening_and_closes_at_the_cut_off(tm
     assert {(g["strike"], g["action"], g["quantity"]) for g in book["legs"]} == {(130000.0, 1, 1), (131000.0, -1, 1)}
     assert all(g["mult"] == 10 for g in book["legs"])
     debit = sum(g["avg"] * g["action"] for g in book["legs"]) * 10
-    assert out["algo"]["book"]["margin"] == pytest.approx(debit, rel=0.01)       # a debit spread: the premium
+    exposure = 0.01 * 130000 * 10                                     # 1% of the sold leg's contract value
+    assert out["algo"]["book"]["margin"] == pytest.approx(debit + exposure, rel=0.03)       # the hedge leaves almost no SPAN
     prices.future = 130600.0
     pnl = engine.mtm(engine.get(algo["id"]))
     moved = sum((prices(g["instrument"]) - g["avg"]) * g["action"] for g in book["legs"]) * 10

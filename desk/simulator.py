@@ -52,6 +52,7 @@ from .options import (
     bs_price,
     implied_vol,
 )
+from .spanmargin import position_margin
 
 OPEN_MIN, LAST_MIN = 9 * 60 + 15, 15 * 60 + 29
 STEPS = {"-1m": -1, "-5m": -5, "-15m": -15, "-30m": -30, "-2h": -120,
@@ -650,7 +651,7 @@ class Simulator:
     dates."""
 
     def __init__(self, history: SimHistory, chain_history=None, kite=None, derivatives=None, spot_source=None,
-                 vix=None, holidays=None, now=None, margin_pct: float = 12.0):
+                 vix=None, holidays=None, now=None, margin_pct: float = 0.0):
         self.history, self.chain_history, self.kite, self.derivatives = history, chain_history, kite, derivatives
         self.spot_source = spot_source or (lambda u, d: (None, ""))
         self.vix = vix or (lambda d: None)
@@ -1200,9 +1201,9 @@ class Simulator:
                 totals[k] += row[k]
             greeks_legs.append({"id": g["id"], "per_unit": {k: round(gk[k], 4) for k in totals}, **row})
         margin_legs = [{"action": g["sign"], "type": g["kind"], "strike": g["strike"], "ratio": g["open"], "entry": g["ltp"],
-                        "series": "far" if near and g["expiry"] > near else "near"} for g in live]
-        from .optstrat import estimate_margin
-        margin = estimate_margin(margin_legs, spot, unit, self.margin_pct) if live else 0.0
+                        "years": _years(moment, g["expiry"])} for g in live]
+        parts = position_margin(margin_legs, spot, unit, self.margin_pct, underlying)
+        margin = parts["total"]
         net = sum(-g["sign"] * g["entry"] * g["open"] * unit for g in live)
         current = realised + unrealised
         projected = pnl(ref, target, False) if live else realised
@@ -1259,6 +1260,7 @@ class Simulator:
             "max_loss_pct": None if max_loss is None else round(max_loss / invested * 100, 1),
             "unlimited_profit": unlimited_profit, "unlimited_loss": unlimited_loss, "rr": rr, "pop": pop,
             "net": round(net, 2), "credit": net > 0, "margin": round(margin, 2),
+            "margin_parts": {k: round(parts[k], 2) for k in ("span", "exposure", "premium")},
             "breakevens": [round(b, 2) for b in breakevens], "flat": flat, "sigma": sigma_levels, "atm_iv": round(atm_vol * 100, 2),
             "payoff": [{"spot": s, "expiry": round(e, 2), "target": round(t, 2)}
                        for s, e, t in zip(grid, expiry_curve, target_curve, strict=True)],

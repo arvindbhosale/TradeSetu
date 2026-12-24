@@ -36,7 +36,7 @@ Rules that matter with real money:
 - **Margin.** Before an entry the algo asks Zerodha's basket margin calculator for the legs (``desk.margin``: SPAN,
   exposure and premium, with the hedge benefit) and compares it with the funds Kite reports, or with the paper cash
   not already used by other paper F&O algos. A Kite server without that tool gets the desk's estimate instead
-  (``optstrat.estimate_margin``, plus 2% on a short leg on its expiry day), and says so. Zerodha's own check at
+  (``desk.spanmargin``: SPAN's 16 cases plus exposure, and 2% more on a sold leg on its expiry day), and says so. Zerodha's own check at
   order time is the authority either way, and a rejected leg unwinds the entry.
 - **Prices.** Option premiums come from Kite, in paper mode too: there is no other source of live option prices.
 - **Book profit in steps** (``steps``, ``scaleout.Steps``). At each profit level that many lots are closed and the
@@ -96,6 +96,7 @@ from .kite import KiteError
 from .margin import MarginUnavailable, basket as zerodha_basket, why_not as margin_why_not
 from .options import EXPIRY_CLOSE, SPOT, STRIKE_STEP, YAHOO_SPOT
 from .settings import home
+from .spanmargin import default_margin_pct
 
 logger = logging.getLogger(__name__)
 
@@ -290,7 +291,7 @@ class FnoAlgoEngine:
                "limit_buffer_pct": number("limit_buffer_pct", 2.0, 0.1, 10, "Limit buffer %"),
                "max_spread_pct": number("max_spread_pct", 5.0, 0.5, 50, "Largest gap between buyers and sellers %"),
                "spread_cost_pct": number("spread_cost_pct", 25.0, 0, 100, "Largest starting loss, % of maximum loss"),
-               "margin_pct": number("margin_pct", 20.0 if stock else 12.0, 5, 50, "Margin %")}
+               "margin_pct": number("margin_pct", 20.0 if stock else default_margin_pct(underlying), 5, 50, "Margin %")}
         if mode == "live" and not out["max_loss"]:
             raise AlgoError("A live F&O algo needs a maximum loss in rupees: it is what closes the position on a bad day.")
         times = [str(raw.get("entry_time", "09:20")).strip(), str(raw.get("exit_time", "15:15")).strip()]
@@ -1127,10 +1128,10 @@ class FnoAlgoEngine:
                 g["price_held"] = why
         lot, factor = legs[0]["lot_size"], legs[0]["mult"]
         today = self._now().strftime("%Y-%m-%d")
-        expiry_day = not metal and any(g["action"] < 0 and g["type"] != "FUT" and g["expiry"] == today for g in legs)
-        margin_pct = algo["margin_pct"] + (2 if expiry_day else 0)          # SEBI's extra 2% on expiry-day shorts
+        expiry_day = algo["underlying"] in INDICES and any(          # SEBI's extra 2% on expiry-day shorts
+            g["action"] < 0 and g["type"] != "FUT" and g["expiry"] == today for g in legs)
         margin = optstrat.estimate_margin([{**g, "entry": g["ltp"]} for g in legs], spot, algo["lots"] * lot,
-                                          margin_pct) * factor
+                                          algo["margin_pct"], algo["underlying"], today) * factor
         net = sum(-g["action"] * g["ratio"] * g["ltp"] for g in legs if g["type"] != "FUT") * algo["lots"] * lot * factor
         out = {"spot": spot, "atm": atm, "near": near, "far": far, "exits": exits, "legs": legs, "margin": round(margin, 0), "quotes": quotes,
                "net_premium": round(net, 2), "expiry_day_margin": expiry_day, "margin_source": "estimate",

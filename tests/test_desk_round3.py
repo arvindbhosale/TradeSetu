@@ -173,13 +173,15 @@ def test_defined_risk_structures_never_lose_more_than_the_wing():
         r = run_structure("NIFTY", bars, vix, structure=key, mode="positional", lot_size=65, capital=2_000_000,
                           weekdays=(1,), min_days=1, w=4, slippage_pct=0)
         assert r["trades"], key
+        sold = 2 if key in ("iron_condor", "iron_fly") else 1
         worst = 4 * 50 * 65 + 400                                              # wing × step × qty, plus charges
         assert min(t["pnl"] for t in r["trades"]) >= -worst, key
         if key in ("iron_condor", "iron_fly", "bull_put_spread", "bear_call_spread"):
             assert r["trades"][0]["entry_price"] > 0                           # a credit
             bought = sum(t["entry_price"] for t in r["trades"]) / len(r["trades"])
-            assert r["metrics"]["avg_margin"] <= 4 * 50 * 65 + 10_000          # the larger wing (+ wings bought), not naked
-            assert r["metrics"]["avg_margin"] < 0.12 * 20000 * 65 / 2, bought
+            exposure = 0.02 * bars["Close"] * 65 * sold                        # a hedge does not cut this part
+            assert r["metrics"]["avg_margin"] >= exposure.min(), bought
+            assert r["metrics"]["avg_margin"] <= exposure.max() + 2 * 4 * 50 * 65 + 10_000       # SPAN: about the wing
         else:
             assert r["trades"][0]["entry_price"] < 0                           # a debit
 

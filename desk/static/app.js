@@ -5388,7 +5388,7 @@
       showError("#sbt-error", null); busy(button, true, "Working…");
       const opt = (name) => (form[name].value === "" ? null : Number(form[name].value));
       const body = { structure: form.structure.value, underlying: form.underlying.value, expiry_kind: form.expiry_kind.value,
-        expiry_ahead: Number(form.expiry_ahead.value || 0), k: Number(form.k.value || 0), w: Number(form.w.value || 1), legs: ownLegs(), lots: Number(form.lots.value || 1), margin_pct: Number(form.margin_pct.value || 12),
+        expiry_ahead: Number(form.expiry_ahead.value || 0), k: Number(form.k.value || 0), w: Number(form.w.value || 1), legs: ownLegs(), lots: Number(form.lots.value || 1), margin_pct: Number(form.margin_pct.value || 11.3),
         iv_scale: Number(form.iv_scale.value || 1), spot: opt("spot"), iv_pct: opt("iv_pct"), days: opt("days"), far_days: opt("far_days"), premiums, labels };
       if (premiums && lastPayoff) Object.assign(body, { spot: lastPayoff.spot, iv_pct: lastPayoff.iv_pct, days: lastPayoff.days, far_days: lastPayoff.far_days, series_days: lastPayoff.series_days });
       try { lastPayoff = await api("/options/payoff", { method: "POST", body }); renderPayoff(lastPayoff); }
@@ -5432,7 +5432,7 @@
       tile("Chance of profit", r.pop_pct == null ? "–" : r.pop_pct + "%", "lognormal at this IV"),
       tile("Expected move", r.expected_move ? `±${r.expected_move.pct.toFixed(2)}%` : "–",
         r.expected_move ? `${r.underlying} ${inr.format(r.expected_move.low)} to ${inr.format(r.expected_move.high)} by expiry, about a 68% chance` : "no time left to expiry"),
-      tile("Margin (estimate)", rupees(r.margin), "check the broker's calculator"),
+      tile("Margin (estimate)", rupees(r.margin), "SPAN + exposure + net premium paid; the broker's figure decides"),
       tile("Delta", inr2.format(r.greeks.delta), "₹ per 1 point move"),
       tile("Theta", rupees(r.greeks.theta), "₹ per day", r.greeks.theta >= 0 ? "pos" : "neg"),
       tile("Vega", rupees(r.greeks.vega), "₹ per 1% IV"),

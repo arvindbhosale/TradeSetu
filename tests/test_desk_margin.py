@@ -109,7 +109,7 @@ def test_preview_uses_zerodhas_margin_when_the_server_has_it(tmp_path):
     kite.prices = prices
     view = engine.preview({**CONDOR, "structure": "bull_put_spread", "k": 0, "w": 2})
     assert view["margin_source"] == "kite" and view["margin"] == 60_000 and view["hedge_benefit"] == 120_000
-    assert 0 < view["margin_estimate"] < 20_000 and view["margin_note"] is None
+    assert 30_000 < view["margin_estimate"] < 50_000 and view["margin_note"] is None
     orders = kite.calls[0][1]["orders"]
     assert sorted(o["transaction_type"] for o in orders) == ["BUY", "SELL"] and {o["product"] for o in orders} == {"MIS"}
     assert all(o["quantity"] == 65 and o["price"] > 0 for o in orders)
