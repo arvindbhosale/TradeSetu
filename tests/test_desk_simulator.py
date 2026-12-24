@@ -2,7 +2,9 @@
 
 import gzip
 import json
+import re
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -349,3 +351,13 @@ def test_est_margin_of_a_hedged_position_has_the_exposure_of_its_sold_legs(sim):
     parts = r["margin_parts"]
     assert parts["exposure"] == pytest.approx(0.02 * r["spot"] * 130, abs=1)
     assert r["margin"] == r["invested"] == pytest.approx(sum(parts.values()), abs=0.05)
+
+
+def test_snapshot_picture_address_is_allowed_by_the_page_policy():
+    """The page's policy allows pictures from 'self' and data: only, so a blob: address fails in every browser."""
+    root = Path(__file__).resolve().parents[1] / "desk"
+    allowed = re.search(r"img-src ([^;]+);", (root / "server.py").read_text(encoding="utf-8")).group(1).split()
+    code = (root / "static" / "simulator.js").read_text(encoding="utf-8")
+    snapshot = code[code.index("function snapshot("):]
+    source = re.search(r'img\.src = "(\w+:)', snapshot[:snapshot.index("\n}\n")])
+    assert source and source.group(1) in allowed
