@@ -6,14 +6,14 @@
 
 <p align="center">
   <b>An open-source trading desk built for Indian traders.</b><br>
-  NSE · BSE · F&amp;O · MCX. Charts, strategy backtests, paper trading and algos on Zerodha Kite,<br>
-  with experimental support for Upstox, Dhan, Angel One, Fyers and Groww.
+  NSE · BSE · F&amp;O · MCX. Charts, option strategies, backtests, paper trading and algos<br>
+  on Zerodha Kite and Kotak Neo, with experimental support for 8 more brokers.
 </p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT and Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%2B%20Apache--2.0-blue"></a>
   <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&amp;logoColor=white">
-  <img alt="Brokers: Zerodha Kite, Upstox, Dhan, Angel One, Fyers, Groww" src="https://img.shields.io/badge/brokers-Kite%20%7C%20Upstox%20%7C%20Dhan%20%7C%20Angel%20One%20%7C%20Fyers%20%7C%20Groww-387ed1">
+  <img alt="Brokers: Zerodha Kite, Kotak Neo and 8 more" src="https://img.shields.io/badge/brokers-Kite%20%7C%20Kotak%20Neo%20%2B%208%20more-387ed1">
   <img alt="Made for Indian markets" src="https://img.shields.io/badge/markets-NSE%20%7C%20BSE%20%7C%20MCX-f59e0b">
 </p>
 
@@ -21,38 +21,101 @@
 > **Not investment advice. The authors are not registered with SEBI** as investment advisers, research analysts or algo providers. TradeSetu is software, not a recommendation to buy or sell anything. Strategies you run on your own broker API keys are your responsibility. Read the [disclaimer](#disclaimer) before trading live.
 
 <p align="center">
-  <img src="assets/readme/tour.gif" width="100%" alt="A tour of TradeSetu: sector cards, charts, option chain, option payoff, backtest, algos and P&amp;L">
+  <img src="assets/readme/tour.gif" width="100%" alt="A tour of TradeSetu: sector cards, charts, Pro Scalper, Option Simulator, option strategy page, backtest result, algos and profit/loss calendar">
+</p>
+
+<p align="center"><sub>Every screenshot on this page uses made-up sample prices and trades.</sub></p>
+
+<p align="center">
+  <a href="#whats-new-december-2026">What's new</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#supported-brokers">Brokers</a> ·
+  <a href="#setup-guide">Setup</a> ·
+  <a href="desk/static/manual/USER_MANUAL.md">User manual</a> ·
+  <a href="#disclaimer">Disclaimer</a>
 </p>
 
 ## Who this is for
 
-TradeSetu is made for **traders and investors in India**. It speaks the Indian market's language: NSE and BSE symbols (`RELIANCE`, `NSE:INFY`, `BSE:500325`), Nifty and Sensex indices, weekly F&amp;O expiries, MCX gold and silver, IST market hours, exchange holidays, and Zerodha's charges, including STT, exchange fees, stamp duty and GST. Live trading goes through **Zerodha Kite Connect**, or, experimentally, through Upstox, Dhan, Angel One, Fyers or Groww (see [Supported brokers](#supported-brokers)).
+TradeSetu is made for **traders and investors in India**. It speaks the Indian market's language: NSE and BSE symbols (`RELIANCE`, `NSE:INFY`, `BSE:500325`), Nifty and Sensex indices, weekly F&amp;O expiries, MCX gold and silver, IST market hours, exchange holidays, and Zerodha's charges, including STT, exchange fees, stamp duty and GST. Live trading goes through your own account at **Zerodha** or **Kotak Neo**, or, experimentally, at one of 8 other brokers (see [Supported brokers](#supported-brokers)).
 
 If you trade outside India, this is not the tool for you. Symbols resolve to Indian listings by default.
 
+## What's new (December 2026)
+
+- **[Option strategy page](desk/static/manual/USER_MANUAL.md#the-setup-page)**: one page to set up a strategy for a backtest or an algo, and a new result page that shows where the profit went.
+- **[Option Simulator](desk/static/manual/USER_MANUAL.md#option-simulator-practise-option-trades-on-past-days)**: open the option chain at a past minute, trade it, and move the clock forward.
+- **[Strategy builder](desk/static/manual/USER_MANUAL.md#strategy-builder-timeframes-levels-price-action-stoploss-and-target)** with support and resistance, price action and several candle sizes in one strategy.
+- **[Buy today, sell tomorrow](desk/static/manual/USER_MANUAL.md#buy-today-sell-tomorrow-btst--stbt)** (BTST) and the reverse (STBT), for stocks, futures and option strategies.
+- **[Automation](desk/static/manual/USER_MANUAL.md#automation-python-scripts-api-keys-and-webhooks)**: orders from Python scripts, TradingView and ChartInk alerts, Amibroker or Excel.
+- **[Index stocks flow](desk/static/manual/USER_MANUAL.md#market-tools)**: which stocks are moving the Nifty or Sensex, minute by minute.
+- **Profit/loss calendar and trading habits**: which of your habits cost you money.
+- **Kotak Neo, Shoonya, Sahi and Lemonn** as brokers, and stoploss and target triggers on every broker.
+- **[Your data](desk/static/manual/USER_MANUAL.md#your-data-download-everything-move-to-another-server)**: download everything in one file and restore it on another server.
+
+> [!NOTE]
+> These are in the code on `main`: run from source or on a server to use them now. The desktop installer is still 0.8.2 (9 December 2026) and does not have them yet. Many new features have only been tested on practice data, so **try each one on Paper first**. The [user manual](desk/static/manual/USER_MANUAL.md#whats-new-25-december-2026) says which.
+
+Older changes are in the [changelog](CHANGELOG.md).
+
 ## Features
+
+### Options
 
 | | |
 |---|---|
-| **Markets at a glance**<br>47 sector cards with trend, breadth and candles. Nifty indices board, stock details with fundamentals and technicals. | <img src="assets/readme/markets.png" width="420" alt="Sector cards"> |
-| **Charts**<br>Candles from 1 minute to daily (including 2, 3 and 4-minute), SMA/EMA, Bollinger, Supertrend, Donchian, daily, weekly and monthly pivots, and RSI, MACD and volume panels. Light and dark themes. | <img src="assets/readme/charts.png" width="420" alt="Charts"> |
-| **Option chain and F&amp;O**<br>Live chain with OI, IV, delta and max pain, F&amp;O expiries, index futures, and paper or live trades from the chain. | <img src="assets/readme/option-chain.png" width="420" alt="Option chain"> |
-| **Option strategies and payoff**<br>Straddles, strangles, iron condors, spreads, butterflies, jade lizards and more, with payoff charts on today's market. | <img src="assets/readme/option-payoff.png" width="420" alt="Option payoff"> |
-| **Strategy builder**<br>Combine indicators into Buy-when and Sell-when rules without code. Built-in strategies, plus strategies and screens inspired by well-known investors. | <img src="assets/readme/strategy-builder.png" width="420" alt="Strategy builder"> |
-| **Backtests**<br>Daily and intraday backtests with Zerodha charges and slippage. Stoploss, target, trailing stop and re-entry rules. Option strategy, index futures and portfolio backtests. | <img src="assets/readme/backtest.png" width="420" alt="Backtest result"> |
-| **Walk-forward optimiser**<br>Tunes a strategy's settings on one period and tests them on the next, so the result isn't fitted to the past. | <img src="assets/readme/optimiser.png" width="420" alt="Optimiser"> |
-| **Breakout scanner**<br>Scans for breakouts and places GTT orders that never repeat. | <img src="assets/readme/scanner.png" width="420" alt="Scanner"> |
-| **Algos**<br>Run a strategy by itself on a stock, an option strategy, an index future or MCX metals, on paper or live. Every algo order passes the same risk limits and kill switch as a manual order. | <img src="assets/readme/algos.png" width="420" alt="Algos"> |
-| **P&amp;L, alerts and tax export**<br>Realised and open P&amp;L by algo, a daily loss limit, Telegram alerts, and a CSV export for your tax filing. | <img src="assets/readme/pnl.png" width="420" alt="P&amp;L"> |
-| **AI research (optional)**<br>A team of LLM agents (analysts, bull and bear researchers, a trader and a risk team) writes a report and a rating on one stock. Works with OpenAI, Anthropic, Google, DeepSeek, OpenRouter, Ollama and others. | <img src="assets/readme/analyze.png" width="420" alt="AI analysis"> |
-| **Secure by default**<br>Sign-in with two-factor codes or passkeys when hosted. Live orders stay off until you switch them on. Each manual order and each live algo needs a typed confirmation. | <img src="assets/readme/security.png" width="420" alt="Two-factor sign-in"> |
+| **Option strategy page**<br>34 ready strategies, or your own legs. Each leg has its own strike rule, expiry, times, stoploss, target and re-entry. Rules for the whole position: stoploss and target in ₹ or %, lock profit, India VIX range. The page repeats your strategy back in plain words. The same page makes a backtest or an algo. | <img src="assets/readme/strategy-setup.png" width="420" alt="Option strategy setup page"> |
+| **Results after costs**<br>Profit after slippage, taxes and brokerage, and how much each one took. Filter by weekday, days to expiry or India VIX without running again. Compare up to 4 results, download in Excel, or create an algo from it. | <img src="assets/readme/strategy-result.png" width="420" alt="Option strategy backtest result showing costs"> |
+| **Option Simulator**<br>Practise on past days. Buy and sell from the chain at any minute, step the clock, and watch P&amp;L, payoff and Greeks change. Real 1-minute NIFTY and SENSEX prices can be downloaded; other prices are modelled and marked so. No order is ever sent. | <img src="assets/readme/option-simulator.png" width="420" alt="Option Simulator with an iron condor payoff"> |
+| **Strikes chosen for your risk : reward**<br>28 ready-made strategies as payoff pictures. Type the ratio you want and the simulator picks the strikes that come closest. | <img src="assets/readme/ready-made-strategies.png" width="420" alt="Ready-made strategies in the Option Simulator"> |
+| **Manual backtests**<br>Replay trades one by one, add each to a named backtest, and see win rate, drawdown and losing runs over the whole period. | <img src="assets/readme/manual-backtest.png" width="420" alt="Results of a manual backtest"> |
+| **Pro Scalper**<br>Buy a call or put from the index chart with one press, with stoploss and target set. Orders that wait for an index level, Exit &amp; flip, and a daily loss limit that live trading cannot start without. | <img src="assets/readme/pro-scalper.png" width="420" alt="Pro Scalper"> |
+| **Option chain and margin**<br>Live chain with OI, IV, delta and max pain. Paper or live trades from the chain, a margin calculator, and <b>Explain this</b> in English or Hindi. | <img src="assets/readme/option-chain.png" width="420" alt="Option chain"> |
 
-**Works on your phone too.** Install it as an app from the browser.
+### Charts and market tools
+
+| | |
+|---|---|
+| **Live charts**<br>NSE, BSE, futures and crypto, with indicators, drawings and up to 6 charts in one window. Trade from the chart with draggable stoploss and target lines, or size the trade by risk. Market structure, candle patterns with what followed them, and replay for practice. | <img src="assets/readme/charts.png" width="420" alt="Live chart with market structure"> |
+| **Option OI map**<br>Open interest of every strike through the day, with the strikes that hold the most calls and puts. | <img src="assets/readme/oi-map.png" width="420" alt="Option open interest map"> |
+| **Order flow (estimate)**<br>Buying and selling at each price inside each futures candle, worked out from your broker's live stream. It is an estimate: brokers do not send every trade. | <img src="assets/readme/order-flow.png" width="420" alt="Order flow footprint chart"> |
+| **Index stocks flow**<br>The points each Nifty 50 or Sensex stock adds or takes away, and whether it is being bought or sold (estimate). Recorded every minute, with Excel download. | <img src="assets/readme/index-stocks-flow.png" width="420" alt="Index stocks flow"> |
+| **Markets at a glance**<br>47 sector cards with trend and breadth, Market Pulse, Nifty and BSE indices, and stock details with financial statements. More tools: bulk and block deals, results drift, sector compass, stock radar, and order wins on Telegram. | <img src="assets/readme/markets.png" width="420" alt="Sector cards"> |
+
+### Strategies, backtests and algos
+
+| | |
+|---|---|
+| **Strategy builder**<br>Build Buy and Sell rules without code: indicators, support and resistance, previous-day levels, opening range, bounces and breakouts, on several candle sizes. 37 built-in strategies to start from. | <img src="assets/readme/strategy-builder.png" width="420" alt="Strategy builder"> |
+| **Can you trust this result?**<br>Every backtest includes charges and slippage, then checks itself: enough trades, better than random entries, 1,000 random orders of the same trades, and both halves of the period. Also: a walk-forward optimiser, pair trading and an index-wide strategy scan. | <img src="assets/readme/backtest.png" width="420" alt="Backtest result with trust checks"> |
+| **Algos**<br>Run a strategy by itself on stocks, option strategies, index and stock futures or MCX metals, on paper or live. Book profit in steps, trailing stoploss, exit on a chosen expiry, breakeven alerts, and a supervisor that can only cut risk. Every algo order passes the same limits and kill switch as a manual order. | <img src="assets/readme/algos.png" width="420" alt="Running option algos"> |
+| **Automation**<br>Orders from your Python scripts, TradingView and ChartInk alerts, Amibroker or Excel. They pass the same checks, and live ones wait for your approval unless you change that. | <img src="assets/readme/automation.png" width="420" alt="Automation page"> |
+
+### Your trades
+
+| | |
+|---|---|
+| **Journal, habits and tax**<br>Profit/loss calendar, trade journal, and the habits that cost you, such as bigger size after losses. Trades made in your broker's app are added too. Excel downloads with charges part by part, and a tax statement with losses carried forward. | <img src="assets/readme/journal.png" width="420" alt="Profit and loss calendar"> |
+
+**Also in the app**
+
+- **Telegram control**: see positions and P&amp;L, close one or all, buy an index option and move the stoploss to cost. Only your own chat is answered, every order asks first, and you can add a PIN.
+- **Breakout scanner**: finds breakouts and places GTT orders that never repeat.
+- **Gold and silver (MCX)** futures, options and algos.
+- **Crypto on Delta Exchange India**: futures and options, charts, backtests and algos, paper or live. Switch crypto and currencies off in Settings if you don't use them.
+- **AI research (optional)**: a team of AI agents writes a report and a rating on one stock. Works with OpenAI, Anthropic, Google, DeepSeek, OpenRouter, Ollama and others.
+- **Secure by default**: two-factor codes or passkeys when hosted. Live orders stay off until you switch them on. You then type a confirmation for each order from the ticket, for each live algo, and to arm Pro Scalper for the day.
+
+### On your phone
+
+Install it as an app from the browser, or use the Android app with your own server.
 
 <p align="center">
-  <img src="assets/readme/phone.png" width="220" alt="Phone layout: markets">
+  <img src="assets/readme/phone-scalper.png" width="220" alt="Phone: Pro Scalper">
   &nbsp;&nbsp;
-  <img src="assets/readme/phone-fno.png" width="220" alt="Phone layout: F&amp;O">
+  <img src="assets/readme/phone-strategy.png" width="220" alt="Phone: option strategy legs">
+  &nbsp;&nbsp;
+  <img src="assets/readme/phone-journal.png" width="220" alt="Phone: profit and loss calendar">
 </p>
 
 The [user manual](desk/static/manual/USER_MANUAL.md) explains every screen with screenshots. It is also in the app under **Help**.
@@ -61,28 +124,33 @@ The [user manual](desk/static/manual/USER_MANUAL.md) explains every screen with 
 
 Choose the broker in **Settings → Broker**. Paper trading, charts from Yahoo and backtests work with no broker at all.
 
-| Broker | Status | How the desk signs in | API plan the broker needs |
-|---|---|---|---|
-| **Zerodha Kite** | ✅ Supported | Kite MCP server (hosted by Zerodha, or your own `kite-mcp-server`) | Kite Connect (paid) for orders and candles |
-| **Upstox** | 🧪 Experimental | Upstox login page, redirected back to the desk | Upstox API app |
-| **Dhan** | 🧪 Experimental | Access token pasted from web.dhan.co | DhanHQ Trading API; Data API (paid) for prices and candles |
-| **Angel One** | 🧪 Experimental | Client code, PIN and TOTP (the desk signs in itself) | SmartAPI app |
-| **Fyers** | 🧪 Experimental | Fyers login page, redirected back to the desk | Fyers API v3 app |
-| **Groww** | 🧪 Experimental | Access token, or API key with its secret or TOTP | Groww Trade API subscription (paid) |
+| Broker | Status | How the desk signs in | Live prices | What the broker needs |
+|---|---|---|---|---|
+| **Zerodha Kite** | ✅ Supported | Kite login page once a day with your own API key, or a Kite MCP server | Stream | Kite Connect app (paid) |
+| **Kotak Neo** | ✅ Supported | By itself, with consumer key, TOTP and MPIN | Stream | Neo Trade API (free) |
+| **Upstox** | 🧪 Experimental | Upstox login page | Stream | Upstox API app (free) |
+| **Sahi** | 🧪 Experimental | By itself, with a TOTP API key | Stream | Sahi trading API. No MCX |
+| **Lemonn** | 🧪 Experimental | Lemonn login page once a day | Every second | Lemonn API Trading app. No MCX |
+| **Dhan** | 🧪 Experimental | Dhan login page once a day, or a pasted token | Every few seconds | DhanHQ API (free); Data API (paid) for prices and candles |
+| **Angel One** | 🧪 Experimental | By itself, with client code, PIN and TOTP | Every few seconds | SmartAPI app (free) |
+| **Fyers** | 🧪 Experimental | Fyers login page | Every few seconds | Fyers API v3 app (free) |
+| **Groww** | 🧪 Experimental | Access token, or API key with its secret or TOTP | Every few seconds | Groww Trade API; paid plan for live data |
+| **Shoonya (Finvasia)** | 🧪 Experimental | Shoonya login page | Every few seconds | Shoonya API (free) |
 
-**Supported** means tested end to end with a live account. **Experimental** means the adapter is written against the broker's published API and official SDK, and covered by offline tests, but **has not yet been run against a live account**. Start an experimental broker in Paper mode, connect it, check that holdings, positions and prices match your broker's app, and only then try a small live order. Reports of what works and what does not are welcome as issues.
+**Supported** means every desk feature is built to work with it. **Experimental** means the connection is written against the broker's published API or official SDK and covered by offline tests, but has gaps or **has not yet been run against a live account**. With any broker, start in Paper mode, connect it, check that holdings, positions and prices match your broker's app, and only then try a small live order. Reports of what works and what does not are welcome as issues.
 
 What works the same on every broker: holdings, positions, funds, today's orders and fills, live quotes, historical candles (sizes a broker lacks are built from smaller ones), the F&amp;O contract list, and regular and after-market LIMIT, MARKET and stoploss orders. The desk keeps Kite's names for every instrument (`NSE:RELIANCE`, `NFO:NIFTY25NOV24000CE`, `NFO:NIFTY25N1824000PE`, `NSE:NIFTY 50`). Each broker's instrument file is read into its fields (underlying, expiry, strike, option type) and the Kite name is built from those, so saved algos and watchlists move between brokers unchanged.
 
 Differences to know:
 
-- **GTT orders** (the scanner's and the order ticket's stoploss/target triggers) are Kite only. With other brokers GTTs stay in paper.
+- **GTT orders** (stoploss and target triggers) rest at Zerodha only on Kite. With every other broker TradeSetu keeps them itself, so they work **only while the desk is running**. On Kotak Neo, Sahi and Lemonn the stoploss also rests at the broker as a day order.
+- **Margin** for a group of F&amp;O legs comes from the broker on Kite and Sahi. Elsewhere it is the desk's own SPAN and exposure estimate.
 - **Charges** in P&amp;L and backtests follow Zerodha's schedule; your broker's brokerage may differ.
 - **SEBI's static IP rule** applies to every broker: register the IP the desk runs from on your broker's API app before placing live orders.
 
 ## Setup guide
 
-**Easiest: the desktop app.** Download the installer for macOS, Windows or Linux from [Releases](https://github.com/arvindbhosale/TradeSetu/releases) (tags `desktop-v…`). No Python needed; see [desktop/README.md](desktop/README.md).
+**Easiest: the desktop app.** Download the installer for macOS, Windows or Linux from [Releases](https://github.com/arvindbhosale/TradeSetu/releases) (tags `desktop-v…`). No Python needed, and it tells you when a new version is out. There is also an Android app, which needs a desk running on your own server. See [desktop/README.md](desktop/README.md).
 
 To run from source you need **Python 3.11 or later** and **Git**. For live orders you also need an account and API app with one of the [supported brokers](#supported-brokers), for example a **Zerodha account** with a [Kite Connect](https://developers.kite.trade) app (paid). Paper trading, charts and backtests work without a broker.
 
@@ -105,7 +173,7 @@ The desk opens in a window, with no sign-in, and is reachable only from your com
 
 Then, in the app:
 
-1. **Settings → Broker**: choose your broker and enter its API keys, then press **Connect** on the Trade tab. For Kite, Zerodha's hosted server gives read-only access to holdings, positions and live prices. To place live orders, run [`kite-mcp-server`](https://github.com/zerodha/kite-mcp-server) with your Kite Connect key (see [desk/README.md](desk/README.md#kite-zerodha-connection)).
+1. **Settings → Broker**: choose your broker and enter its API keys, then press **Connect** on the Trade tab. For Kite, enter your own Kite Connect API key and secret and log in once a day; no other server is needed (see [the manual](desk/static/manual/USER_MANUAL.md#zerodha-kite-connect-your-own-api-key)). Live orders work only from the static IP registered with your broker.
 2. **Settings → AI model** (optional): choose a provider and paste its API key. You only need this for the Analyze tab.
 3. Start on **Paper**. Switch to **Live** only after you have read the [going-live checklist](desk/static/manual/USER_MANUAL.md#12-going-live-checklist).
 
@@ -135,7 +203,7 @@ Every setting is listed with comments in [`.env.example`](.env.example). Keys yo
 
 ```bash
 pip install -e ".[dev,desk]"
-pytest -q            # about 1,700 tests, all offline
+pytest -q            # about 3,000 tests, all offline
 ruff check .
 python -m desk.dev.fake_kite_mcp   # a stand-in Kite server for trying orders without an account
 ```
@@ -147,7 +215,7 @@ python -m desk.dev.fake_kite_mcp   # a stand-in Kite server for trying orders wi
 - **Not investment advice.** TradeSetu is open-source software for research and education. Nothing in this repository, the app, its backtests, signals, AI reports or built-in strategies is a recommendation to buy, sell or hold any security, derivative or commodity.
 - **Not SEBI registered.** The authors and contributors are **not registered with the Securities and Exchange Board of India (SEBI)** as investment advisers, research analysts, stock brokers or algo providers, and are not empanelled with any exchange.
 - **Your algos, your responsibility.** SEBI's framework for retail participation in algorithmic trading (circular of 4 February 2025, applied by brokers through 2025 and 2026) makes the broker responsible for API orders and requires every API order to carry the client's own API key and come from a registered static IP. When you run TradeSetu, the strategies run on **your own broker account and API keys**, and they are configured, switched on and supervised **by you**. You are solely responsible for:
-  - every order placed through your keys, and for following SEBI, exchange and Zerodha rules;
+  - every order placed through your keys, and for following SEBI, exchange and broker rules;
   - registering a static IP with your broker, and getting any algo registration or approval your broker or exchange requires (for example, if your order rate goes above the exchange's threshold);
   - not offering your strategies to other people, for a fee or for free, without the registrations the law requires.
 - **Backtests are not real results.** Past performance, simulated or real, does not predict future returns. Backtests leave out liquidity, circuit limits, partial fills, taxes and other real-world effects.
