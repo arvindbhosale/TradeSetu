@@ -17,6 +17,7 @@
 <title>TradeSetu</title>
 <script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/strategy.css">
 </head>
 <body>
 <div class="ticker" id="ticker" hidden role="region" aria-label="Index values">
@@ -430,7 +431,7 @@
   <div id="algo-fno" hidden>
     <div class="panel">
       <h2 id="fno-form-title">New F&amp;O algo</h2>
-      <p class="hint">Runs an option strategy or an index future by itself, on Kite's live prices. The easiest way to make one is to backtest first (Backtest → Option strategy), then press <strong>Create algo</strong> under the result. <strong>Paper</strong> fills in the paper book at the last price; <strong>Live</strong> sends real orders. Both take the same path: every leg is a limit order through your risk limits. Bought legs (hedges) are bought first and sold legs are sold only after every hedge has filled; on exit the sold legs are bought back first.</p>
+      <p class="hint" id="fno-about">Runs an option strategy or an index future by itself, on Kite's live prices. The easiest way to make one is to backtest first (Backtest → Option strategy), then press <strong>Create algo</strong> under the result. <strong>Paper</strong> fills in the paper book at the last price; <strong>Live</strong> sends real orders. Both take the same path: every leg is a limit order through your risk limits. Bought legs (hedges) are bought first and sold legs are sold only after every hedge has filled; on exit the sold legs are bought back first.</p>
       <form id="form-fno">
         <div class="editing-banner" id="fno-editing" hidden><span></span><button type="button" id="fno-edit-cancel">Cancel edit</button></div>
         <div class="row">
@@ -471,23 +472,20 @@
         </div>
         <div class="fno-structure">
           <h3>Legs</h3>
-          <p class="hint">Buy or sell each leg, change its strike, or add and remove legs. A strike is counted from the at-the-money strike when the algo enters: ATM+2 is two strikes above, ATM−3 three below. The price in brackets is that strike today.</p>
-          <div class="scroll legs-wrap"><table class="legs-edit" id="fno-legs"><thead><tr><th>Buy or Sell</th><th>Option</th><th>Strike</th><th>Lots</th><th>Expiry</th><th></th></tr></thead><tbody></tbody></table></div>
+          <div id="fno-legs"></div>
           <div class="row">
             <button type="button" id="fno-leg-add">Add leg</button>
             <button type="button" id="fno-leg-reset">Reset to the strategy's legs</button>
+            <button type="button" id="fno-leg-open">Open all leg settings</button>
             <span class="hint" id="fno-legs-spot"></span>
           </div>
           <div class="row fno-own"><label>Which way your legs lean <select name="bias"><option value="">Neither: trade on a schedule</option><option value="bull">Bullish: they gain when the price rises</option><option value="bear">Bearish: they gain when the price falls</option></select></label>
             <span class="hint">Choose Bullish or Bearish to let a strategy decide when to enter (When to trade → When a strategy says buy).</span></div>
         </div>
-        <div id="fno-conds"></div>
-        <div class="fno-structure">
-          <h3>Exit rules for each leg</h3>
-          <div class="row"><label>Use exit rules for each leg <select name="leg_rules"><option value="off">No: only the whole position's rules close the trade</option><option value="on">Yes: each leg also has its own stoploss or target</option></select></label></div>
-          <div data-leg-rules>
+                <div class="fno-structure">
+          <div>
             <div class="row"><label>Apply to <select name="leg_scope"><option value="sold">Sold legs</option><option value="bought">Bought legs</option><option value="all">Every leg</option></select></label></div>
-            <div class="row"><label data-hedge hidden>When a bought leg's own rule is hit while it covers a sold leg <select name="hedge_exit"><option value="all">Close every leg</option><option value="side">Close that leg and the sold legs of its type (sold legs first)</option><option value="hold">Keep it open while it covers a sold leg</option></select></label></div>
+            <div class="row"><label data-hedge>When a bought leg's own rule is hit while it covers a sold leg <select name="hedge_exit"><option value="all">Close every leg</option><option value="side">Close that leg and the sold legs of its type (sold legs first)</option><option value="hold">Keep it open while it covers a sold leg</option></select></label></div>
             <div id="fno-exits"></div>
           </div>
         </div>
@@ -509,15 +507,13 @@
           <label>lock ₹ more <input name="lock_by" type="number" min="0" step="any" value="0"></label>
           <label>Counts <select name="lock_per"><option value="position">The whole position</option><option value="slot">Each leg time slot on its own (hedges stay open)</option></select></label>
         </div>
-        <p class="hint">Lock profit: reach ₹2,000, lock ₹750: the whole position closes if its profit falls back to ₹750. With every ₹20 more, lock ₹10 more: at a best of ₹2,040 it closes at ₹770; a fall never lowers it. <b>Each leg time slot</b>: legs with the same own times (say a 09:22-10:30 straddle and a 13:35 one) count and close on their own; hedges (bought legs with no own times, or a slot of only bought legs) are left out and stay open until their own exit time. 0 is off.</p>
         <div id="fno-steps"></div>
         <div class="fno-structure">
           <h3>Breakeven alerts</h3>
           <div class="row">
-            <label><span><input name="be_alert" type="checkbox" checked> Breakeven alerts on Telegram</span></label>
+            <label><input name="be_alert" type="checkbox" checked> Breakeven alerts on Telegram</label>
             <label>First alert this many points before a breakeven <input name="be_near" type="number" min="0" max="5000" step="any" placeholder="automatic: NIFTY 25"></label>
           </div>
-          <p class="hint">Once every order has filled, the breakevens at expiry are worked out from your real prices. You get one alert when the index comes near a breakeven and one when it reaches it, paper and live. Empty uses 25 points on NIFTY, 0.1% on other indices and 0.25% on stocks. Needs Telegram alerts on in Settings.</p>
         </div>
         <details class="advanced"><summary>Advanced settings</summary>
         <div class="row">
@@ -940,8 +936,7 @@
     </div>
   </div>
   <div id="bt-structures" hidden>
-    <div class="panel">
-      <h2>Option strategies: straddles, strangles, condors, spreads, hedges</h2>
+    <div class="panel" id="sbt-setup">
       <p class="hint">Multi-leg index option strategies on the index's real candles. Brokers keep no prices for expired contracts, so premiums come from <strong>NSE's daily price files</strong> once you download them below (day candles), from the <strong>live chain the desk records</strong> (intraday), and are <strong>modelled</strong> (Black-Scholes on India VIX) where neither has a price. The result says how many fills used real prices.</p>
       <details class="advanced" id="sbt-history"><summary>Real option prices (NSE history)</summary>
         <p class="hint" id="sbt-history-status">Checking what is stored…</p>
@@ -1002,23 +997,19 @@
           <label>Lots <input name="lots" type="number" min="1" max="50" value="1" required></label>
         </div>
         <h3>Legs</h3>
-        <p class="hint">Change any leg's strike, or add and remove legs. A strike is counted from the at-the-money strike when the trade opens: ATM+2 is two strikes above, ATM−3 three below. The backtest picks the strike again on every entry, because a fixed strike such as 24,000 would be far from the money on most days of a long backtest. The price in brackets is that strike today.</p>
-        <div class="scroll legs-wrap"><table class="legs-edit" id="sbt-legs"><thead><tr><th>Buy or Sell</th><th>Option</th><th>Strike</th><th>Lots</th><th>Expiry</th><th></th></tr></thead><tbody></tbody></table></div>
+        <div id="sbt-legs"></div>
         <div class="row">
           <button type="button" id="sbt-leg-add">Add leg</button>
           <button type="button" id="sbt-leg-reset">Reset to the strategy's legs</button>
-          <span class="hint" id="sbt-legs-spot"></span>
+          <button type="button" id="sbt-leg-open">Open all leg settings</button>
+            <span class="hint" id="sbt-legs-spot"></span>
         </div>
-        <div id="sbt-conds"></div>
-        <h3>Exit rules for each leg</h3>
-        <div class="row"><label>Use exit rules for each leg <select name="leg_rules"><option value="off">No: only the whole position's rules close the trade</option><option value="on">Yes: each leg also has its own stoploss or target</option></select></label></div>
-        <div data-leg-rules>
+        <div>
           <div class="row"><label>Apply to <select name="leg_scope"><option value="sold">Sold legs</option><option value="bought">Bought legs</option><option value="all">Every leg</option></select></label></div>
-            <div class="row"><label data-hedge hidden>When a bought leg's own rule is hit while it covers a sold leg <select name="hedge_exit"><option value="all">Close every leg</option><option value="side">Close that leg and the sold legs of its type (sold legs first)</option><option value="hold">Keep it open while it covers a sold leg</option></select></label></div>
+            <div class="row"><label data-hedge>When a bought leg's own rule is hit while it covers a sold leg <select name="hedge_exit"><option value="all">Close every leg</option><option value="side">Close that leg and the sold legs of its type (sold legs first)</option><option value="hold">Keep it open while it covers a sold leg</option></select></label></div>
           <div id="sbt-exits"></div>
         </div>
         <h3>Exit rules for the whole position</h3>
-        <p class="hint">Closes every leg when the profit or loss of the whole position (legs already closed plus open legs, before charges) reaches this. 0 is off.</p>
         <div class="row">
           <label>Stoploss (₹) <input name="stop_rs" type="number" min="0" step="500" value="0"></label>
           <label>Target (₹) <input name="target_rs" type="number" min="0" step="500" value="0"></label>
@@ -1035,7 +1026,6 @@
           <label>lock ₹ more <input name="lock_by" type="number" min="0" step="any" value="0"></label>
           <label>Counts <select name="lock_per"><option value="position">The whole position</option><option value="slot">Each leg time slot on its own (hedges stay open)</option></select></label>
         </div>
-        <p class="hint">Lock profit: reach ₹2,000, lock ₹750: the whole position closes if its profit falls back to ₹750. With every ₹20 more, lock ₹10 more: at a best of ₹2,040 it closes at ₹770; a fall never lowers it. <b>Each leg time slot</b>: legs with the same own times (say a 09:22-10:30 straddle and a 13:35 one) count and close on their own; hedges (bought legs with no own times, or a slot of only bought legs) are left out and stay open until their own exit time. 0 is off.</p>
         <div id="sbt-steps"></div>
         <details class="advanced"><summary>Advanced settings</summary>
         <div class="row">
@@ -1342,6 +1332,7 @@
       <div id="bt-error" class="error" hidden></div>
     </div>
     <div id="bt-result" hidden>
+      <div id="bt-structure-result" hidden></div>
       <div class="panel bt-deploy" id="bt-deploy" hidden>
         <h3>Run this as an algo</h3>
         <p class="hint" id="bt-deploy-what"></p>
@@ -1357,7 +1348,7 @@
         <p class="hint" id="bt-deploy-msg"></p>
         <div id="bt-deploy-error" class="error" hidden></div>
       </div>
-      <div class="row bt-export">
+      <div class="row bt-export" id="bt-export-row">
         <button type="button" id="bt-export">Download in Excel</button>
         <span class="hint">Every result, trade, month and chart on this page in one Excel file, to study and compare.</span>
       </div>
@@ -1376,7 +1367,7 @@
         <div class="chart" id="bt-chart"></div>
         <details><summary>Compare with benchmarks</summary><div id="bt-compare"></div></details>
       </div>
-      <div class="panel">
+      <div class="panel" id="bt-trades-panel">
         <h3>Trades</h3>
         <div class="scroll" id="bt-trades"></div>
       </div>
@@ -2122,6 +2113,8 @@
 <script src="/static/pwa.js"></script>
 <script src="/static/lightweight-charts.js"></script>
 <script src="/static/passkey.js"></script>
+<script src="/static/strategy.js"></script>
+<script src="/static/strategy-result.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

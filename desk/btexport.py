@@ -24,7 +24,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
-from . import data
+from . import data, legplay
 from .xlsxexport import (
     AMBER_FILL,
     AMBER_TEXT,
@@ -416,6 +416,12 @@ def _trade_cols(r: dict, trades: list[dict]) -> list[Col]:
     if structure:
         cols += [Col("legs_stopped", "Legs stopped out", "int", 9), Col("reentries", "Re-entries", "int", 9),
                  Col("margin", "Margin", "money", 14)]
+        if any_("legs"):
+            cols += [Col("dte", "Trading days to expiry at entry", "int", 11), Col("vix", "India VIX at entry", "ratio", 10),
+                     Col("slippage", "Slippage", "money", 12), Col("brokerage", "Brokerage", "money", 12),
+                     Col("taxes", "Taxes and charges", "money", 12, get=lambda t: round((_f(t.get("charges")) or 0) - (_f(t.get("brokerage")) or 0), 2)),
+                     Col("entry_after", "Entered again after", width=14, get=lambda t: {"stop": "Stoploss", "target": "Target"}.get(t.get("entry_after"), "")),
+                     Col("legs_text", "Legs", width=60, get=lambda t: _legs(t.get("legs")))]
     if r.get("futures"):
         cols.append(Col("rolls", "Rolls", "int", 7))
     if r.get("mother"):
@@ -428,6 +434,14 @@ def _trade_cols(r: dict, trades: list[dict]) -> list[Col]:
                  Col("average_price", "Average entry ₹", "price", 14)]
     cols.append(Col("status", "Status", width=10, get=lambda t: "Open" if t.get("open") else "Closed"))
     return cols
+
+
+def _legs(legs) -> str:
+    """"Sell 24100 CE 120.50 → 84.20; …": each leg of a trade with its entry and exit price."""
+    return "; ".join(f"{'Buy' if g.get('side') == 'BUY' else 'Sell'} "
+                     + ("Futures" if g.get("type") == "FUT" else f"{_f(g.get('strike')) or 0:g} {g.get('type')}")
+                     + f" {_f(g.get('entry')) or 0:.2f} → " + ("open" if g.get("exit") is None else f"{_f(g['exit']):.2f}")
+                     for g in legs or [])
 
 
 def _parts(parts, *, steps: bool) -> str:
@@ -749,6 +763,8 @@ def _settings(ws: Worksheet, r: dict, head: str, notes: list[str]) -> None:
     if r.get("pricing"):
         _flatten("Option prices", r["pricing"], rows)
     params = {k: v for k, v in (r.get("params") or {}).items() if v not in (None, {}, [])}
+    if params.get("play"):                      # how the legs work together, in words
+        rows.append({"item": "Legs together", "value": legplay.from_payload(params.pop("play"), "intraday").text()})
     _flatten("", params, rows)
     if r.get("benchmark_name"):
         rows.append({"item": "Benchmark", "value": r["benchmark_name"]})

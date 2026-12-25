@@ -38,7 +38,7 @@ def test_leg_settings_are_checked_kept_and_worded():
     ({"entry_time": "25:00"}, "time like 10:30"), ({"exit_time": "10.30"}, "time like 10:30"),
     ({"exits": {"unit": "pct", "stop_loss": -1}}, "between 0"), ({"exits": {"unit": "pct", "trail_every": 5}}, "both boxes"),
     ({"exits": {"unit": "pct", "trail_every": 5, "trail_by": 2}}, "needs a stoploss"),
-    ({"exits": {"unit": "pct", "stop_loss": 10, "reentry": 1}}, "every leg together"), ({"exits": "x"}, "not readable"),
+    ({"exits": {"unit": "pct", "stop_loss": 10, "cost_after": 1}}, "every leg together"), ({"exits": "x"}, "not readable"),
     ({"type": "FUT", "exits": {"unit": "pct", "stop_loss": 1}}, "follows the strategy"),
 ])
 def test_bad_leg_settings_are_refused(leg, fragment):

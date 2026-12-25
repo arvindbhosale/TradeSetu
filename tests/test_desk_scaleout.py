@@ -147,13 +147,13 @@ def test_option_strategy_closes_matched_lots_of_every_leg(monkeypatch):
     bars = days(np.full(60, 24000.0))                           # a still market: sold premium decays, profit grows
     vix = pd.Series(14.0, index=pd.date_range("2025-12-01", "2026-12-01"))
     closed = []
-    real = optstrat.option_charges
+    real = optstrat.order_charges
 
-    def spy(side, quantity, price, exchange):
+    def spy(side, quantity, price, product, exchange):
         closed.append((side, quantity))
-        return real(side, quantity, price, exchange)
+        return real(side, quantity, price, product, exchange)
 
-    monkeypatch.setattr(optstrat, "option_charges", spy)
+    monkeypatch.setattr(optstrat, "order_charges", spy)
     steps = Steps(unit="pct", levels=(15, 30), sizes=(1, 1), stop_after="cost")
     r = optstrat.run_structure("NIFTY", bars, vix, structure="iron_condor", mode="positional", lot_size=65, lots=4,
                                capital=5_000_000, weekdays=(0,), min_days=3, slippage_pct=0, steps=steps)

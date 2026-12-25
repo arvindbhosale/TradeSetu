@@ -172,13 +172,13 @@ def test_bought_options_add_lots_on_the_closing_premium():
 def test_option_strategy_adds_whole_lots_of_every_leg_bought_legs_first(monkeypatch):
     bars = days(np.full(60, 24000.0))                           # a still market: sold premium decays, profit grows
     sent = []
-    real = optstrat.option_charges
+    real = optstrat.order_charges
 
-    def spy(side, quantity, price, exchange):
+    def spy(side, quantity, price, product, exchange):
         sent.append((side, quantity))
-        return real(side, quantity, price, exchange)
+        return real(side, quantity, price, product, exchange)
 
-    monkeypatch.setattr(optstrat, "option_charges", spy)
+    monkeypatch.setattr(optstrat, "order_charges", spy)
     adds = Adds(unit="pct", levels=(15, 30), sizes=(1, 1))
     r = optstrat.run_structure("NIFTY", bars, VIX, structure="iron_condor", mode="positional", lot_size=65, lots=2,
                                capital=5_000_000, weekdays=(0,), min_days=3, slippage_pct=0, adds=adds)
