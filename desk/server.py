@@ -64,6 +64,7 @@ from . import (
     ruleplan as ruleplan_module,
     scalein,
     scaleout,
+    simlog,
     simstrategies,
 )
 from .algo import AlgoEngine, AlgoError, arm_phrase
@@ -253,6 +254,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                              opener=(lambda url: (_ for _ in ()).throw(OSError("offline"))) if fetch is not None else None,
                              now=lambda: market.now_ist().replace(tzinfo=None))
     sim_saved = SimStore(desk.ledger.path.parent / "simulations.json")
+    sim_tests = simlog.SimTests(desk.ledger.path.parent / "sim_backtests.json")
     simulator = Simulator(sim_history, chain_history, kite, derivatives,
                           spot_source=lambda und, day: _sim_spot(kite, fetch, und, day),
                           vix=lambda day: _sim_vix(fetch, day), holidays=lambda: frozenset(market.HOLIDAYS),
@@ -3540,6 +3542,65 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         if not sim_saved.delete(item_id):
             raise HTTPException(404, "No saved simulation with that id.")
         return {"deleted": item_id}
+
+    # Manual backtests: replayed trades kept in named backtests, and their results (desk/simlog.py)
+
+    def sim_test_or_404(call):
+        try:
+            return call()
+        except KeyError as exc:
+            raise HTTPException(404, str(exc.args[0])) from None
+
+    @app.get("/api/sim/tests")
+    def sim_tests_list():
+        return {"items": sim_tests.list()}
+
+    @app.post("/api/sim/tests")
+    def sim_tests_create(payload: dict):
+        return sim_tests.create(body_of(payload).get("name"))
+
+    @app.get("/api/sim/tests/{test_id}")
+    def sim_tests_results(test_id: str, charges: bool = True):
+        test = sim_test_or_404(lambda: sim_tests.get(test_id))
+        return finite({"id": test["id"], "name": test["name"], **simlog.results(test["trades"], charges)})
+
+    @app.post("/api/sim/tests/{test_id}")
+    def sim_tests_rename(test_id: str, payload: dict):
+        return sim_test_or_404(lambda: {"id": test_id, "name": sim_tests.rename(test_id, body_of(payload).get("name"))["name"]})
+
+    @app.delete("/api/sim/tests/{test_id}")
+    def sim_tests_delete(test_id: str):
+        sim_test_or_404(lambda: sim_tests.delete(test_id))
+        return {"deleted": test_id}
+
+    @app.get("/api/sim/tests/{test_id}/export.xlsx")
+    def sim_tests_export(test_id: str, charges: bool = True):
+        test = sim_test_or_404(lambda: sim_tests.get(test_id))
+        name = re.sub(r"[^A-Za-z0-9]+", "-", test["name"]).strip("-").lower() or "trades"
+        return Response(simlog.workbook(test, charges, APP_NAME), media_type=XLSX_TYPE,
+                        headers={"Content-Disposition": f'attachment; filename="manual-backtest-{name}.xlsx"'})
+
+    @app.post("/api/sim/tests/{test_id}/trades")
+    def sim_tests_add(test_id: str, payload: dict):
+        payload = body_of(payload)
+        sim_test_or_404(lambda: sim_tests.get(test_id))
+        trade = simlog.record(simulator, str(payload.get("underlying", "NIFTY")), payload.get("at"), payload.get("legs"),
+                              int(_number(payload, "lot_size", 0)) or None, int(_number(payload, "multiplier", 1)))
+        entry = sim_test_or_404(lambda: sim_tests.put_trade(test_id, trade, payload.get("name"), payload.get("notes"),
+                                                            str(payload.get("trade_id") or "")))
+        test = sim_tests.get(test_id)
+        return finite({"trade": entry, "name": test["name"], **simlog.brief(test["trades"])})
+
+    @app.post("/api/sim/tests/{test_id}/trades/{trade_id}")
+    def sim_tests_change(test_id: str, trade_id: str, payload: dict):
+        payload = body_of(payload)
+        return finite(sim_test_or_404(lambda: sim_tests.change_trade(
+            test_id, trade_id, payload.get("name"), payload.get("notes"), payload.get("move_to"), payload.get("copy_to"))))
+
+    @app.delete("/api/sim/tests/{test_id}/trades/{trade_id}")
+    def sim_tests_remove(test_id: str, trade_id: str):
+        sim_test_or_404(lambda: sim_tests.delete_trade(test_id, trade_id))
+        return {"deleted": trade_id}
 
     @app.get("/api/sim/history")
     def sim_history_status():
