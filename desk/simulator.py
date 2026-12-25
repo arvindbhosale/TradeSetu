@@ -411,6 +411,19 @@ class SimHistory:
         row = self._day_row(underlying, day)
         return _date(row[0]) if row else None
 
+    def covers(self, underlying: str, start: date, end: date) -> int:
+        """Days of ``underlying`` stored from ``start`` to ``end``."""
+        if not self.path.exists():
+            return 0
+        with self._conn() as conn:
+            return conn.execute("SELECT COUNT(*) FROM days WHERE und=? AND day BETWEEN ? AND ?",
+                                (underlying, int(start.strftime("%Y%m%d")), int(end.strftime("%Y%m%d")))).fetchone()[0]
+
+    def closes(self, underlying: str, day: date, expiry: date, strike: float, kind: str):
+        """One option's prices of a day in paise, a slot a minute from 09:15 (0 where there is none), or None."""
+        arrays = self._arrays(underlying, day, expiry).get((float(strike), kind))
+        return arrays[0] if arrays else None
+
     def spot_day(self, underlying: str, day: date) -> list[tuple[int, float]]:
         if not self.path.exists():
             return []

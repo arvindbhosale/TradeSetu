@@ -55,6 +55,7 @@ from . import (
     entryfilter,
     indicators,
     jobs as jobs_module,
+    legplay,
     margin as zerodha_margin,
     market,
     mcx,
@@ -136,6 +137,7 @@ from .scanner import Scanner
 from .scripthost import EXAMPLE as SCRIPT_EXAMPLE, ScriptError, ScriptHost
 from .sectors import Sectors
 from .settings import Settings, home
+from .setups import SetupStore
 from .simulator import SimHistory, SimStore, Simulator
 from .spanmargin import default_margin_pct
 from .stockinfo import stock_view
@@ -253,6 +255,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     sim_history = SimHistory(desk.ledger.path.parent / "sim_history.db",
                              opener=(lambda url: (_ for _ in ()).throw(OSError("offline"))) if fetch is not None else None,
                              now=lambda: market.now_ist().replace(tzinfo=None))
+    option_setups = SetupStore(desk.ledger.path.parent / "option-setups.json")
     sim_saved = SimStore(desk.ledger.path.parent / "simulations.json")
     sim_tests = simlog.SimTests(desk.ledger.path.parent / "sim_backtests.json")
     simulator = Simulator(sim_history, chain_history, kite, derivatives,
@@ -4393,6 +4396,22 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         result.update(interval=interval, data_note=" ".join(notes), benchmark_name=None, benchmark_note=None)
         return result
 
+    # Option strategy setups kept by name, shared by the backtest and the algo page (desk/setups.py)
+
+    @app.get("/api/option-setups")
+    def option_setups_list():
+        return {"items": option_setups.all()}
+
+    @app.post("/api/option-setups")
+    def option_setups_save(payload: dict):
+        return option_setups.save(body_of(payload))
+
+    @app.delete("/api/option-setups/{item_id}")
+    def option_setups_delete(item_id: str):
+        if not option_setups.delete(item_id):
+            raise HTTPException(404, "No saved setup with that id.")
+        return {"deleted": item_id}
+
     @app.post("/api/backtest/structure")
     def backtest_structure(payload: dict):
         import pandas as pd
@@ -4440,10 +4459,13 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         if premiums not in ("real", "model"):
             raise ValueError("premiums must be real or model")
         stored_days = chain_history.covers(underlying, bars.index[0].date(), bars.index[-1].date()) if premiums == "real" else 0
+        minute_days = (sim_history.covers(underlying, bars.index[0].date(), bars.index[-1].date())
+                       if premiums == "real" and minutes else 0)
         lots = int(_number(payload, "lots", 1))
         result = scalein.run_all(lambda s, a: optstrat.run_structure(
             underlying, bars, vix, structure=str(payload.get("structure", "")), mode=mode, lot_size=lot,
-            history=chain_history if stored_days else None, steps=s, adds=a,
+            history=chain_history if stored_days else None, minutes=sim_history if minute_days else None,
+            play=legplay.from_payload(payload.get("play"), mode), steps=s, adds=a,
             lots=lots, capital=_number(payload, "capital", cfg["paper_capital"]),
             k=int(_number(payload, "k", 2)), w=int(_number(payload, "w", 4)), expiry_kind=str(payload.get("expiry_kind", "weekly")),
             min_days=_number(payload, "min_days", 0 if minutes else 1), weekdays=tuple(weekdays),
@@ -4487,16 +4509,17 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         if not used:
             from .fno import exchange_of
 
-            if exchange_of(underlying) == "BFO":
+            if exchange_of(underlying) == "BFO" and mode not in ("intraday", "overnight"):
                 return (f"Every premium is modelled ({model}): real option prices are stored for NSE indices only, "
                         f"so {underlying} (BSE) is always modelled. The model uses one volatility for entry and exit, so "
                         "it misses how far option prices usually sit above the moves that follow; treat short-option "
                         "results as a comparison of settings, not a forecast.")
-            where = ("no live chain recorded for these days" if mode in ("intraday", "overnight")
-                     else "no NSE history imported for this period")
-            return (f"Every premium is modelled ({model}): {where} for {underlying}. "
+            if mode in ("intraday", "overnight"):
+                return (f"Every premium is modelled ({model}): no live chain recorded and no 1-minute prices "
+                        f"downloaded for these days for {underlying}. Download them under Real option prices.")
+            return (f"Every premium is modelled ({model}): no NSE history imported for this period for {underlying}. "
                     "Import NSE history under Real option prices to use traded prices.")
-        fills = used["traded"] + used["settle"] + used["recorded"] + used["model"]
+        fills = sum(used[k] for k in ("traded", "settle", "recorded", "minute", "model"))
         parts = []
         if used["traded"]:
             parts.append(f"{used['traded']} from NSE traded prices")
@@ -4504,13 +4527,16 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             parts.append(f"{used['settle']} from NSE settlement prices (strike did not trade that day)")
         if used["recorded"]:
             parts.append(f"{used['recorded']} from recorded live prices")
+        if used["minute"]:
+            parts.append(f"{used['minute']} from downloaded 1-minute prices")
         if used["model"]:
             parts.append(f"{used['model']} modelled ({model}) where no real price was stored")
         text = f"Premiums of {fills} fills: " + "; ".join(parts) + "."
         if used["expiry"]:
             text += f" {used['expiry']} legs settled at expiry against the index close."
-        if mode in ("intraday", "overnight") and used["recorded"] == 0:
-            text += " The NSE bhavcopy has one price a day, so intraday entries need the live chain recorder."
+        if mode in ("intraday", "overnight") and used["recorded"] + used["minute"] == 0:
+            text += (" The NSE bhavcopy has one price a day, so intraday entries need the live chain recorder or the "
+                     "downloaded 1-minute prices.")
         return text
 
     from .options import SPOT as opt_spot

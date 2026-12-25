@@ -14,7 +14,9 @@ premium points per option). ``side`` is +1 for a buy (a rise is profit) and -1 f
 - **Stoploss to cost**: once the price has moved ``cost_after`` in favour, the stoploss moves to the entry price.
 - **Re-entry** after a plain stoploss (not a trailed one, not one at cost), up to ``reentry`` times:
   ``back_to_entry`` waits until the price is back at the earlier entry price and enters there again;
-  ``at_once`` enters again straight away (an option leg is then opened at the strike the entry rule picks now).
+  ``at_once`` enters again straight away (an option leg is then opened at the strike the entry rule picks now);
+  ``same_strike`` (option legs) enters again straight away at the same strike. ``reentry_wait`` minutes pass first.
+- **Re-entry after a target** (option legs): the same, with ``target_reentry``, ``target_mode`` and ``target_wait``.
 """
 
 from __future__ import annotations
@@ -25,6 +27,8 @@ from dataclasses import asdict, dataclass
 UNITS = ("pct", "points")
 REENTRY_MODES = ("back_to_entry", "at_once")
 MAX_REENTRY = 5
+LEG_REENTRY_MODES = (*REENTRY_MODES, "same_strike")
+MAX_REENTRY_WAIT = 240
 
 
 @dataclass(frozen=True)
@@ -37,6 +41,10 @@ class ExitRules:
     cost_after: float = 0.0
     reentry: int = 0
     reentry_mode: str = "back_to_entry"
+    reentry_wait: int = 0
+    target_reentry: int = 0
+    target_mode: str = "at_once"
+    target_wait: int = 0
 
     @property
     def active(self) -> bool:
@@ -67,8 +75,18 @@ class ExitRules:
             raise ValueError(f"{where}re-entries must be a whole number from 0 to {MAX_REENTRY}")
         if self.reentry and not self.stop_loss:
             raise ValueError(f"{where}re-entry happens after a stoploss: set a stoploss first")
-        if self.reentry_mode not in REENTRY_MODES:
+        leg = what.lower().startswith(("leg", "each leg"))
+        if self.reentry_mode not in (LEG_REENTRY_MODES if leg else REENTRY_MODES) or self.target_mode not in LEG_REENTRY_MODES:
             raise ValueError(f"{where}re-entry must be 'when price comes back' or 'straight away'")
+        if not leg and (self.target_reentry or self.reentry_wait):
+            raise ValueError(f"{where}re-entry after a target, and a wait before re-entry, are for option legs")
+        for value, top in ((self.target_reentry, MAX_REENTRY), (self.reentry_wait, MAX_REENTRY_WAIT),
+                           (self.target_wait, MAX_REENTRY_WAIT)):
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= top:
+                raise ValueError(f"{where}re-entries after a target go from 0 to {MAX_REENTRY}, and the wait from 0 to "
+                                 f"{MAX_REENTRY_WAIT} minutes")
+        if self.target_reentry and not self.target:
+            raise ValueError(f"{where}re-entry after a target needs a target")
         return self
 
     def distance(self, entry: float, value: float) -> float:
@@ -107,12 +125,26 @@ class ExitRules:
         if self.cost_after:
             parts.append(f"stoploss to cost after {self.cost_after:g}{u}")
         if self.reentry:
-            how = "when price comes back" if self.reentry_mode == "back_to_entry" else "straight away"
-            parts.append(f"re-enter up to {self.reentry}× {how}")
+            parts.append(f"re-enter up to {self.reentry}× {REENTRY_WORDS[self.reentry_mode]}"
+                         + (f" after {self.reentry_wait} min" if self.reentry_wait else ""))
+        if self.target_reentry:
+            parts.append(f"after the target re-enter up to {self.target_reentry}× {REENTRY_WORDS[self.target_mode]}"
+                         + (f" after {self.target_wait} min" if self.target_wait else ""))
         return ", ".join(parts)
 
     def as_dict(self) -> dict:
-        return asdict(self)
+        """The rules as saved; the newer re-entry fields only when used, so older saved rules compare equal."""
+        out = asdict(self)
+        for key in ("reentry_wait", "target_reentry", "target_wait"):
+            if not out[key]:
+                out.pop(key)
+        if not self.target_reentry:
+            out.pop("target_mode")
+        return out
+
+
+REENTRY_WORDS = {"back_to_entry": "when price comes back", "at_once": "straight away",
+                 "same_strike": "straight away at the same strike"}
 
 
 def _number(raw: dict, key: str, label: str, integer: bool = False):
@@ -141,7 +173,11 @@ def from_payload(raw: dict | None, what: str = "", legacy: dict | None = None) -
                       trail_by=_number(raw, "trail_by", "Trailing stoploss"),
                       cost_after=_number(raw, "cost_after", "Stoploss to cost"),
                       reentry=_number(raw, "reentry", "Re-entries", integer=True),
-                      reentry_mode=str(raw.get("reentry_mode") or "back_to_entry"))
+                      reentry_mode=str(raw.get("reentry_mode") or "back_to_entry"),
+                      reentry_wait=_number(raw, "reentry_wait", "Minutes before re-entry", integer=True),
+                      target_reentry=_number(raw, "target_reentry", "Re-entries after a target", integer=True),
+                      target_mode=str(raw.get("target_mode") or "at_once"),
+                      target_wait=_number(raw, "target_wait", "Minutes before re-entry", integer=True))
     return rules.validate(what)
 
 

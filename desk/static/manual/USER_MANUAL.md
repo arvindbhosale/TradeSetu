@@ -86,6 +86,13 @@ The screenshots use sample data, not real prices.
 
 ---
 
+## What's new (25 December 2026)
+
+- **New option strategy page**, the same for **Backtest → Option strategy** and **Algos → Options & Futures**: every rule has its own switch, each leg is a card with its own settings, and **Your strategy in words** says what you have set. **Save** keeps a setup; both pages open it. See [The setup page](#the-setup-page).
+- **New result page** for option strategy backtests: profit after all costs and where the rest went, filters (weekday, days to expiry, India VIX, period) that work without running again, a year and month table, a daily calendar, and **When it works**. **Compare** puts up to 4 results side by side. See [The result page](#the-result-page-of-an-option-strategy).
+- **New rules, in backtests and algos** *(tested on practice data only)*: the ATM strike from the future, one leg closing every leg, the other legs' stoploss moving to their entry price, re-entry for each leg after a stoploss or target, waiting for a range breakout or a price move, a strike by premium at least or at most, and entering the whole position again. See [How the legs work together](#how-the-legs-work-together).
+- **Option strategy backtests use the Option Simulator's downloaded 1-minute option prices** (intraday and BTST/STBT; the nearest weekly expiry, 10 strikes each side of ATM). The result says how many fills used them.
+
 ## What's new (22 December 2026)
 
 - **Manual backtests** (Option Simulator): replay a strategy trade by trade, press **Add trade** after each one, and see the results over the whole period, with an Excel download. See [Option Simulator](#option-simulator-practise-option-trades-on-past-days).
@@ -1493,6 +1500,20 @@ The algo also gets the trade type (intraday or positional) and the holding limit
 
 Every algo made here is created stopped, and the mode is **Paper** unless you choose Live.
 
+### The result page of an option strategy
+
+![Result of an option strategy backtest, on made-up sample prices](img/45-option-strategy-result.png)
+
+- **Profit after all costs** is what is left. The bars next to it show how much of the profit before costs went to slippage, taxes and charges, and brokerage. Untick a cost to see the result without it; a yellow line then says how much is left out.
+- **Weekday, Days to expiry, India VIX, Period** filter the finished trades and every figure and chart down to **Trades**. Nothing is run again. Filters are the easiest way to fool yourself: if only one weekday out of five made money, that is what chance looks like too. Test the filter on another period before trusting it.
+- **Profit over time**, **Year and month**, **Daily profit and loss**, **How trades are spread** and **Fall from the highest profit** show the same trades five ways. Hold the pointer over a chart for the exact figures.
+- **When it works**: the average trade by weekday, by the rule that closed it, by India VIX and by trading days to expiry, with the number of trades in brackets.
+- **Trades**: press **Legs** on a trade for each leg's strike, entry and exit price.
+- **Compare**: tick up to 4 results of this visit. A saved setup can be run there over the period on the setup page.
+- **Change setup** goes back to the setup as you left it; **Create algo** makes an algo from this backtest; **Download in Excel** has every trade with its costs and legs.
+
+**Can you trust this result?**, the Monte Carlo and the comparison with buy and hold are always about the whole backtest after all costs, whatever is filtered above them.
+
 ### Reading the result
 
 | Tile | Meaning |
@@ -1749,9 +1770,19 @@ The backtest trades the index itself (points before costs: does the rule have an
 
 ![Option strategies backtest](img/40-option-strategies.png)
 
+#### The setup page
+
+The same page sets up a backtest and an F&O algo, with the same settings. From the top:
+
+- **Open saved setup**, **Export setup** and, on the algo page, **Backtest this setup**. **Save** (bottom bar) keeps the page under its name; **Save as new** keeps a copy. A setup saved on one page opens on the other. An export is a file you can open on another desk.
+- **Market**: index options, F&O stocks, gold and silver, crypto. Backtests cover index options only, because there are no past option prices for the others here.
+- **Rules have a switch.** Off means the rule is not used. Switched on, it starts with an example value: change it.
+- **Your strategy in words** rewrites itself with every change. Read it before you run or create anything.
+- The bar at the bottom has **Payoff now**, **Save**, **Compare**, **Create algo** and **Run backtest** (on the algo page: **Preview entry now**, **Save setup** and **Create F&O algo**).
+
 #### Step by step
 
-1. **Strategy**: pick one. The list is grouped as *Neutral: sell premium*, *Big move either way: buy premium*, *Bullish*, *Bearish* and *Your own* (build every leg yourself, see [Your own legs](#your-own-legs-and-strikes)). The line under it says what it does and shows the **Markets** badges.
+1. **Start from**: pick a strategy. The list is grouped as *Neutral: sell premium*, *Big move either way: buy premium*, *Bullish*, *Bearish* and *Your own* (build every leg yourself, see [Your own legs](#your-own-legs-and-strikes)). The line under it says what it does and shows the **Markets** badges.
 2. **Index**: NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, NIFTYNXT50, SENSEX, BANKEX or SENSEX50.
 3. **Expiry**: *Weekly* only for NIFTY (Tuesday) and SENSEX (Thursday). Every other index has had only monthly options since November 2024. Choose *Monthly* for them. **Which expiry**: *This week* (or *This month*) trades the nearest expiry, *Next week* the one after it, up to 3 ahead. The backtest picks it afresh on every entry, and Payoff now uses that expiry's premiums from Kite.
 4. **Strikes**. Every strike is counted in strikes from the at-the-money (ATM) strike, the strike nearest the index:
@@ -1765,7 +1796,7 @@ The backtest trades the index itself (points before costs: does the rule have an
 
 #### Your own legs and strikes
 
-The **Legs** table shows every leg of the chosen strategy: **Buy or Sell**, **Option** (Call, Put or Futures), **Strike**, **Lots** and **Expiry** (*Chosen expiry*, from **Which expiry** above, or *The expiry after* it, for calendars and diagonals). When every option leg is on *The expiry after*, the whole position is on that one expiry and is held to it, the same as picking the next one in **Which expiry**. Change any strike, add a leg with **Add leg**, or remove one. The name then reads, for example, *Iron condor (your strikes)*, and **Reset to the strategy's legs** puts the preset back. Pick **Your own strategy (build the legs)** to start from nothing (up to 8 legs).
+**Legs** shows a card for every leg of the chosen strategy: **Buy or Sell**, **Call, Put or Futures**, **Lots**, **Expiry**, **Choose strike by** and **Strike**; **Copy** adds another like it. **Expiry** is *Chosen expiry* (from **Which expiry** above), *The expiry after* it, for calendars and diagonals, or an expiry by itself ([Each leg's expiry](#each-legs-expiry)). When every option leg is on *The expiry after*, the whole position is on that one expiry and is held to it, the same as picking the next one in **Which expiry**. Change any strike, add a leg with **Add leg**, or remove one. The name then reads, for example, *Iron condor (your strikes)*, and **Reset to the strategy's legs** puts the preset back. Pick **Your own strategy (build the legs)** to start from nothing (up to 8 legs).
 
 A strike is counted from the at-the-money strike **when the trade opens**: ATM+2 is two strikes above, ATM−3 three below. The price in brackets is that strike today (from Kite, else the last close). A backtest opens a fresh position on every entry over months or years while the index moves thousands of points, so a fixed price such as 24,000 CE would be deep in or far out of the money on most entries and the result would mean nothing. ATM+2 is the same trade every time. On **Payoff now** the strikes are today's, so ATM+2 is the exact contract you would trade now.
 
@@ -1777,10 +1808,23 @@ Press **Leg settings** on a leg to give that leg its own:
 
 - **Entry time** and **Exit time**: for intraday only. The leg is bought or sold at its own entry time, at the strike that is ATM+n **at that time**, and closed at its own exit time while the other legs stay. Example: sell the ATM call at 10:00 and buy it back at 13:00, while the put runs 09:20 to 15:15. A leg's own times replace the strategy's for that leg, earlier or later, inside market hours (09:15-15:29). The position opens at the first leg's entry time and ends at the last leg's exit time; the strategy's **Entry time** and **Exit time** apply only to legs left blank, so when every leg has its own times they are not used. A bought leg that enters after, or leaves before, a sale of its type is allowed, with a warning in the backtest result and in **Preview entry now**: for that time the sale is uncovered and needs far more margin. Live, such an algo starts only with **Allow naked F&O shorts** on in Settings. Live entries also follow **Settings → Trade window** (09:30-15:00 unless you change it): a leg due at 09:21 waits until the window opens. **Preview entry now** warns about such a time; widen the window or turn it off if you want the 09:21 entry.
 - **Stoploss**, **Target** and **Trailing stoploss** (each move of X moves the stoploss Y), in **₹ on the option price** or **% of the entry price**. Example: sold at ₹120 with a ₹30 stoploss, the leg is bought back at ₹150; with a trail of ₹10 by ₹5, at ₹100 (₹20 lower) the stoploss is ₹140. These work in every mode.
-- **Pick the strike priced nearest ₹**: the leg takes the strike whose price is closest to this, searching from the at-the-money strike outwards (calls above it, puts below it, up to 40 strikes), in place of the strike chosen in the row. Example: *Sell 1 Put priced nearest ₹50, Buy 2 Puts priced nearest ₹25* on the expiry after. On a tie the strike further out is taken. The algo reads live prices; the backtest prices each strike the way it prices the legs (real prices where it has them, else the model). Works in every mode.
+- **Re-enter after stoploss** and **Re-enter after target**: up to 5 times, when the premium comes back to the entry premium, straight away at a new strike, or straight away at the same strike, after the minutes you set.
+- **Enter on a range breakout** (intraday): the leg watches the high and low of its own option price, or of the index, from its entry time until the time you set, and enters when the price then goes above the high or below the low.
+- **Enter only after a price move** (intraday): the leg enters once its premium has risen or fallen by a % or ₹ from what it was at the entry time. A leg waits for a breakout or a move, not both.
+- **Choose strike by premium** (on the leg's card): **Premium nearest to**, **at least** or **at most** ₹. *At least ₹50* takes the strike furthest from the money that still costs ₹50 or more; *at most ₹50* the closest to the money that costs ₹50 or less. For **nearest**, the leg takes the strike whose price is closest to the ₹ you type, searching from the at-the-money strike outwards (calls above it, puts below it, up to 40 strikes), in place of the strike chosen in the row. Example: *Sell 1 Put priced nearest ₹50, Buy 2 Puts priced nearest ₹25* on the expiry after. On a tie the strike further out is taken. The algo reads live prices; the backtest prices each strike the way it prices the legs (real prices where it has them, else the model). Works in every mode.
 - **Enter only if its price is at least ₹ … and at most ₹ …**: the entry waits while this leg's price is outside the range, and is tried again until the entry window ends (the algo checks the ask for a buy, the bid for a sale). A leg with its own later entry time waits for its range until its own exit time. Fill one box or both. The backtest's notes say on how many days a leg's price held an entry back.
 
-Blank boxes mean the strategy's times and the shared **Exit rules for each leg**. A leg with its own stoploss uses only its own rules, whatever **Apply to** says; re-entry and stoploss to cost stay shared. When a bought leg's own rule is hit while it covers a sold leg, **When a bought leg's own rule is hit** decides what happens, as for the shared rules. The leg's settings show in the strategy's name line, for example *Sell ATM CE [10:00-13:00; stoploss ₹30]*, and carry over to an algo made from the backtest.
+A setting that is off follows the strategy's times and the **Rules shared by legs**. A leg with its own stoploss uses only its own rules, whatever **Apply to** says; only **Move stoploss to entry price** stays a shared rule. When a bought leg's own rule is hit while it covers a sold leg, **When a bought leg's own rule is hit** decides what happens, as for the shared rules. The leg's settings show in the strategy's name line, for example *Sell ATM CE [10:00-13:00; stoploss ₹30]*, and carry over to an algo made from the backtest.
+
+#### How the legs work together
+
+- **ATM strike taken from**: the index, or its future. The future usually sits above the index, so the strikes move up with it.
+- **When one leg closes**: a leg's own or shared stoploss or target closes **Only that leg** or **Every leg**. With *Only that leg*, **Move the other legs' stoploss to their entry price** protects what is left: on all other legs, or only on those that already have a stoploss. A bought leg that still covers a sold leg keeps its own rules.
+- **Enter only after the combined premium moves** (intraday): the whole strategy waits until the premium of its legs together has risen or fallen by a % or ₹ from the entry time.
+- **Enter the whole position again** (intraday): after the whole position's own stoploss or target, up to 5 times, at new strikes, the same strikes, or as the opposite position (every buy a sell and every sell a buy), after the minutes you set. A profit lock, or one leg closing every leg, does not start it. The opposite of a hedged position is itself hedged; the opposite of a bought straddle is a sold one with unlimited risk.
+- **No re-entry after** (intraday): no leg and no position is entered again from this time.
+
+Every entry, first or again, pays slippage, taxes and brokerage. In a backtest the re-entries are counted in the result under **Entered again**.
 
 #### Each leg's expiry
 
@@ -1840,7 +1884,7 @@ The model prices every leg with Black-Scholes at one volatility. For figures on 
 
 | **On a strategy's signal** | For directional strategies only (spreads, back spreads, diagonals, protective put, covered call, collar, synthetics). Bullish ones open while the chosen strategy is long and bearish ones while it is out. Rolled at expiry. |
 
-**Exit rules for each leg** uses the [exit rules box](#exit-rules-stoploss-target-trailing-re-entry) on each leg's premium. **Apply to** chooses *Sold legs*, *Bought legs* or *Every leg*.
+**Rules shared by legs** uses the [exit rules](#exit-rules-stoploss-target-trailing-re-entry) on each leg's premium. **Apply to** chooses *Sold legs*, *Bought legs* or *Every leg*.
 
 - On a **sold leg** it works the other way round: the stoploss sits above the premium you sold at (a rising premium is your loss), and a falling premium is your profit. Example: sell at ₹100 with a 30% stoploss; the leg is bought back if its premium reaches ₹130. The other legs stay on (the common "straddle with stoploss").
 - **Re-enter** sells that leg again, up to 5 times: when its premium comes back to the price it was first sold at, or straight away at the strike the entry rule picks then.
@@ -2243,7 +2287,7 @@ The stock algo list also has **Exit**: sell what the algo holds now and stop it.
 - The exit day can be changed while legs are open (stop a live algo first); a date already gone by is refused.
 
 
-Strikes are counted from the at-the-money strike when the algo enters: **k** for the sold legs, **w** for the wings, exactly as in the backtest. The **Legs** table works as in the backtest ([Your own legs](#your-own-legs-and-strikes)): set each leg to **Buy** or **Sell**, Call, Put or Futures, its strike and lots, add one with **Add leg** or remove one. Pick **Your own strategy (build the legs)** to make the whole position yourself; set **Which way your legs lean** to *Bullish* or *Bearish* to let it run on a signal. Editing an algo shows its saved legs; while it holds them they cannot change. Press **Preview entry now** to see the contracts, premiums, the order they would be sent in, and the margin (Zerodha's, or the desk's estimate) against your funds.
+Strikes are counted from the at-the-money strike when the algo enters: **k** for the sold legs, **w** for the wings, exactly as in the backtest. The leg cards work as in the backtest ([Your own legs](#your-own-legs-and-strikes)): set each leg to **Buy** or **Sell**, Call, Put or Futures, its strike and lots, add one with **Add leg** or remove one. Pick **Your own strategy (build the legs)** to make the whole position yourself; set **Which way your legs lean** to *Bullish* or *Bearish* to let it run on a signal. Editing an algo shows its saved legs; while it holds them they cannot change. Press **Preview entry now** to see the contracts, premiums, the order they would be sent in, and the margin (Zerodha's, or the desk's estimate) against your funds.
 
 **How it enters and exits**
 
@@ -2259,7 +2303,7 @@ Strikes are counted from the at-the-money strike when the algo enters: **k** for
 | **Maximum loss (₹)** | Required for live. When the position's P&L, with charges, reaches minus this amount, every leg is closed and the algo takes no new entry that day. |
 | **Target (₹)** | Closes everything at this profit. Or set **risk:reward** to work it out from the stoploss: see [Risk:reward](#riskreward). |
 | **Stoploss / Target, %** | The backtests' whole-position % exits. An option strategy's are a % of the premium received or paid at entry (its profit and loss before charges, legs closed plus open, as the backtest counts it); a future's are a % move of its price from the entry. With **Stoploss and target % of** set to **Capital deployed (margin blocked)**, an option strategy's are a % of the capital the entry deployed instead: the margin (Zerodha's figure, or the desk's estimate) with each bought leg's premium at its actual fill price, fixed once every leg has filled, so slippage is counted and later price moves do not change it. The log then says the rupee stoploss and target it comes to, and Preview entry shows them at today's margin. An add raises the capital by its margin. 0 is off. After an add, the whole position closes at the larger of the maximum loss and the loss the % stoploss planned. |
-| **Exit rules for each leg** | Off by default (**Use exit rules for each leg: No**): only the whole position's rules close the trade. Set to Yes, the same box as the backtest works on each leg's premium, for *Sold legs*, *Bought legs* or *Every leg*. Example: sold at ₹100 with a 30% stoploss, the leg is bought back at ₹130 and the other legs stay. With re-entry, it is sold again when the premium comes back to ₹100. When every leg has exited on its own rules, the algo is done for the day. |
+| **Rules shared by legs** | Stoploss, target, trailing stoploss, stoploss to the entry price and re-entry on each leg's premium, for *Sold legs*, *Bought legs* or *Every leg*. Every rule has its own switch; all are off at first, and then only the whole position's rules close the trade. A leg with its own stoploss, target or trailing stoploss uses its own instead. The other settings of the page are the backtest's, see [The setup page](#the-setup-page). |
 | **When a bought leg's own rule is hit while it covers a sold leg** | Shown for *Bought legs* and *Every leg*. **Close every leg** (the default, as before). **Close that leg and the sold legs of its type**: a call wing closes with the sold calls (bought back first), the put side stays open. **Keep it open while it covers a sold leg**: its rule waits until the sold leg it covers has closed; the maximum loss and the whole position's rules still close everything. The option strategy backtest has the same choice. |
 
 Which exit comes first? Every rule is checked on every price, and whichever level is reached first acts. The **Maximum loss** always uses the whole position: all legs' P&L together (closed and open), with charges, never one leg on its own. A leg's own stoploss is about that leg alone, so it can fire while the trade as a whole is in profit. **Preview entry now** warns when a leg's stoploss would lose less than your maximum loss (so it comes first), and says what a bought leg's own rule will do.
