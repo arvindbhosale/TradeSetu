@@ -24,7 +24,7 @@
   <img src="assets/readme/tour.gif" width="100%" alt="A tour of TradeSetu: sector cards, charts, Pro Scalper, Option Simulator, option strategy page, backtest result, algos and profit/loss calendar">
 </p>
 
-<p align="center"><sub>Every screenshot on this page uses made-up sample prices and trades.</sub></p>
+<p align="center"><sub>Every screenshot and animation on this page uses made-up sample prices and trades.</sub></p>
 
 <p align="center">
   <a href="#whats-new-december-2026">What's new</a> ·
@@ -64,28 +64,36 @@ Older changes are in the [changelog](CHANGELOG.md).
 
 **Option strategy page.** 34 ready strategies, or your own legs. Each leg has its own strike rule, expiry, times, stoploss, target and re-entry. Rules for the whole position: stoploss and target in ₹ or %, lock profit, India VIX range. The page repeats your strategy back in plain words. The same page makes a backtest or an algo.
 
-<img src="assets/readme/strategy-setup.png" width="100%" alt="Option strategy setup page">
+<img src="assets/readme/option-strategy.gif" width="100%" alt="Animation: setting up an iron condor, running the backtest and reading the result">
+
+**Option Simulator.** Practise on past days. Buy and sell from the chain at any minute, step the clock, and watch P&amp;L, payoff and Greeks change. Real 1-minute NIFTY and SENSEX prices can be downloaded; other prices are modelled and marked so. No order is ever sent.
+
+<img src="assets/readme/option-simulator.gif" width="100%" alt="Animation: picking an iron condor in the Option Simulator and moving the clock forward">
+
+**Pro Scalper.** Buy a call or put from the index chart with one press, with stoploss and target set. Orders that wait for an index level, Exit &amp; flip, and a daily loss limit that live trading cannot start without.
+
+<img src="assets/readme/pro-scalper.gif" width="100%" alt="Animation: buying a call in Pro Scalper on paper, watching the price, then closing it">
 
 <table>
 <tr>
 <td width="50%" valign="top"><img src="assets/readme/strategy-result.png" width="100%" alt="Option strategy backtest result showing costs"><br><b>Results after costs</b><br>Profit after slippage, taxes and brokerage, and how much each one took. Filter by weekday, days to expiry or India VIX without running again. Compare up to 4 results, download in Excel, or create an algo from it.</td>
-<td width="50%" valign="top"><img src="assets/readme/option-simulator.png" width="100%" alt="Option Simulator with an iron condor payoff"><br><b>Option Simulator</b><br>Practise on past days. Buy and sell from the chain at any minute, step the clock, and watch P&amp;L, payoff and Greeks change. Real 1-minute NIFTY and SENSEX prices can be downloaded; other prices are modelled and marked so. No order is ever sent.</td>
-</tr>
-<tr>
 <td width="50%" valign="top"><img src="assets/readme/ready-made-strategies.png" width="100%" alt="Ready-made strategies in the Option Simulator"><br><b>Strikes chosen for your risk : reward</b><br>28 ready-made strategies as payoff pictures. Type the ratio you want and the simulator picks the strikes that come closest.</td>
-<td width="50%" valign="top"><img src="assets/readme/manual-backtest.png" width="100%" alt="Results of a manual backtest"><br><b>Manual backtests</b><br>Replay trades one by one, add each to a named backtest, and see win rate, drawdown and losing runs over the whole period.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="assets/readme/pro-scalper.png" width="100%" alt="Pro Scalper"><br><b>Pro Scalper</b><br>Buy a call or put from the index chart with one press, with stoploss and target set. Orders that wait for an index level, Exit &amp; flip, and a daily loss limit that live trading cannot start without.</td>
+<td width="50%" valign="top"><img src="assets/readme/manual-backtest.png" width="100%" alt="Results of a manual backtest"><br><b>Manual backtests</b><br>Replay trades one by one, add each to a named backtest, and see win rate, drawdown and losing runs over the whole period.</td>
 <td width="50%" valign="top"><img src="assets/readme/option-chain.png" width="100%" alt="Option chain"><br><b>Option chain and margin</b><br>Live chain with OI, IV, delta and max pain. Paper or live trades from the chain, a margin calculator, and <b>Explain this</b> in English or Hindi.</td>
 </tr>
 </table>
 
 ### Charts and market tools
 
-**Live charts.** NSE, BSE, futures and crypto, with indicators, drawings and up to 6 charts in one window. Trade from the chart with draggable stoploss and target lines, or size the trade by risk. Market structure, candle patterns with what followed them, and replay for practice.
+**Live charts.** NSE, BSE, futures and crypto, with indicators, drawings and up to 6 charts in one window. Trade from the chart with draggable stoploss and target lines, or size the trade by risk. Market structure, and candle patterns with what followed them.
 
 <img src="assets/readme/charts.png" width="100%" alt="Live chart with market structure">
+
+**Replay.** Hide the future, play any past day candle by candle, and practise trades on it.
+
+<p align="center"><img src="assets/readme/chart-replay.gif" width="80%" alt="Animation: replaying past candles one by one on a chart"></p>
 
 <table>
 <tr>
