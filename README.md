@@ -62,40 +62,60 @@ Older changes are in the [changelog](CHANGELOG.md).
 
 ### Options
 
-| | |
-|---|---|
-| **Option strategy page**<br>34 ready strategies, or your own legs. Each leg has its own strike rule, expiry, times, stoploss, target and re-entry. Rules for the whole position: stoploss and target in ₹ or %, lock profit, India VIX range. The page repeats your strategy back in plain words. The same page makes a backtest or an algo. | <img src="assets/readme/strategy-setup.png" width="420" alt="Option strategy setup page"> |
-| **Results after costs**<br>Profit after slippage, taxes and brokerage, and how much each one took. Filter by weekday, days to expiry or India VIX without running again. Compare up to 4 results, download in Excel, or create an algo from it. | <img src="assets/readme/strategy-result.png" width="420" alt="Option strategy backtest result showing costs"> |
-| **Option Simulator**<br>Practise on past days. Buy and sell from the chain at any minute, step the clock, and watch P&amp;L, payoff and Greeks change. Real 1-minute NIFTY and SENSEX prices can be downloaded; other prices are modelled and marked so. No order is ever sent. | <img src="assets/readme/option-simulator.png" width="420" alt="Option Simulator with an iron condor payoff"> |
-| **Strikes chosen for your risk : reward**<br>28 ready-made strategies as payoff pictures. Type the ratio you want and the simulator picks the strikes that come closest. | <img src="assets/readme/ready-made-strategies.png" width="420" alt="Ready-made strategies in the Option Simulator"> |
-| **Manual backtests**<br>Replay trades one by one, add each to a named backtest, and see win rate, drawdown and losing runs over the whole period. | <img src="assets/readme/manual-backtest.png" width="420" alt="Results of a manual backtest"> |
-| **Pro Scalper**<br>Buy a call or put from the index chart with one press, with stoploss and target set. Orders that wait for an index level, Exit &amp; flip, and a daily loss limit that live trading cannot start without. | <img src="assets/readme/pro-scalper.png" width="420" alt="Pro Scalper"> |
-| **Option chain and margin**<br>Live chain with OI, IV, delta and max pain. Paper or live trades from the chain, a margin calculator, and <b>Explain this</b> in English or Hindi. | <img src="assets/readme/option-chain.png" width="420" alt="Option chain"> |
+**Option strategy page.** 34 ready strategies, or your own legs. Each leg has its own strike rule, expiry, times, stoploss, target and re-entry. Rules for the whole position: stoploss and target in ₹ or %, lock profit, India VIX range. The page repeats your strategy back in plain words. The same page makes a backtest or an algo.
+
+<img src="assets/readme/strategy-setup.png" width="100%" alt="Option strategy setup page">
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/strategy-result.png" width="100%" alt="Option strategy backtest result showing costs"><br><b>Results after costs</b><br>Profit after slippage, taxes and brokerage, and how much each one took. Filter by weekday, days to expiry or India VIX without running again. Compare up to 4 results, download in Excel, or create an algo from it.</td>
+<td width="50%" valign="top"><img src="assets/readme/option-simulator.png" width="100%" alt="Option Simulator with an iron condor payoff"><br><b>Option Simulator</b><br>Practise on past days. Buy and sell from the chain at any minute, step the clock, and watch P&amp;L, payoff and Greeks change. Real 1-minute NIFTY and SENSEX prices can be downloaded; other prices are modelled and marked so. No order is ever sent.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/ready-made-strategies.png" width="100%" alt="Ready-made strategies in the Option Simulator"><br><b>Strikes chosen for your risk : reward</b><br>28 ready-made strategies as payoff pictures. Type the ratio you want and the simulator picks the strikes that come closest.</td>
+<td width="50%" valign="top"><img src="assets/readme/manual-backtest.png" width="100%" alt="Results of a manual backtest"><br><b>Manual backtests</b><br>Replay trades one by one, add each to a named backtest, and see win rate, drawdown and losing runs over the whole period.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/pro-scalper.png" width="100%" alt="Pro Scalper"><br><b>Pro Scalper</b><br>Buy a call or put from the index chart with one press, with stoploss and target set. Orders that wait for an index level, Exit &amp; flip, and a daily loss limit that live trading cannot start without.</td>
+<td width="50%" valign="top"><img src="assets/readme/option-chain.png" width="100%" alt="Option chain"><br><b>Option chain and margin</b><br>Live chain with OI, IV, delta and max pain. Paper or live trades from the chain, a margin calculator, and <b>Explain this</b> in English or Hindi.</td>
+</tr>
+</table>
 
 ### Charts and market tools
 
-| | |
-|---|---|
-| **Live charts**<br>NSE, BSE, futures and crypto, with indicators, drawings and up to 6 charts in one window. Trade from the chart with draggable stoploss and target lines, or size the trade by risk. Market structure, candle patterns with what followed them, and replay for practice. | <img src="assets/readme/charts.png" width="420" alt="Live chart with market structure"> |
-| **Option OI map**<br>Open interest of every strike through the day, with the strikes that hold the most calls and puts. | <img src="assets/readme/oi-map.png" width="420" alt="Option open interest map"> |
-| **Order flow (estimate)**<br>Buying and selling at each price inside each futures candle, worked out from your broker's live stream. It is an estimate: brokers do not send every trade. | <img src="assets/readme/order-flow.png" width="420" alt="Order flow footprint chart"> |
-| **Index stocks flow**<br>The points each Nifty 50 or Sensex stock adds or takes away, and whether it is being bought or sold (estimate). Recorded every minute, with Excel download. | <img src="assets/readme/index-stocks-flow.png" width="420" alt="Index stocks flow"> |
-| **Markets at a glance**<br>47 sector cards with trend and breadth, Market Pulse, Nifty and BSE indices, and stock details with financial statements. More tools: bulk and block deals, results drift, sector compass, stock radar, and order wins on Telegram. | <img src="assets/readme/markets.png" width="420" alt="Sector cards"> |
+**Live charts.** NSE, BSE, futures and crypto, with indicators, drawings and up to 6 charts in one window. Trade from the chart with draggable stoploss and target lines, or size the trade by risk. Market structure, candle patterns with what followed them, and replay for practice.
+
+<img src="assets/readme/charts.png" width="100%" alt="Live chart with market structure">
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/oi-map.png" width="100%" alt="Option open interest map"><br><b>Option OI map</b><br>Open interest of every strike through the day, with the strikes that hold the most calls and puts.</td>
+<td width="50%" valign="top"><img src="assets/readme/order-flow.png" width="100%" alt="Order flow footprint chart"><br><b>Order flow (estimate)</b><br>Buying and selling at each price inside each futures candle, worked out from your broker's live stream. It is an estimate: brokers do not send every trade.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/index-stocks-flow.png" width="100%" alt="Index stocks flow"><br><b>Index stocks flow</b><br>The points each Nifty 50 or Sensex stock adds or takes away, and whether it is being bought or sold (estimate). Recorded every minute, with Excel download.</td>
+<td width="50%" valign="top"><img src="assets/readme/markets.png" width="100%" alt="Sector cards"><br><b>Markets at a glance</b><br>47 sector cards with trend and breadth, Market Pulse, Nifty and BSE indices, and stock details with financial statements. More tools: bulk and block deals, results drift, sector compass, stock radar, and order wins on Telegram.</td>
+</tr>
+</table>
 
 ### Strategies, backtests and algos
 
-| | |
-|---|---|
-| **Strategy builder**<br>Build Buy and Sell rules without code: indicators, support and resistance, previous-day levels, opening range, bounces and breakouts, on several candle sizes. 37 built-in strategies to start from. | <img src="assets/readme/strategy-builder.png" width="420" alt="Strategy builder"> |
-| **Can you trust this result?**<br>Every backtest includes charges and slippage, then checks itself: enough trades, better than random entries, 1,000 random orders of the same trades, and both halves of the period. Also: a walk-forward optimiser, pair trading and an index-wide strategy scan. | <img src="assets/readme/backtest.png" width="420" alt="Backtest result with trust checks"> |
-| **Algos**<br>Run a strategy by itself on stocks, option strategies, index and stock futures or MCX metals, on paper or live. Book profit in steps, trailing stoploss, exit on a chosen expiry, breakeven alerts, and a supervisor that can only cut risk. Every algo order passes the same limits and kill switch as a manual order. | <img src="assets/readme/algos.png" width="420" alt="Running option algos"> |
-| **Automation**<br>Orders from your Python scripts, TradingView and ChartInk alerts, Amibroker or Excel. They pass the same checks, and live ones wait for your approval unless you change that. | <img src="assets/readme/automation.png" width="420" alt="Automation page"> |
+<table>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/strategy-builder.png" width="100%" alt="Strategy builder"><br><b>Strategy builder</b><br>Build Buy and Sell rules without code: indicators, support and resistance, previous-day levels, opening range, bounces and breakouts, on several candle sizes. 37 built-in strategies to start from.</td>
+<td width="50%" valign="top"><img src="assets/readme/backtest.png" width="100%" alt="Backtest result with trust checks"><br><b>Can you trust this result?</b><br>Every backtest includes charges and slippage, then checks itself: enough trades, better than random entries, 1,000 random orders of the same trades, and both halves of the period. Also: a walk-forward optimiser, pair trading and an index-wide strategy scan.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/algos.png" width="100%" alt="Running option algos"><br><b>Algos</b><br>Run a strategy by itself on stocks, option strategies, index and stock futures or MCX metals, on paper or live. Book profit in steps, trailing stoploss, exit on a chosen expiry, breakeven alerts, and a supervisor that can only cut risk. Every algo order passes the same limits and kill switch as a manual order.</td>
+<td width="50%" valign="top"><img src="assets/readme/automation.png" width="100%" alt="Automation page"><br><b>Automation</b><br>Orders from your Python scripts, TradingView and ChartInk alerts, Amibroker or Excel. They pass the same checks, and live ones wait for your approval unless you change that.</td>
+</tr>
+</table>
 
 ### Your trades
 
-| | |
-|---|---|
-| **Journal, habits and tax**<br>Profit/loss calendar, trade journal, and the habits that cost you, such as bigger size after losses. Trades made in your broker's app are added too. Excel downloads with charges part by part, and a tax statement with losses carried forward. | <img src="assets/readme/journal.png" width="420" alt="Profit and loss calendar"> |
+**Journal, habits and tax.** Profit/loss calendar, trade journal, and the habits that cost you, such as bigger size after losses. Trades made in your broker's app are added too. Excel downloads with charges part by part, and a tax statement with losses carried forward.
+
+<img src="assets/readme/journal.png" width="100%" alt="Profit and loss calendar">
 
 **Also in the app**
 
