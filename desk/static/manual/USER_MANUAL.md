@@ -74,7 +74,7 @@ The screenshots use sample data, not real prices.
    - [Close algo positions yourself](#close-algo-positions-yourself)
    - [Supervisor](#supervisor)
    - [Options & Futures algos](#options--futures-algos)
-   - [Overnight option buying (paper and live)](#overnight-option-buying-paper-and-live)
+   - [Overnight option buying (paper and live)](#overnight-option-buying-paper-and-live) ([backtest](#backtest-your-overnight-setup))
    - [Crypto algos on Delta Exchange India](#crypto-algos-on-delta-exchange-india)
 9. [Trade: orders, GTT, Kite](#9-trade-orders-gtt-kite)
    - [Pro Scalper: quick option trades from the index chart](#pro-scalper-quick-option-trades-from-the-index-chart)
@@ -2382,13 +2382,26 @@ How it runs:
 - The target counts when buyers pay it, not on one stray trade.
 - A buy whose option expires before the selling day is skipped.
 - **Back to the original setup** fills in the original rules; press **Save** to use them.
+- **Backtest this setup** runs what is in the form over past days (see below).
 - To hold **stock** options or option **strategies** overnight, or buy and sell futures, use the overnight schedule of F&O algos.
 
 - Paper buys fill at the sellers' price (ask) and sells at the buyers' price (bid). Each trade keeps the trigger price, the price seen when it was reached and the fill, so a month of paper trading shows the real slippage.
 - The position is carried overnight (NRML). The kill switch and the journal apply. Your **trade window** in Settings (09:30 to 15:00 by default) still limits its buys; the page warns when it does. Widen the window if you want buys until 15:29.
 - The desk must be running from the time the options are chosen until they are sold: a server always is; the desktop app must be open.
-- **What the research found, for the original setup only.** No other setup was tested, and the page says so when yours differs. On modelled option prices from February 2019 to December 2026 it made money every year, but the ten best trades made 44% of the profit, and a check on real 2026 option prices found a smaller profit than the model. Paper trade it for a month and compare before trusting it.
+- **What the research found, for the original setup only.** No other setup was tested, and the page says so when yours differs. On modelled option prices from February 2019 to December 2026 it made money every year, but the ten best trades made 44% of the profit, and a check on real 2026 option prices found a smaller profit than the model. The page's own backtest on real 1-minute NIFTY prices (2 January 2024 to 15 August 2026, 1 lot, stored prices only) made ₹74,383 on 214 trades, but lost ₹36,792 in 2026, and without its five best trades it lost ₹55,138 in all. Paper trade it for a month and compare before trusting it.
 - **Price checks (paper and live).** When the buy price is reached, the buy waits while the sellers' price is more than **10%** above the buy price (a jump straight through it is not chased; it buys if the price comes back under that), or while the gap between buyers and sellers is wider than **5%** of the price. The **Today** table says why a buy is waiting. Both are under **Advanced**.
+
+#### Backtest your overnight setup
+
+Press **Backtest this setup** beside Save. It runs the setup in the form, saved or not, minute by minute with the same rules that trade it on paper and live.
+
+- **Real option prices.** For NIFTY (from 2021) and SENSEX (from 2024), download them once under **Option Simulator → History data**. They hold the nearest weekly expiry and about 10 strikes on each side of the index. Days this app recorded itself are used too, for any index.
+- **Days to test.** *Only with stored option prices* buys on real prices alone. *All days* also estimates missing prices from the index and India VIX; it needs a Kite login for past index candles. An estimate can be well off for cheap options.
+- A trade sold after its option left the stored strikes is sold at an estimate. The **Prices** table keeps those trades apart.
+- With stored prices only, buys on expiry day are mostly not tested: they use next week's expiry, which the download does not hold.
+- **Slippage** is taken off every buy and sell, because past prices have no buyers' and sellers' prices. The largest buyer-seller gap rule is not tested for the same reason.
+- Each minute has one price, so a stoploss or buy price touched only inside a minute is missed. Charges and lot size are today's.
+- Look at **Without the 5 best** and at each **Year** before trusting the total: buying cheap options often makes all its money in a few trades. Trying many setups until one looks good finds luck, not an edge.
 
 #### Overnight buying with real money
 

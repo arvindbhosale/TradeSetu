@@ -131,22 +131,26 @@ def _add(hhmm: tuple[int, int], minutes: int) -> tuple[int, int]:
     return total // 60, total % 60
 
 
-def trading_days_between(start: date, end: date) -> int:
+def _is_session(day: date) -> bool:
+    return market.is_trading_day(datetime(day.year, day.month, day.day, 12))
+
+
+def trading_days_between(start: date, end: date, session=_is_session) -> int:
     """Trading days after ``start`` up to and including ``end``."""
     count, day = 0, start
     while day < end:
         day += timedelta(days=1)
-        if market.is_trading_day(datetime(day.year, day.month, day.day, 12)):
+        if session(day):
             count += 1
     return count
 
 
-def trading_day_after(start: date, count: int) -> date:
+def trading_day_after(start: date, count: int, session=_is_session) -> date:
     """The ``count``-th trading day after ``start``."""
     day = start
     for _ in range(60):
         day += timedelta(days=1)
-        if market.is_trading_day(datetime(day.year, day.month, day.day, 12)):
+        if session(day):
             count -= 1
             if count <= 0:
                 break
@@ -218,7 +222,9 @@ class OvernightBuy:
     ``vix_closes()`` gives India VIX daily closes as a list of (date, close), oldest first (today's left out or not);
     it may raise when no data is reachable, and the VIX skip is then not applied (said on the screen)."""
 
-    def __init__(self, scalper, vix_closes=None, path: Path | None = None, now=market.now_ist):
+    def __init__(self, scalper, vix_closes=None, path: Path | None = None, now=market.now_ist,
+                 session=_is_session, keep_closed: int = KEEP_CLOSED):
+        self.session, self.keep_closed = session, keep_closed      # the backtest has past holidays and keeps every trade
         self.scalper, self.vix_closes, self.now = scalper, vix_closes, now
         self.desk = scalper.desk
         self.path = Path(path) if path else None
@@ -440,7 +446,7 @@ class OvernightBuy:
         if not expiry:
             raise ValueError(f"No {name} expiry of the kind you chose after today in the contract list.")
         day["expiry"] = expiry
-        left = trading_days_between(today, date.fromisoformat(expiry))
+        left = trading_days_between(today, date.fromisoformat(expiry), self.session)
         day["days_to_expiry"] = left
         if left < rules["hold_days"]:
             day["skip"] = f"Expiry ({expiry}) comes before the selling day ({rules['hold_days']} trading days after buying): skipped."
@@ -500,7 +506,7 @@ class OvernightBuy:
     def step(self, now: datetime | None = None) -> None:
         """Exits of carried trades, stoplosses, targets, the day's marks and the entries. Safe to call often."""
         now = now or self.now()
-        if not market.is_trading_day(now):
+        if not self.session(now.date()):
             return
         hm = (now.hour, now.minute)
         if not (9, 15) <= hm < (15, 30):
@@ -600,9 +606,8 @@ class OvernightBuy:
         words = f"{at} next-day exit" if held == 1 else f"{at} exit, {held} trading days after buying"
         return today >= position.get("sell_on", today), _hhmm(at), words
 
-    @staticmethod
-    def _stop_words(position: dict, now: datetime) -> str:
-        next_day = trading_day_after(date.fromisoformat(position["day"]), 1)
+    def _stop_words(self, position: dict, now: datetime) -> str:
+        next_day = trading_day_after(date.fromisoformat(position["day"]), 1, self.session)
         return "Stoploss next morning" if now.date() <= next_day else f"Stoploss on {now:%d %b}"
 
     @staticmethod
@@ -718,7 +723,7 @@ class OvernightBuy:
         stop = round(max(stop, fill * (1 - MAX_STOP_PCT / 100)), 2)
         target = {"pct": fill * (1 + rules["target_pct"] / 100), "points": fill + rules["target_points"]}.get(rules["target_by"])
         bought = date.fromisoformat(position["day"])
-        sell_on = min(trading_day_after(bought, rules["hold_days"]).isoformat(), side["expiry"])
+        sell_on = min(trading_day_after(bought, rules["hold_days"], self.session).isoformat(), side["expiry"])
         position.update(fill=round(fill, 2), stop=stop, target=round(target, 2) if target else None, quantity=quantity,
                         sell_on=sell_on, exit_at=rules["exit_at"], hold_days=rules["hold_days"],
                         lots=quantity // max(int(side["lot_size"]), 1), slippage=round(fill - side["trigger"], 2),
@@ -776,7 +781,7 @@ class OvernightBuy:
                   "ltp_at_exit": ltp, "gross": round(gross, 2), "charges": round(charges, 2),
                   "net": round(gross - charges, 2)}
         self.state["positions"] = [p for p in self.state["positions"] if p["id"] != position["id"]]
-        self.state["closed"] = ([closed] + self.state["closed"])[:KEEP_CLOSED]
+        self.state["closed"] = ([closed] + self.state["closed"])[:self.keep_closed]
         self._save()
         self._relisten()
         self._notify(f"sold {position['tradingsymbol']}" + (" (LIVE)" if closed["mode"] == "live" else ""),
@@ -1088,7 +1093,7 @@ class OvernightBuy:
         for p in self.state["positions"]:
             quote = self._quote(p["key"]) or {}
             ltp = quote.get("ltp")
-            sell_on = p.get("sell_on") or trading_day_after(date.fromisoformat(p["day"]), 1).isoformat()
+            sell_on = p.get("sell_on") or trading_day_after(date.fromisoformat(p["day"]), 1, self.session).isoformat()
             positions.append({**p, "sell_on": sell_on, "exit_at": p.get("exit_at") or self.state["settings"]["rules"]["exit_at"],
                               "mode": p.get("mode", "paper"), "ltp": ltp,
                               "pnl": round((ltp - p["fill"]) * p["quantity"], 2) if ltp else None,

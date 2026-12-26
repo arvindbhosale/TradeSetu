@@ -437,6 +437,14 @@ class ChainHistory:
                 self._cache.popitem(last=False)
             return out
 
+    def has_snapshots(self, underlying: str, day: date) -> bool:
+        """Whether any live price of ``underlying`` was recorded on ``day``."""
+        if not self.exists():
+            return False
+        with self._lock:
+            return self._conn().execute("SELECT 1 FROM snap WHERE u=? AND ts BETWEEN ? AND ? LIMIT 1",
+                                        (underlying, ymd(day) * 10000, ymd(day) * 10000 + 2359)).fetchone() is not None
+
     def snapshot(self, underlying: str, moment: datetime, expiry: date, strike: float, kind: str,
                  within_minutes: int = 10) -> float | None:
         """The last recorded price at or before ``moment`` (IST wall clock), if no older than ``within_minutes``."""

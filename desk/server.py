@@ -1826,7 +1826,65 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
 
     @app.get("/api/overnight-buy")
     def overnight_buy_view():
-        return overnight_buy.view()
+        return {**overnight_buy.view(), "history": sim_history.status()["stored"]}
+
+    @app.post("/api/overnight-buy/backtest")
+    def overnight_buy_backtest(payload: dict):
+        """Run the setup on the page (saved or not) over past minutes, as a job the page follows."""
+        from . import options as opt, overnightbacktest
+        payload = body_of(payload)
+        setup = payload.get("setup")
+        if not isinstance(setup, dict):
+            raise ValueError("Send the setup as an object.")
+        # The same checks as Save, before the job starts.
+        checked = OvernightBuy(scalper).set_settings({k: setup[k] for k in overnightbacktest.SETUP_KEYS if k in setup})
+        underlying = checked["underlying"]
+        start = datetime.strptime(date_of(payload.get("start"), "From"), "%Y-%m-%d").date()
+        end = datetime.strptime(date_of(payload.get("end"), "To"), "%Y-%m-%d").date()
+        today = market.now_ist().date()
+        if start > end or end > today:
+            raise ValueError("From must be before To, and To no later than today.")
+        if (end - start).days > 366 * 10:
+            raise ValueError("Test 10 years at most.")
+        slippage, stored_only = _number(payload, "slippage_pct", 0.5), payload.get("stored_only") is not False
+        contracts = derivatives.contracts(underlying)
+        lot = contracts[0]["lot_size"] if contracts else opt.LOT_DEFAULT[underlying]
+
+        def work(job):
+            closes = []
+            with contextlib.suppress(data.NoData, KeyError):
+                frame = data.history("^INDIAVIX", fetch=fetch)["Close"].dropna()
+                closes = [(stamp.date(), float(close)) for stamp, close in frame.items()]
+            loaded: dict = {}
+
+            def levels(day):
+                if stored_only:
+                    return _sim_spot(kite, fetch, underlying, day)
+                if not loaded:
+                    job.log("Loading index candles")
+                    loaded["bars"] = _minute_range(kite, fetch, underlying, start, min(end + timedelta(days=12), today))
+                bars, label = loaded["bars"]
+                return (None, "") if bars is None else (bars[bars.index.normalize() == pd_ts(str(day)).normalize()], label)
+
+            def progress(done, total):
+                job.progress = {"done": done, "total": total}
+            return overnightbacktest.run(
+                checked, sim_history, chain_history, start=start, end=end, today=today, levels=levels, vix_closes=closes,
+                holidays=frozenset(market.HOLIDAYS), lot_size=int(lot), slippage_pct=slippage, stored_only=stored_only,
+                progress=progress, stopped=lambda: job.stop_requested)
+
+        job = scan_runner.submit("overnight", f"Overnight buying backtest: {underlying}", work)
+        return {"job": job.view()}
+
+    @app.get("/api/overnight-buy/backtest/{job_id}.csv")
+    def overnight_buy_backtest_csv(job_id: str):
+        from . import overnightbacktest, taxreport as tax
+        job = find_job(job_id)
+        if job.kind != "overnight" or not job.result:
+            raise HTTPException(404, "That backtest has no trades to download.")
+        name = f"overnight-buying-{job.result['settings']['underlying']}-{job.result['start']}-to-{job.result['end']}.csv"
+        return Response(tax.to_csv(overnightbacktest.csv_rows(job.result), overnightbacktest.CSV_FIELDS), media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     @app.put("/api/overnight-buy")
     def overnight_buy_settings(payload: dict):
@@ -5223,6 +5281,23 @@ def _sim_spot(kite, fetch, underlying: str, day):
     if frame.index.tz is not None:
         frame = frame.tz_convert("Asia/Kolkata").tz_localize(None)
     return frame[frame.index.normalize() == pd.Timestamp(day)], label
+
+
+def _minute_range(kite, fetch, underlying: str, start, end):
+    """Index minute candles over a range: Kite (years back), else what Yahoo still has (5-minute, recent weeks)."""
+    from . import options as opt
+    frame, label = None, ""
+    if kite.connected:
+        with contextlib.suppress(KiteError, data.NoData):
+            frame, label = _kite_range_raw(kite, opt.SPOT[underlying], "1m", str(start), str(end)), "Kite"
+    if (frame is None or frame.empty) and underlying in opt.YAHOO_SPOT:
+        with contextlib.suppress(data.NoData, KeyError, ValueError):
+            frame, label = data.bars_for(opt.YAHOO_SPOT[underlying], "5m", str(start), str(end), fetch=fetch), "Yahoo"
+    if frame is None or frame.empty:
+        return None, ""
+    if frame.index.tz is not None:
+        frame = frame.tz_convert("Asia/Kolkata").tz_localize(None)
+    return frame, label
 
 
 _SIM_VIX: dict = {}

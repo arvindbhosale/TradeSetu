@@ -2824,6 +2824,7 @@
       form.enabled.checked = s.enabled; form.lots.value = s.lots;
       form.underlying.replaceChildren(...d.underlyings.map((n) => h("option", { value: n, text: n })));
       fillOvernight(s);
+      overnightHistory();
     }
     $("#ob-changed").textContent = d.setup_changed || ""; $("#ob-changed").hidden = !d.setup_changed;
     const day = d.day || {};
@@ -2888,9 +2889,90 @@
     } catch (err) { showError("#ob-error", err); }
     busy(button, false);
   });
+  // The backtest of the setup in the form: desk/overnightbacktest.py
+  let obJob = null, obDates = null;
+  function overnightHistory() {
+    const form = $("#form-ob-bt"), name = $("#form-overnight").underlying.value, held = obLast && obLast.history && obLast.history[name];
+    if (!name || !obLast || obDates === name) return;
+    obDates = name;
+    const back = new Date(`${obLast.today}T12:00:00Z`);
+    form.end.max = obLast.today;
+    form.stored_only.value = held ? "yes" : "no";
+    form.end.value = held ? held.last : obLast.today;
+    if (held && new Date(`${held.last}T12:00:00Z`) < back) back.setTime(new Date(`${held.last}T12:00:00Z`).getTime());
+    back.setUTCFullYear(back.getUTCFullYear() - 1);
+    const year = back.toISOString().slice(0, 10);
+    form.start.value = held && held.first > year ? held.first : year;
+    $("#ob-bt-stored").textContent = held ? `Stored ${name} option prices: ${held.days} days, ${held.first} to ${held.last}.`
+      : name === "NIFTY" || name === "SENSEX" ? `No ${name} option prices are stored. Download real ones first (Option Simulator → History data); without them every price is an estimate.`
+      : `No past ${name} option prices can be downloaded, so every price is an estimate, except on days this app recorded itself.`;
+  }
+  function renderOvernightBacktest(r, jobId) {
+    const rs = (v) => (v == null ? "–" : `${v < 0 ? "−" : ""}₹${inr.format(Math.abs(v))}`);
+    const tile = (label, value, cls) => h("div", { class: "tile" }, h("div", { class: "k", text: label }), h("div", { class: "v " + (cls || ""), text: value }));
+    const s = r.summary, c = r.counts;
+    const split = (title, rows) => h("div", { class: "scroll" }, table([
+      { label: title, get: (g) => g.name }, { label: "Trades", num: true, get: (g) => g.trades },
+      { label: "Won", num: true, get: (g) => (g.win_rate == null ? null : `${g.win_rate}%`) },
+      { label: "Average ₹", num: true, get: (g) => (g.average == null ? null : inr.format(g.average)), tone: (g) => tone(g.average) },
+      { label: "Net ₹", num: true, get: (g) => inr.format(g.net), tone: (g) => tone(g.net) }], rows, ""));
+    const days = [[c.days, "days tested"], [c.no_stored_prices, "days without stored prices"], [c.no_index_prices, "days without index prices"],
+      [c.not_marked, "days the options could not be chosen"], [c.skipped_weekday, "skipped by weekday"], [c.skipped_expiry, "skipped close to expiry"],
+      [c.skipped_vix, "skipped by India VIX"], [c.out_of_range, "calls or puts out of your price range"], [c.never_reached, "never reached the buy price"],
+      [c.jumped_past, "jumped past the buy price"], [r.still_open, "still open at the end"]].filter(([n]) => n).map(([n, t]) => `${n} ${t}`).join(" · ");
+    const csv = h("button", { type: "button", text: "Download trades (CSV)", onclick: async (e) => {
+      busy(e.target, true, "Preparing…");
+      try { await download(`/overnight-buy/backtest/${jobId}.csv`, "overnight-buying-backtest.csv"); showError("#ob-bt-error", null); }
+      catch (err) { showError("#ob-bt-error", err); }
+      busy(e.target, false);
+    } });
+    $("#ob-bt-result").replaceChildren(...[
+      h("p", { class: "hint", text: `${r.settings.underlying}, ${r.start} to ${r.end}, ${r.settings.lots} ${r.settings.lots === 1 ? "lot" : "lots"} of ${r.lot_size}. After charges at today's rates and ${r.slippage_pct}% slippage on each buy and sell.${r.stopped ? " Stopped early." : ""}` }),
+      s.trades ? h("div", { class: "tiles" }, tile("Net P&L", rs(s.net), tone(s.net)), tile("Trades", String(s.trades)), tile("Won", `${s.win_rate}%`),
+        tile("Average trade", rs(s.average), tone(s.average)), tile("Average win", rs(s.average_win)), tile("Average loss", rs(s.average_loss)),
+        tile("Worst fall", rs(-s.drawdown), s.drawdown ? "neg" : ""), tile("Longest losing run", String(s.losing_streak)),
+        tile("Without the 5 best", rs(s.without_best_5), tone(s.without_best_5)), tile("Most money in one trade", rs(r.most_used))) : h("p", { class: "hint", text: "No trades." }),
+      r.notes.length ? h("div", { class: "warnbox" }, r.notes.map((t) => h("div", { text: t }))) : null,
+      equitySvg(r.equity),
+      h("p", { class: "hint", text: days }),
+      s.trades ? split("Prices", [{ name: "All stored", ...r.stored }, { name: "Some estimated", ...r.estimated }].filter((g) => g.trades)) : null,
+      s.trades ? split("Year", r.by_year) : null, s.trades ? split("Side", r.by_side) : null, s.trades ? split("Sold by", r.by_exit) : null,
+      s.trades ? split("Bought on", r.by_weekday) : null,
+      s.trades ? h("details", { class: "advanced" }, h("summary", { text: `All ${s.trades} trades` }), h("div", { class: "scroll" }, table([
+        { label: "Bought", get: (t) => t.bought_at.slice(0, 16) }, { label: "Option", get: (t) => t.tradingsymbol },
+        { label: "Price when chosen", num: true, get: (t) => inr2.format(t.price_at_mark) }, { label: "Bought at", num: true, get: (t) => inr2.format(t.fill) },
+        { label: "Sold", get: (t) => t.sold_at.slice(0, 16) }, { label: "Sold at", num: true, get: (t) => inr2.format(t.exit_price) },
+        { label: "Why", get: (t) => t.why }, { label: "Prices", get: (t) => (t.stored ? "Stored" : "Estimated") },
+        { label: "Net ₹", num: true, get: (t) => inr.format(t.net), tone: (t) => tone(t.net) }], r.trades, "")), csv) : null].filter(Boolean));
+  }
+  async function runOvernightBacktest() {
+    const form = $("#form-ob-bt"), setup = $("#form-overnight"), button = form.querySelector("button[type=submit]"), bar = $("#ob-bt-progress");
+    if (obJob || !setup.reportValidity() || !form.reportValidity()) return;
+    showError("#ob-bt-error", null); $("#ob-bt-result").replaceChildren();
+    busy(button, true, "Running…"); $("#ob-backtest").disabled = true; $("#ob-bt-stop").disabled = false;
+    try {
+      const { job } = await api("/overnight-buy/backtest", { method: "POST", body: { start: form.start.value, end: form.end.value,
+        slippage_pct: Number(form.slippage_pct.value), stored_only: form.stored_only.value === "yes",
+        setup: { ...overnightSetup(), lots: Number(setup.lots.value), max_above_trigger_pct: Number(setup.max_above_trigger_pct.value) } } });
+      obJob = job.id; bar.removeAttribute("value"); bar.hidden = false; $("#ob-bt-stop").hidden = false;
+      for (let fails = 0; ;) {
+        await new Promise((done) => setTimeout(done, 1000));
+        let now;
+        try { now = await api(`/jobs/${job.id}`); fails = 0; } catch (err) { if (++fails > 5) throw err; continue; }
+        if (now.progress) { bar.max = now.progress.total || 1; bar.value = now.progress.done; }
+        if (now.status === "error") throw new Error((now.error || "The backtest failed.").replace(/^ValueError: /, ""));
+        if (now.status === "done") { renderOvernightBacktest(now.result, job.id); break; }
+      }
+    } catch (err) { showError("#ob-bt-error", err); }
+    obJob = null; bar.hidden = true; $("#ob-bt-stop").hidden = true; $("#ob-backtest").disabled = false; busy(button, false);
+  }
+  $("#form-ob-bt").addEventListener("submit", (event) => { event.preventDefault(); runOvernightBacktest(); });
+  $("#ob-backtest").addEventListener("click", () => { $("#ob-bt-panel").scrollIntoView({ behavior: "smooth" }); runOvernightBacktest(); });
+  $("#ob-bt-stop").addEventListener("click", async (event) => { if (obJob) { event.target.disabled = true; try { await api(`/jobs/${obJob}/stop`, { method: "POST" }); } catch (err) { /* it finishes anyway */ } } });
+  $("#form-overnight").underlying.addEventListener("change", overnightHistory);
   $("#form-overnight").addEventListener("input", overnightWords);
   $("#form-overnight").addEventListener("change", overnightWords);
-  $("#ob-reset").addEventListener("click", () => { if (obLast) fillOvernight(obLast.defaults); });
+  $("#ob-reset").addEventListener("click", () => { if (obLast) { fillOvernight(obLast.defaults); overnightHistory(); } });
   $("#form-overnight").mode.addEventListener("change", () => overnightLiveUi(obLast));
   $("#form-overnight").daily_loss_limit.addEventListener("input", () => overnightLiveUi(obLast));
   setInterval(() => { if (!$("#algo-overnight").hidden && !$("#tab-algos").hidden && !document.hidden) refreshOvernight(false); }, 10000);

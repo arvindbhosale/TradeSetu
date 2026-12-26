@@ -631,13 +631,32 @@
           </div>
         </details>
         <p class="note" id="ob-words"></p>
-        <p class="warnbox" id="ob-untested" hidden>This is not the original setup, the only one that was backtested. Paper trade yours before using real money.</p>
+        <p class="warnbox" id="ob-untested" hidden>This is not the original setup. Backtest it and paper trade it before using real money.</p>
         <button type="submit">Save</button>
+        <button type="button" id="ob-backtest">Backtest this setup</button>
         <button type="button" id="ob-reset">Back to the original setup</button>
       </form>
       <p class="warnbox" id="ob-changed" hidden></p>
       <p class="warnbox" id="ob-window" hidden></p>
       <p class="error" id="ob-error" hidden></p>
+    </div>
+    <div class="panel" id="ob-bt-panel">
+      <h3>Backtest</h3>
+      <p class="hint">Runs the setup above, saved or not, over past days with the same rules that trade it.</p>
+      <form id="form-ob-bt">
+        <div class="row">
+          <label>From <input name="start" type="date" required></label>
+          <label>To <input name="end" type="date" required></label>
+          <label>Days to test <select name="stored_only"><option value="yes">Only with stored option prices</option><option value="no">All days (missing prices estimated)</option></select></label>
+          <label>Slippage on each buy and sell (%) <input name="slippage_pct" type="number" min="0" max="5" step="any" value="0.5"></label>
+        </div>
+        <p class="hint" id="ob-bt-stored"></p>
+        <button class="primary" type="submit">Run backtest</button>
+        <button type="button" id="ob-bt-stop" hidden>Stop</button>
+        <progress id="ob-bt-progress" hidden></progress>
+      </form>
+      <p class="error" id="ob-bt-error" hidden></p>
+      <div id="ob-bt-result"></div>
     </div>
     <div class="panel"><h3>Today</h3><div class="scroll" id="ob-today"></div></div>
     <div class="panel"><h3>Open trades</h3><div class="scroll" id="ob-open"></div></div>
