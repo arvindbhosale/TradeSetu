@@ -599,26 +599,15 @@ fn save_download(app: &AppHandle, event: DownloadEvent<'_>) -> bool {
     true
 }
 
-/// Opens a desk page (the User manual, the chart window) in its own window. The window is built on another thread:
-/// this is called from inside the "new window" event, where building one on Windows fails or hangs.
+/// Opens a desk page (the User manual, the chart window) in its own window.
 #[cfg(desktop)]
 fn open_desk_window(app: &AppHandle, url: Url) {
-    let app = app.clone();
-    std::thread::spawn(move || {
-        if let Err(e) = build_desk_window(&app, url.clone()) {
-            note_in_log(&app, &format!("Opening {} in a new window failed: {e}", url.path()));
-        }
-    });
-}
-
-#[cfg(desktop)]
-fn build_desk_window(app: &AppHandle, url: Url) -> tauri::Result<()> {
     static NEXT: AtomicU32 = AtomicU32::new(1);
     let label = format!("page-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let handle = app.clone();
     let popup = app.clone();
     let dl = app.clone();
-    WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
+    let built = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
         .title(app.package_info().name.clone())
         .inner_size(1280.0, 820.0)
         .min_inner_size(480.0, 360.0)
@@ -632,8 +621,10 @@ fn build_desk_window(app: &AppHandle, url: Url) -> tauri::Result<()> {
             NewWindowResponse::Deny
         })
         .on_download(move |_webview, event| save_download(&dl, event))
-        .build()?;
-    Ok(())
+        .build();
+    if let Err(e) = built {
+        note_in_log(app, &format!("Opening a new window failed: {e}"));
+    }
 }
 
 fn navigation_allowed(app: &AppHandle, url: &Url) -> bool {
