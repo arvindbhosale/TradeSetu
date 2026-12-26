@@ -552,8 +552,8 @@
   <div id="algo-overnight" hidden>
     <div class="panel">
       <h2>Overnight Option Buying <span class="pill" id="ob-mode-pill">Paper</span></h2>
-      <p class="hint">Nifty weekly options. At <strong>9:20</strong> the desk marks the call and the put priced closest to <strong>₹62.5</strong> (a side priced outside ₹50 to ₹75 is not traded that day; on expiry day next week's expiry is used). It <strong>buys</strong> a side when its price rises <strong>50%</strong> from the 9:20 price (₹60 → ₹90), places the <strong>stoploss 50% below</strong> the buy price, and <strong>sells at 9:25 the next trading day</strong>. Each side is bought at most once a day. Paper buys fill at the best ask and sells at the best bid, so the log below shows the real slippage. The desk must be running at 9:20 and 9:25 (a carried trade is sold as soon as the desk is back). The backtest made money but leaned on modelled option prices: paper-trade it before any thought of real money.</p>
-      <p class="hint"><strong>Live (real money)</strong> sends real LIMIT orders to your broker: buy at the best ask (never more than 10% above the buy price), a <strong>GTT stoploss</strong> right after the fill (at Zerodha it is protected overnight even with the desk off; Kotak Neo has no GTT, so the stoploss rests at Kotak as an SL order during the day and the desk places it again each morning), and the next-day sell at the best bid. It needs live trading on in Settings, a daily loss limit and a Kite Connect login. Details: <a href="/manual#overnight-buying-with-real-money" target="_blank">user manual</a>.</p>
+      <p class="hint">Buys an index option on your own rule and sells it on a later morning. Set it up below; it starts with the original setup (NIFTY, ₹62.5 option, buy after a 50% rise, 50% stoploss, sell at 9:25 the next day). Each side is bought at most once a day. Paper buys fill at the sellers' price and sells at the buyers' price. The desk must be running from the marking time until the option is sold.</p>
+      <p class="hint"><strong>Live (real money)</strong> sends real LIMIT orders to your broker: buy at the best ask (never more than 10% above the buy price unless you change it under Advanced), a <strong>GTT stoploss</strong> right after the fill (at Zerodha it is protected overnight even with the desk off; Kotak Neo has no GTT, so the stoploss rests at Kotak as an SL order during the day and the desk places it again each morning), and the sell at the best bid. A <strong>target</strong> is watched by the desk, so it works only while the desk runs. It needs live trading on in Settings, a daily loss limit and a Kite Connect login. Details: <a href="/manual#overnight-buying-with-real-money" target="_blank">user manual</a>.</p>
       <form id="form-overnight">
         <div class="row">
           <label class="check"><input type="checkbox" name="enabled"> Switched on</label>
@@ -565,36 +565,77 @@
           <label>To trade real money, type TRADE OVERNIGHT LIVE <input name="phrase" autocomplete="off" spellcheck="false" placeholder="TRADE OVERNIGHT LIVE"></label>
         </div>
         <p class="warnbox" id="ob-live-problems" hidden></p>
-        <div class="row">
-          <label class="check"><input type="checkbox" name="skip_vix_rise"> Skip if India VIX rose over 5% the day before</label>
-          <label class="check"><input type="checkbox" name="skip_before_expiry"> Skip the day before expiry</label>
-        </div>
+        <fieldset><legend>What to buy</legend>
+          <div class="row">
+            <label>Index <select name="underlying"></select></label>
+            <label>Calls or puts <select name="sides"><option value="both">Both</option><option value="CE">Calls only</option><option value="PE">Puts only</option></select></label>
+            <label>Expiry <select name="expiry"><option value="nearest">Nearest</option><option value="next">The one after the nearest</option><option value="monthly">Monthly</option><option value="next_monthly">Next monthly</option></select></label>
+            <label>Choose the option at <input name="mark_at" type="time" min="09:15" max="15:20"></label>
+          </div>
+          <div class="row">
+            <label>Choose by <select name="pick_by"><option value="price">Option price</option><option value="strike">Strike</option></select></label>
+            <label data-ob="price">Price to look for (₹) <input name="target_price" type="number" min="0.5" step="any"></label>
+            <label data-ob="price">Lowest price (₹) <input name="low" type="number" min="0.5" step="any"></label>
+            <label data-ob="price">Highest price (₹) <input name="high" type="number" min="0.5" step="any"></label>
+            <label data-ob="strike">Strike <select name="strike_steps"></select></label>
+          </div>
+        </fieldset>
+        <fieldset><legend>When to buy</legend>
+          <div class="row">
+            <label>Buy when the option's price <select name="entry_by"><option value="rise_pct">rises by %</option><option value="rise_points">rises by ₹</option><option value="fall_pct">falls by %</option><option value="fall_points">falls by ₹</option><option value="at_once">no wait, buy straight away</option></select></label>
+            <label data-ob="rise_pct">Rise (%) <input name="rise_pct" type="number" min="5" max="300" step="any"></label>
+            <label data-ob="rise_points">Rise (₹) <input name="rise_points" type="number" min="0.5" max="5000" step="any"></label>
+            <label data-ob="fall_pct">Fall (%) <input name="fall_pct" type="number" min="5" max="90" step="any"></label>
+            <label data-ob="fall_points">Fall (₹) <input name="fall_points" type="number" min="0.5" max="5000" step="any"></label>
+            <label>Last buy at <input name="last_entry" type="time" min="09:15" max="15:29"></label>
+          </div>
+          <div class="row">
+            <label class="check"><input type="checkbox" name="one_buy_a_day"> Only one buy a day (first to trigger)</label>
+            <label class="check"><input type="checkbox" name="one_stop_a_day"> No new buys after a stoploss that day</label>
+          </div>
+        </fieldset>
+        <fieldset><legend>When to sell</legend>
+          <div class="row">
+            <label>Stoploss below the buy price in <select name="stop_by"><option value="pct">%</option><option value="points">₹</option></select></label>
+            <label data-ob="stop-pct">Stoploss (%) <input name="stop_pct" type="number" min="5" max="95" step="any"></label>
+            <label data-ob="stop-points">Stoploss (₹) <input name="stop_points" type="number" min="0.5" max="5000" step="any"></label>
+            <label>Target above the buy price in <select name="target_by"><option value="none">No target</option><option value="pct">%</option><option value="points">₹</option></select></label>
+            <label data-ob="target-pct">Target (%) <input name="target_pct" type="number" min="1" max="2000" step="any"></label>
+            <label data-ob="target-points">Target (₹) <input name="target_points" type="number" min="0.5" max="20000" step="any"></label>
+          </div>
+          <div class="row">
+            <label>Otherwise sell on <select name="hold_days"><option value="1">the next trading day</option><option value="2">the 2nd trading day after</option><option value="3">the 3rd trading day after</option><option value="4">the 4th trading day after</option><option value="5">the 5th trading day after</option></select></label>
+            <label>Sell at <input name="exit_at" type="time" min="09:15" max="15:15"></label>
+          </div>
+        </fieldset>
+        <fieldset class="days" id="ob-days"><legend>Buy on</legend>
+          <label class="check"><input type="checkbox" value="0"> Monday</label><label class="check"><input type="checkbox" value="1"> Tuesday</label><label class="check"><input type="checkbox" value="2"> Wednesday</label><label class="check"><input type="checkbox" value="3"> Thursday</label><label class="check"><input type="checkbox" value="4"> Friday</label>
+        </fieldset>
+        <fieldset><legend>Days to skip</legend>
+          <div class="row">
+            <label class="check"><input type="checkbox" name="skip_before_expiry"> Skip close to expiry</label>
+            <label data-ob="expiry-days">Skip with this many trading days left, or fewer <input name="expiry_days" type="number" min="1" max="20" step="1"></label>
+            <label class="check"><input type="checkbox" name="skip_vix_rise"> Skip after a jump in India VIX</label>
+            <label data-ob="vix-rise">VIX rose the day before by more than (%) <input name="vix_rise_pct" type="number" min="0.5" max="50" step="any"></label>
+          </div>
+          <div class="row">
+            <label>Lowest India VIX (0 = any) <input name="vix_low" type="number" min="0" max="100" step="any"></label>
+            <label>Highest India VIX (0 = any) <input name="vix_high" type="number" min="0" max="100" step="any"></label>
+          </div>
+        </fieldset>
         <details class="advanced"><summary>Advanced</summary>
-          <div class="row">
-            <label class="check"><input type="checkbox" name="one_stop_a_day"> One stoploss a day (no new buys after a stoploss)</label>
-          </div>
-          <div class="row">
-            <label>Option price to look for (₹) <input name="target_price" type="number" min="1" step="0.5"></label>
-            <label>Lowest price (₹) <input name="low" type="number" min="1" step="0.5"></label>
-            <label>Highest price (₹) <input name="high" type="number" min="1" step="0.5"></label>
-          </div>
-          <div class="row">
-            <label>Buy after it rises (%) <input name="rise_pct" type="number" min="5" max="300" step="1"></label>
-            <label>Stoploss below the buy price (%) <input name="stop_pct" type="number" min="5" max="95" step="1"></label>
-            <label>VIX rise that skips the day (%) <input name="vix_rise_pct" type="number" min="0.5" max="50" step="0.5"></label>
-          </div>
-          <div class="row">
-            <label>Mark the options at <input name="mark_at" type="time"></label>
-            <label>Sell next day at <input name="exit_at" type="time"></label>
-          </div>
           <div class="row">
             <label>Don't buy above the buy price by more than (%) <input name="max_above_trigger_pct" type="number" min="1" max="100" step="1"></label>
             <label>Largest buyer-seller gap (%) <input name="max_spread_pct" type="number" min="0.5" max="50" step="0.5"></label>
             <label>Live price buffer (ticks) <input name="buffer_ticks" type="number" min="0" max="20" step="1"></label>
           </div>
         </details>
+        <p class="note" id="ob-words"></p>
+        <p class="warnbox" id="ob-untested" hidden>This is not the original setup, the only one that was backtested. Paper trade yours before using real money.</p>
         <button type="submit">Save</button>
+        <button type="button" id="ob-reset">Back to the original setup</button>
       </form>
+      <p class="warnbox" id="ob-changed" hidden></p>
       <p class="warnbox" id="ob-window" hidden></p>
       <p class="error" id="ob-error" hidden></p>
     </div>

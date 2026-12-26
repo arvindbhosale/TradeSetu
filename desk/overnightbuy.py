@@ -1,6 +1,12 @@
-"""Overnight Option Buying: buy a Nifty weekly option after a 50% jump and hold it to 9:25 the next morning. Paper or live.
+"""Overnight Option Buying: buy an index option on your own rule and hold it to a later morning. Paper or live.
 
-The rules (from a strategy video, backtested in research before it was built):
+The setup is the user's: index, calls and/or puts, expiry, strike (by price or by distance from the index), when to
+buy (after a rise, after a fall or straight away), stoploss, target, selling day and time, weekdays and VIX range
+(``DEFAULT_RULES`` and ``DEFAULTS``; ``check_rules`` holds the limits). What a trade was bought with stays with it: its
+stoploss, target, selling day and time are written on the position, so a later change of the setup touches new buys only.
+
+The original setup is the default (from a strategy video, backtested in research before it was built; no other setup
+has been tested by us):
 
 1. **9:20.** On the nearest weekly expiry (next week's on expiry day), mark the CE and the PE whose price is closest
    to ₹62.5. A side whose closest price is outside ₹50 to ₹75 is not traded that day.
@@ -12,6 +18,9 @@ The rules (from a strategy video, backtested in research before it was built):
 
 Two skips the backtest found useful, both on by default: no trades on a day when India VIX rose more than 5% the day
 before, and none on the day before expiry (the option loses about a third of its value overnight then).
+
+**Target.** Off by default. The desk watches it and sells at the bid (live too: the broker holds only the stoploss GTT,
+so a target works only while the desk runs).
 
 **Price checks (both modes).** A buy is held while the best ask is more than ``max_above_trigger_pct`` (10%) above
 the buy price set (a jump straight through it is not chased) or the bid-ask gap is wider than ``max_spread_pct`` (5%,
@@ -43,6 +52,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import threading
 import uuid
 from datetime import date, datetime, timedelta
@@ -55,8 +65,9 @@ from .kite import KiteError
 logger = logging.getLogger(__name__)
 
 NAME = "Overnight Option Buying"
-UNDERLYINGS = {"NIFTY": "NSE:NIFTY 50"}
+UNDERLYINGS = ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX")
 KEEP_CLOSED = 300
+CHAIN_STRIKES = 30            # strikes read on each side of the index when the options are marked
 MARK_WINDOW_MIN = 15          # 9:20 marks may be made until 9:35 (the desk started late); after that the day is missed
 LAST_ENTRY = (15, 29)
 EXIT_RETRY_SECONDS = 10
@@ -73,10 +84,37 @@ WORKING = ("OPEN", "TRIGGER PENDING", "PUT ORDER REQ RECEIVED", "VALIDATION PEND
            "MODIFY PENDING", "MODIFY VALIDATION PENDING", "AMO REQ RECEIVED")
 
 DEFAULT_RULES = {"target_price": 62.5, "low": 50.0, "high": 75.0, "rise_pct": 50.0, "stop_pct": 50.0,
-                 "mark_at": "09:20", "exit_at": "09:25", "vix_rise_pct": 5.0}
+                 "mark_at": "09:20", "exit_at": "09:25", "vix_rise_pct": 5.0,
+                 # Everything below is the user's own setup; these defaults are the original rules.
+                 "pick_by": "price", "strike_steps": 0, "expiry": "nearest", "expiry_days": 1,
+                 "entry_by": "rise_pct", "rise_points": 30.0, "fall_pct": 30.0, "fall_points": 20.0,
+                 "last_entry": "15:29", "stop_by": "pct", "stop_points": 30.0,
+                 "target_by": "none", "target_pct": 100.0, "target_points": 50.0, "hold_days": 1,
+                 "vix_low": 0.0, "vix_high": 0.0}
+CHOICES = {"pick_by": ("price", "strike"), "expiry": ("nearest", "next", "monthly", "next_monthly"),
+           "entry_by": ("rise_pct", "rise_points", "fall_pct", "fall_points", "at_once"),
+           "stop_by": ("pct", "points"), "target_by": ("none", "pct", "points")}
+RULE_LIMITS = {"rise_pct": (5, 300, "The rise before buying must be 5% to 300%."),
+               "rise_points": (0.5, 5000, "The rise before buying must be ₹0.50 to ₹5,000."),
+               "fall_pct": (5, 90, "The fall before buying must be 5% to 90%."),
+               "fall_points": (0.5, 5000, "The fall before buying must be ₹0.50 to ₹5,000."),
+               "stop_pct": (5, 95, "The stoploss must be 5% to 95% below the buy price."),
+               "stop_points": (0.5, 5000, "The stoploss must be ₹0.50 to ₹5,000 below the buy price."),
+               "target_pct": (1, 2000, "The target must be 1% to 2,000% above the buy price."),
+               "target_points": (0.5, 20000, "The target must be ₹0.50 to ₹20,000 above the buy price."),
+               "vix_rise_pct": (0.01, 50, "The VIX rise to skip must be above 0% and at most 50%."),
+               "vix_low": (0, 100, "The lowest India VIX must be 0 to 100."),
+               "vix_high": (0, 100, "The highest India VIX must be 0 to 100 (0 for no limit).")}
+WHOLE_LIMITS = {"strike_steps": (-10, 25, "The strike must be 10 in the money to 25 out of the money."),
+                "expiry_days": (1, 20, "Trading days left to expiry must be 1 to 20."),
+                "hold_days": (1, 5, "Sell 1 to 5 trading days after buying.")}
+MAX_STOP_PCT = 95              # a ₹ stoploss bigger than the option's price still leaves a stoploss 95% below it
+PICK_KEYS = ("target_price", "low", "high", "mark_at", "pick_by", "strike_steps", "expiry", "expiry_days", "entry_by",
+             "rise_pct", "rise_points", "fall_pct", "fall_points", "vix_rise_pct", "vix_low", "vix_high")
 DEFAULTS = {"enabled": False, "lots": 1, "underlying": "NIFTY", "skip_vix_rise": True, "skip_before_expiry": True,
             "one_stop_a_day": False, "mode": "paper", "daily_loss_limit": 0.0, "max_above_trigger_pct": 10.0,
-            "max_spread_pct": 5.0, "buffer_ticks": 2, "rules": dict(DEFAULT_RULES)}
+            "max_spread_pct": 5.0, "buffer_ticks": 2, "sides": "both", "one_buy_a_day": False,
+            "weekdays": [0, 1, 2, 3, 4], "rules": dict(DEFAULT_RULES)}
 LIMITS = {"daily_loss_limit": (0, 10_000_000), "max_above_trigger_pct": (1, 100), "max_spread_pct": (0.5, 50),
           "buffer_ticks": (0, 20)}
 
@@ -103,6 +141,27 @@ def trading_days_between(start: date, end: date) -> int:
     return count
 
 
+def trading_day_after(start: date, count: int) -> date:
+    """The ``count``-th trading day after ``start``."""
+    day = start
+    for _ in range(60):
+        day += timedelta(days=1)
+        if market.is_trading_day(datetime(day.year, day.month, day.day, 12)):
+            count -= 1
+            if count <= 0:
+                break
+    return day
+
+
+def pick_expiry(expiries: list[str], today: str, kind: str) -> str:
+    """The expiry a buy made ``today`` uses, never today's own: the nearest, the one after it, or a month's last one."""
+    if kind in ("monthly", "next_monthly"):
+        expiries = list({e[:7]: e for e in sorted(expiries)}.values())
+    later = sorted(e for e in expiries if e > today)
+    at = 1 if kind in ("next", "next_monthly") else 0
+    return later[at] if len(later) > at else ""
+
+
 def _parse_time(text: str | None) -> datetime | None:
     if not text:
         return None
@@ -113,37 +172,48 @@ def _parse_time(text: str | None) -> datetime | None:
 
 def check_rules(raw: dict) -> dict:
     rules = dict(DEFAULT_RULES)
-    for key in ("target_price", "low", "high", "rise_pct", "stop_pct", "vix_rise_pct"):
+    for key in ("target_price", "low", "high", *RULE_LIMITS, *WHOLE_LIMITS):
         if key in raw:
             try:
                 rules[key] = float(raw[key])
             except (TypeError, ValueError):
                 raise ValueError(f"{key} must be a number.") from None
-    for key in ("mark_at", "exit_at"):
+            if not math.isfinite(rules[key]):
+                raise ValueError(f"{key} must be a number.")
+    for key, allowed in CHOICES.items():
+        if key in raw:
+            if raw[key] not in allowed:
+                raise ValueError(f"{key} must be one of {', '.join(allowed)}.")
+            rules[key] = raw[key]
+    for key in ("mark_at", "exit_at", "last_entry"):
         if key in raw:
             try:
-                _hhmm(raw[key])
+                hours, minutes = _hhmm(raw[key])
             except (TypeError, ValueError):
                 raise ValueError("Times are HH:MM.") from None
-            hours, minutes = _hhmm(raw[key])
             rules[key] = f"{hours:02d}:{minutes:02d}"
     if not 0 < rules["low"] <= rules["target_price"] <= rules["high"]:
         raise ValueError("The price range must hold the target price (low ≤ target ≤ high).")
-    if not 5 <= rules["rise_pct"] <= 300:
-        raise ValueError("The rise before buying must be 5% to 300%.")
-    if not 5 <= rules["stop_pct"] <= 95:
-        raise ValueError("The stoploss must be 5% to 95% below the buy price.")
-    if not 0 < rules["vix_rise_pct"] <= 50:
-        raise ValueError("The VIX rise to skip must be above 0% and at most 50%.")
-    if not (9, 15) <= _hhmm(rules["mark_at"]) <= (14, 0):
-        raise ValueError("Mark the options between 09:15 and 14:00.")
+    for key, (low, high, words) in RULE_LIMITS.items():
+        if not low <= rules[key] <= high:
+            raise ValueError(words)
+    for key, (low, high, words) in WHOLE_LIMITS.items():
+        if not low <= rules[key] <= high or rules[key] != int(rules[key]):
+            raise ValueError(words)
+        rules[key] = int(rules[key])
+    if rules["vix_high"] and rules["vix_low"] > rules["vix_high"]:
+        raise ValueError("The lowest India VIX is above the highest.")
+    if not (9, 15) <= _hhmm(rules["mark_at"]) <= (15, 20):
+        raise ValueError("Mark the options between 09:15 and 15:20.")
+    if not _hhmm(rules["mark_at"]) <= _hhmm(rules["last_entry"]) <= LAST_ENTRY:
+        raise ValueError("The last buy must be between the marking time and 15:29.")
     if not (9, 15) <= _hhmm(rules["exit_at"]) <= (15, 15):
-        raise ValueError("The next-day exit must be between 09:15 and 15:15.")
+        raise ValueError("The selling time must be between 09:15 and 15:15.")
     return rules
 
 
 class OvernightBuy:
-    """Runs the strategy on paper: marks at 9:20, buys on the jump, watches stoplosses, sells at 9:25 next day.
+    """Runs the setup: marks the options, buys on the rule, watches stoplosses and targets, sells on the selling day.
 
     ``vix_closes()`` gives India VIX daily closes as a list of (date, close), oldest first (today's left out or not);
     it may raise when no data is reachable, and the VIX skip is then not applied (said on the screen)."""
@@ -165,6 +235,8 @@ class OvernightBuy:
                     if key in saved:
                         self.state[key] = saved[key]
                 self.state["settings"] = {**json.loads(json.dumps(DEFAULTS)), **self.state["settings"]}
+                # Rules saved by an older version lack the newer choices: the defaults are what that version did.
+                self.state["settings"]["rules"] = {**DEFAULT_RULES, **(self.state["settings"].get("rules") or {})}
                 self.state["settings"]["rules"] = check_rules(self.state["settings"].get("rules") or {})
 
     # -- state ------------------------------------------------------------------------------------------------
@@ -189,7 +261,7 @@ class OvernightBuy:
             raise ValueError("Send the settings as an object.")
         with self._lock:
             out = self.settings()
-            for key in ("enabled", "skip_vix_rise", "skip_before_expiry", "one_stop_a_day"):
+            for key in ("enabled", "skip_vix_rise", "skip_before_expiry", "one_stop_a_day", "one_buy_a_day"):
                 if key in raw:
                     out[key] = bool(raw[key])
             if "lots" in raw:
@@ -200,8 +272,19 @@ class OvernightBuy:
                 if not 1 <= lots <= 20 or lots != float(raw["lots"]):
                     raise ValueError("Lots must be 1 to 20.")
                 out["lots"] = lots
-            if "underlying" in raw and raw["underlying"] not in UNDERLYINGS:
-                raise ValueError(f"{NAME} works on {', '.join(UNDERLYINGS)} only.")
+            if "underlying" in raw:
+                if raw["underlying"] not in UNDERLYINGS:
+                    raise ValueError(f"{NAME} works on {', '.join(UNDERLYINGS)} only.")
+                out["underlying"] = raw["underlying"]
+            if "sides" in raw:
+                if raw["sides"] not in ("both", "CE", "PE"):
+                    raise ValueError("Trade calls, puts or both.")
+                out["sides"] = raw["sides"]
+            if "weekdays" in raw:
+                days = raw["weekdays"]
+                if not isinstance(days, list) or not days or any(type(d) is not int or not 0 <= d <= 4 for d in days):
+                    raise ValueError("Pick at least one weekday to buy on.")
+                out["weekdays"] = sorted(set(days))
             for key, (low, high) in LIMITS.items():
                 if key in raw:
                     try:
@@ -213,6 +296,9 @@ class OvernightBuy:
                     out[key] = int(value) if key == "buffer_ticks" else value
             if "rules" in raw:
                 out["rules"] = check_rules({**out["rules"], **(raw["rules"] or {})})
+            if out["rules"]["entry_by"] == "at_once" and out["one_buy_a_day"] and out["sides"] == "both":
+                raise ValueError("Buying straight away with only one buy a day would always buy the call. Choose calls or "
+                                 "puts, or allow both buys.")
             if "mode" in raw:
                 if raw["mode"] not in ("paper", "live"):
                     raise ValueError("mode must be paper or live")
@@ -231,8 +317,20 @@ class OvernightBuy:
                                                             else "paper. Open trades keep their own mode."),
                              "warn" if out["mode"] == "live" else "info")
             self.state["settings"] = out
+            # The marking time was moved to later today and nothing was bought yet: today is marked again at that time.
+            now, day = self.now(), self.state["day"]
+            if day.get("date") == now.date().isoformat() and (now.hour, now.minute) < _hhmm(out["rules"]["mark_at"]) \
+                    and all(s.get("state") in ("waiting", "out_of_range", "skipped", "no_price")
+                            for s in (day.get("sides") or {}).values()):
+                self.state["day"] = {}
             self._save()
         return self.settings()
+
+    def _picked_with(self) -> dict:
+        """The part of the setup that is fixed for the day once the options are marked."""
+        settings = self.state["settings"]
+        return {"underlying": settings["underlying"], "sides": settings["sides"], "weekdays": settings["weekdays"],
+                **{k: settings["rules"][k] for k in PICK_KEYS}}
 
     def live_problems(self, settings: dict | None = None) -> list[str]:
         """Why live trading cannot be switched on (or a live buy made) now."""
@@ -291,67 +389,116 @@ class OvernightBuy:
                 self._listener.set_keys(keys)
 
     # -- the day's marks ----------------------------------------------------------------------------------------
-    def _vix_check(self, today: date) -> tuple[float | None, str]:
-        """India VIX's change on the last trading day before today, in %, and words for the screen."""
+    def _vix_check(self, today: date) -> tuple[float | None, str, float | None]:
+        """India VIX's change on the last trading day before today in %, words for the screen, and its last close."""
         if not self.vix_closes:
-            return None, "no VIX data source"
+            return None, "no VIX data source", None
         try:
             closes = [(d, c) for d, c in self.vix_closes() if d < today]
         except Exception as exc:  # noqa: BLE001 - said on the screen, the skip is not applied
-            return None, f"VIX not read ({exc})"
+            return None, f"VIX not read ({exc})", None
         if len(closes) < 2:
-            return None, "VIX not read (too few days)"
+            return None, "VIX not read (too few days)", None
         (_, before), (day, last) = closes[-2], closes[-1]
         change = (last / before - 1) * 100
-        return change, f"India VIX {'rose' if change >= 0 else 'fell'} {abs(change):.1f}% on {day:%d %b} ({before:.2f} → {last:.2f})"
+        words = f"India VIX {'rose' if change >= 0 else 'fell'} {abs(change):.1f}% on {day:%d %b} ({before:.2f} → {last:.2f})"
+        return change, words, last
+
+    def _expiries(self, name: str) -> list[str]:
+        """Every listed option expiry of the index (the chain itself names only the first few)."""
+        with contextlib.suppress(Exception):
+            listed = sorted({c["expiry"] for c in self.scalper.derivatives.contracts(name) if c["type"] in ("CE", "PE")})
+            if listed:
+                return listed
+        return self.scalper.chain(name, "", 2)["expiries"]
+
+    @staticmethod
+    def _trigger(price: float, rules: dict) -> tuple[float, str]:
+        """The buy price for an option marked at ``price``, and whether to buy at it or "above", "below" or "now"."""
+        kind = rules["entry_by"]
+        if kind == "rise_points":
+            return round(price + rules["rise_points"], 2), "above"
+        if kind == "fall_pct":
+            return round(price * (1 - rules["fall_pct"] / 100), 2), "below"
+        if kind == "fall_points":
+            return round(price - rules["fall_points"], 2), "below"
+        if kind == "at_once":
+            return round(price, 2), "now"
+        return round(price * (1 + rules["rise_pct"] / 100), 2), "above"
 
     def mark(self, now: datetime) -> dict:
-        """Mark today's CE and PE: the ones priced closest to the target, if inside the range."""
+        """Mark today's CE and PE: priced closest to the target and inside the range, or so many strikes from the index."""
         settings, rules = self.state["settings"], self.state["settings"]["rules"]
         today = now.date()
         name = settings["underlying"]
-        day = {"date": today.isoformat(), "marked_at": now.strftime("%H:%M"), "sides": {}, "stops": 0, "notes": []}
-        first = self.scalper.chain(name, "", 2)
-        expiries = [e for e in first["expiries"] if e >= today.isoformat()]
-        expiry = expiries[0] if expiries and expiries[0] != today.isoformat() else (expiries[1] if len(expiries) > 1 else "")
+        day = {"date": today.isoformat(), "marked_at": now.strftime("%H:%M"), "sides": {}, "stops": 0, "notes": [],
+               "picked_with": self._picked_with()}
+        if today.weekday() < 5 and today.weekday() not in settings["weekdays"]:
+            day["skip"] = f"No buys on a {today:%A} in your setup."
+            return day
+        expiry = pick_expiry(self._expiries(name), today.isoformat(), rules["expiry"])
         if not expiry:
-            raise ValueError(f"No {name} expiry after today in Kite's list.")
+            raise ValueError(f"No {name} expiry of the kind you chose after today in the contract list.")
         day["expiry"] = expiry
         left = trading_days_between(today, date.fromisoformat(expiry))
         day["days_to_expiry"] = left
-        if settings["skip_before_expiry"] and left <= 1:
-            day["skip"] = f"Expiry ({expiry}) is the next trading day: skipped (the option loses about a third of its value overnight)."
-        change, words = self._vix_check(today)
+        if left < rules["hold_days"]:
+            day["skip"] = f"Expiry ({expiry}) comes before the selling day ({rules['hold_days']} trading days after buying): skipped."
+        elif settings["skip_before_expiry"] and left <= rules["expiry_days"]:
+            day["skip"] = (f"Expiry ({expiry}) is the next trading day: skipped (the option loses about a third of its value overnight)."
+                           if left <= 1 else f"Expiry ({expiry}) is only {left} trading days away: skipped.")
+        change, words, vix = self._vix_check(today)
         day["vix"] = words
         if settings["skip_vix_rise"]:
             if change is None:
                 day["notes"].append(f"VIX skip not applied: {words}.")
             elif change > rules["vix_rise_pct"]:
                 day["skip"] = f"{words}, more than {rules['vix_rise_pct']:g}%: skipped."
-        chain = self.scalper.chain(name, expiry, 30)
+        low, high = rules["vix_low"], rules["vix_high"]
+        if low or high:
+            if vix is None:
+                day["notes"].append(f"VIX range not applied: {words}.")
+            elif vix < low or (high and vix > high):
+                day["skip"] = f"India VIX closed at {vix:.2f}, outside your range ({low:g} to {f'{high:g}' if high else 'any'}): skipped."
+        chain = self.scalper.chain(name, expiry, CHAIN_STRIKES)
         day["spot"] = chain.get("spot")
+        by_strike = rules["pick_by"] == "strike"
+        if by_strike and not chain.get("spot"):
+            raise ValueError(f"No {name} price yet, so the at-the-money strike is not known.")
         for kind in ("ce", "pe"):
-            priced = [row[kind] for row in chain["rows"] if row.get(kind) and row[kind].get("ltp")]
+            if settings["sides"] not in ("both", kind.upper()):
+                continue
+            rows = chain["rows"]
+            if by_strike:
+                at = next(i for i, row in enumerate(rows) if row["strike"] == chain["atm"])
+                at += rules["strike_steps"] * (1 if kind == "ce" else -1)
+                rows = rows[at:at + 1] if at >= 0 else []
+            priced = [row[kind] for row in rows if row.get(kind) and row[kind].get("ltp")]
             if not priced:
-                day["sides"][kind.upper()] = {"state": "no_price", "note": "No prices in the option chain."}
+                day["sides"][kind.upper()] = {"state": "no_price", "note": "No price for that strike." if by_strike
+                                            else "No prices in the option chain."}
                 continue
             pick = min(priced, key=lambda c: abs(c["ltp"] - rules["target_price"]))
+            trigger, when = self._trigger(float(pick["ltp"]), rules)
             side = {"key": pick["key"], "tradingsymbol": pick["tradingsymbol"], "exchange": pick["exchange"],
                     "strike": pick["strike"], "lot_size": pick["lot_size"], "expiry": expiry,
                     "price_at_mark": round(float(pick["ltp"]), 2),
-                    "trigger": round(float(pick["ltp"]) * (1 + rules["rise_pct"] / 100), 2)}
-            if not rules["low"] <= pick["ltp"] <= rules["high"]:
+                    "trigger": trigger, "when": when}
+            if not by_strike and not rules["low"] <= pick["ltp"] <= rules["high"]:
                 side.update(state="out_of_range", note=f"Closest price ₹{pick['ltp']:.2f} is outside ₹{rules['low']:g}–{rules['high']:g}.")
+            elif trigger < TICK:
+                side.update(state="out_of_range", note=f"₹{pick['ltp']:.2f} cannot fall by ₹{rules['fall_points']:g}.")
             elif day.get("skip"):
                 side.update(state="skipped", note=day["skip"])
             else:
-                side.update(state="waiting", note=f"Buy at ₹{side['trigger']:.2f} or above.")
+                side.update(state="waiting", note="Buying now." if when == "now"
+                            else f"Buy at ₹{trigger:.2f} or {when}.")
             day["sides"][kind.upper()] = side
         return day
 
     # -- one pass ---------------------------------------------------------------------------------------------
     def step(self, now: datetime | None = None) -> None:
-        """Exits of carried trades, stoplosses, the 9:20 marks and the entries. Safe to call often."""
+        """Exits of carried trades, stoplosses, targets, the day's marks and the entries. Safe to call often."""
         now = now or self.now()
         if not market.is_trading_day(now):
             return
@@ -361,7 +508,6 @@ class OvernightBuy:
         with self._lock:
             settings, rules = self.state["settings"], self.state["settings"]["rules"]
             today = now.date().isoformat()
-            exit_at = _hhmm(rules["exit_at"])
             self._check_live(now)
             for position in list(self.state["positions"]):
                 if position.get("exit"):
@@ -370,15 +516,22 @@ class OvernightBuy:
                 ltp = quote.get("ltp") if quote else None
                 # A live trade with an active GTT stoploss at Kite is stopped out by that GTT, not by the desk.
                 watch_stop = not (position.get("mode") == "live" and position.get("gtt"))
+                stop_hit = watch_stop and ltp and ltp <= position["stop"]
                 if position["day"] < today:
-                    if hm >= exit_at:
-                        late = hm > _add(exit_at, 5)
-                        self._sell(position, quote, now, f"{rules['exit_at']} next-day exit" + (" (late: the desk was off)" if late else ""))
-                    elif watch_stop and ltp and ltp <= position["stop"]:
-                        self._sell(position, quote, now, "Stoploss next morning" + (" (opened below it)" if hm < (9, 16) else ""))
-                elif watch_stop and ltp and ltp <= position["stop"] and self._sell(position, quote, now, "Stoploss same day") \
-                        and self.state["day"].get("date") == today:
-                    self.state["day"]["stops"] = self.state["day"].get("stops", 0) + 1
+                    due, at, words = self._exit_plan(position, today)
+                    if due and hm >= at:
+                        late = hm > _add(at, 5) or today > position.get("sell_on", today)
+                        self._sell(position, quote, now, words + (" (late: the desk was off)" if late else ""))
+                        continue
+                    if stop_hit:
+                        self._sell(position, quote, now, self._stop_words(position, now) + (" (opened below it)" if hm < (9, 16) else ""))
+                        continue
+                elif stop_hit:
+                    if self._sell(position, quote, now, "Stoploss same day") and self.state["day"].get("date") == today:
+                        self.state["day"]["stops"] = self.state["day"].get("stops", 0) + 1
+                    continue
+                if self._target_hit(position, quote):
+                    self._sell(position, quote, now, "Target")
             mark_at = _hhmm(rules["mark_at"])
             if settings["enabled"] and self.state["day"].get("date") != today and hm >= mark_at:
                 if hm < _add(mark_at, MARK_WINDOW_MIN):
@@ -398,7 +551,7 @@ class OvernightBuy:
                                                  "so nothing was marked today."}
                     self._save()
             day = self.state["day"]
-            if not settings["enabled"] or day.get("date") != today or hm > LAST_ENTRY:
+            if not settings["enabled"] or day.get("date") != today or hm > _hhmm(rules["last_entry"]):
                 return
             for kind, side in (day.get("sides") or {}).items():
                 if side.get("state") != "waiting":
@@ -407,8 +560,20 @@ class OvernightBuy:
                     side.update(state="skipped", note="A stoploss was already hit today (One stoploss a day).")
                     self._save()
                     continue
+                if settings["sides"] not in ("both", kind):
+                    side.update(state="skipped", note=f"{'Calls' if kind == 'CE' else 'Puts'} are off in your setup.")
+                    self._save()
+                    continue
+                if settings["one_buy_a_day"]:
+                    others = [x.get("state") for k, x in day["sides"].items() if k != kind]
+                    if "bought" in others:
+                        side.update(state="skipped", note="The other side was already bought today (Only one buy a day).")
+                        self._save()
+                        continue
+                    if "buying" in others:
+                        continue                # a live buy of the other side is working: wait for how it ends
                 quote = self._quote(side["key"])
-                if quote and quote.get("ltp") and quote["ltp"] >= side["trigger"]:
+                if quote and quote.get("ltp") and self._reached(side, quote["ltp"]):
                     held = self._entry_problem(side, quote, settings["mode"], now)
                     if held:
                         if side.get("held") != held:
@@ -422,6 +587,33 @@ class OvernightBuy:
                     else:
                         self._buy(kind, side, quote, now)
 
+    @staticmethod
+    def _reached(side: dict, ltp: float) -> bool:
+        when = side.get("when", "above")
+        return when == "now" or (ltp <= side["trigger"] if when == "below" else ltp >= side["trigger"])
+
+    def _exit_plan(self, position: dict, today: str) -> tuple[bool, tuple[int, int], str]:
+        """Whether a carried trade is to be sold today, from when, and the reason in words. A trade bought before the
+        setup was the user's own carries no plan: it is sold the next trading day at the setup's selling time."""
+        at = position.get("exit_at") or self.state["settings"]["rules"]["exit_at"]
+        held = position.get("hold_days", 1)
+        words = f"{at} next-day exit" if held == 1 else f"{at} exit, {held} trading days after buying"
+        return today >= position.get("sell_on", today), _hhmm(at), words
+
+    @staticmethod
+    def _stop_words(position: dict, now: datetime) -> str:
+        next_day = trading_day_after(date.fromisoformat(position["day"]), 1)
+        return "Stoploss next morning" if now.date() <= next_day else f"Stoploss on {now:%d %b}"
+
+    @staticmethod
+    def _target_hit(position: dict, quote: dict | None) -> bool:
+        """The target counts only when buyers pay it: one stray last trade must not sell the option far lower."""
+        target = position.get("target")
+        if not target or not quote:
+            return False
+        price = quote.get("bid") if quote.get("bid") or position.get("mode") == "live" else quote.get("ltp")
+        return bool(price and price >= target)
+
     def _marks_words(self) -> str:
         day = self.state["day"]
         if day.get("skip"):
@@ -429,7 +621,9 @@ class OvernightBuy:
         parts = []
         for kind, side in day.get("sides", {}).items():
             if side.get("state") == "waiting":
-                parts.append(f"{side['tradingsymbol']} ₹{side['price_at_mark']:.2f} → buy at ₹{side['trigger']:.2f}")
+                parts.append(f"{side['tradingsymbol']} ₹{side['price_at_mark']:.2f} → buy "
+                             + ("now" if side.get("when") == "now" else f"at ₹{side['trigger']:.2f}"
+                                + (" or below" if side.get("when") == "below" else "")))
             else:
                 parts.append(f"{kind}: {side.get('note', side.get('state'))}")
         return "; ".join(parts)
@@ -519,15 +713,21 @@ class OvernightBuy:
 
     def _opened(self, side: dict, position: dict, fill: float, quantity: int, now: datetime) -> None:
         """A filled buy becomes an open trade (live: with its GTT stoploss at Kite)."""
-        settings = self.state["settings"]
-        stop = round(fill * (1 - settings["rules"]["stop_pct"] / 100), 2)
-        position.update(fill=round(fill, 2), stop=stop, quantity=quantity,
+        rules = self.state["settings"]["rules"]
+        stop = fill - rules["stop_points"] if rules["stop_by"] == "points" else fill * (1 - rules["stop_pct"] / 100)
+        stop = round(max(stop, fill * (1 - MAX_STOP_PCT / 100)), 2)
+        target = {"pct": fill * (1 + rules["target_pct"] / 100), "points": fill + rules["target_points"]}.get(rules["target_by"])
+        bought = date.fromisoformat(position["day"])
+        sell_on = min(trading_day_after(bought, rules["hold_days"]).isoformat(), side["expiry"])
+        position.update(fill=round(fill, 2), stop=stop, target=round(target, 2) if target else None, quantity=quantity,
+                        sell_on=sell_on, exit_at=rules["exit_at"], hold_days=rules["hold_days"],
                         lots=quantity // max(int(side["lot_size"]), 1), slippage=round(fill - side["trigger"], 2),
                         buy_charges=round(fees("BUY", quantity, fill, "NRML", side["exchange"], side["tradingsymbol"]).total, 2))
         self.state["positions"].append(position)
         live = position["mode"] == "live"
         side.update(state="bought", note=f"Bought{' (LIVE)' if live else ''} {quantity} at ₹{fill:.2f} "
-                    f"({now:%H:%M:%S}); stoploss ₹{stop:.2f}.", position=position["id"])
+                    f"({now:%H:%M:%S}); stoploss ₹{stop:.2f}"
+                    + (f", target ₹{position['target']:.2f}" if position["target"] else "") + ".", position=position["id"])
         side.pop("order", None)
         if live:
             self._protect(position)
@@ -535,8 +735,9 @@ class OvernightBuy:
         self._relisten()
         self._notify(f"bought {side['tradingsymbol']}" + (" (LIVE)" if live else ""),
                      f"{quantity} at ₹{fill:.2f} (trigger ₹{side['trigger']:.2f}); stoploss ₹{stop:.2f}"
-                     + (" (GTT at Kite)" if position.get("gtt") else "") + f"; sold at "
-                     f"{settings['rules']['exit_at']} next trading day. " + ("Real money." if live else "Paper."),
+                     + (" (GTT at Kite)" if position.get("gtt") else "")
+                     + (f", target ₹{position['target']:.2f}" if position["target"] else "") + f"; sold at {rules['exit_at']} "
+                     + ("next trading day. " if rules["hold_days"] == 1 else f"on {date.fromisoformat(sell_on):%d %b}. ") + ("Real money." if live else "Paper."),
                      "warn" if live else "good")
 
     def _sell(self, position: dict, quote: dict | None, now: datetime, reason: str) -> bool:
@@ -692,7 +893,7 @@ class OvernightBuy:
         """The GTT stoploss fired at Kite: follow its sell order to the fill (moved lower if it does not fill)."""
         order_id = self._gtt_order_id(status)
         position["gtt"] = None
-        reason = "Stoploss (GTT at Kite)" if position["day"] == now.date().isoformat() else "Stoploss next morning (GTT at Kite)"
+        reason = "Stoploss (GTT at Kite)" if position["day"] == now.date().isoformat() else f"{self._stop_words(position, now)} (GTT at Kite)"
         if order_id:
             position["exit"] = {"id": order_id, "price": position.get("gtt_limit"), "moves": 0,
                                 "placed": now.strftime("%Y-%m-%d %H:%M:%S"), "reason": reason, "gtt": True}
@@ -887,7 +1088,9 @@ class OvernightBuy:
         for p in self.state["positions"]:
             quote = self._quote(p["key"]) or {}
             ltp = quote.get("ltp")
-            positions.append({**p, "mode": p.get("mode", "paper"), "ltp": ltp,
+            sell_on = p.get("sell_on") or trading_day_after(date.fromisoformat(p["day"]), 1).isoformat()
+            positions.append({**p, "sell_on": sell_on, "exit_at": p.get("exit_at") or self.state["settings"]["rules"]["exit_at"],
+                              "mode": p.get("mode", "paper"), "ltp": ltp,
                               "pnl": round((ltp - p["fill"]) * p["quantity"], 2) if ltp else None,
                               "selling": bool(p.get("exit"))})
         closed = [{**c, "mode": c.get("mode", "paper")} for c in self.state["closed"]]
@@ -905,7 +1108,7 @@ class OvernightBuy:
         with contextlib.suppress(Exception):
             cfg = self.desk.settings.all()
             if cfg.get("enforce_trade_window") and (cfg["trade_start"] > self.state["settings"]["rules"]["mark_at"]
-                                                    or cfg["trade_end"] < "15:29"):
+                                                    or cfg["trade_end"] < self.state["settings"]["rules"]["last_entry"]):
                 warning = (f"Your trade window in Settings ({cfg['trade_start']}–{cfg['trade_end']}) refuses buys outside "
                            f"it, so a jump before {cfg['trade_start']} or after {cfg['trade_end']} is not bought. To follow "
                            "the rules exactly, widen it (Settings → Trade window) to 09:15–15:30.")
@@ -913,13 +1116,24 @@ class OvernightBuy:
         day = json.loads(json.dumps(self.state["day"]))
         for side in (day.get("sides") or {}).values():
             (side.get("order") or {}).pop("position", None)
+        changed = None
+        if day.get("date") == self.now().date().isoformat() and day.get("picked_with") not in (None, self._picked_with()):
+            changed = ("You changed the setup after today's options were marked. Today's options and buy prices stay as "
+                       "marked; the new ones start on the next trading day.")
         live = {"phrase": LIVE_PHRASE, "problems": self.live_problems(),
                 "day_pnl": self.live_day_pnl() if mode == "live" or any(p.get("mode") == "live" for p in self.state["positions"]) else None,
                 "error": self.state.get("live_error")}
-        return {"name": NAME, "mode": mode, "settings": self.settings(), "window_warning": warning, "today": self.now().date().isoformat(),
+        return {"name": NAME, "mode": mode, "settings": self.settings(), "window_warning": warning,
+                "defaults": json.loads(json.dumps(DEFAULTS)), "underlyings": list(UNDERLYINGS), "setup_changed": changed,
+                "original_setup": self._is_original(), "today": self.now().date().isoformat(),
                 "day": day, "day_error": self.state.get("day_error"), "positions": positions,
                 "closed": closed[:100], "summary": summary, "live_summary": live_summary, "live": live,
                 "stream": bool(getattr(self.scalper, "stream_live", lambda: False)())}
+
+    def _is_original(self) -> bool:
+        settings = self.state["settings"]
+        return all(settings[k] == DEFAULTS[k] for k in ("underlying", "sides", "weekdays", "one_buy_a_day", "one_stop_a_day",
+                                                       "skip_vix_rise", "skip_before_expiry", "rules"))
 
     # -- the loop ---------------------------------------------------------------------------------------------
     def start(self) -> None:
