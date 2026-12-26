@@ -578,7 +578,7 @@ fn open_desk_window(app: &AppHandle, url: Url) {
     let handle = app.clone();
     let popup = app.clone();
     // The chart window (/charts, "Pop out" on the Charts tab) and any other desk page opened in a new window.
-    let _ = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
+    let built = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
         .title(app.package_info().name.clone())
         .inner_size(1280.0, 820.0)
         .min_inner_size(480.0, 360.0)
@@ -592,6 +592,9 @@ fn open_desk_window(app: &AppHandle, url: Url) {
             NewWindowResponse::Deny
         })
         .build();
+    if let Err(e) = built {
+        note_in_log(app, &format!("Opening a new window failed: {e}"));
+    }
 }
 
 fn navigation_allowed(app: &AppHandle, url: &Url) -> bool {

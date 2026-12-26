@@ -189,6 +189,11 @@ jobs:
             npx tauri build --bundles ${{ matrix.bundles }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
           fi
 
+      - name: Use the built app (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 8
+        run: python desktop/app/smoke_windows.py desktop/app/src-tauri/target/release/tradesetu.exe
+
       - name: Collect installers
         run: |
           version=$(python3 -c "import json; print(json.load(open('desktop/app/src-tauri/tauri.conf.json'))['version'])")
