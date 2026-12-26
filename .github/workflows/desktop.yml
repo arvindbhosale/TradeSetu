@@ -192,7 +192,9 @@ jobs:
       - name: Use the built app (Windows)
         if: runner.os == 'Windows'
         timeout-minutes: 8
-        run: python desktop/app/smoke_windows.py desktop/app/src-tauri/target/release/tradesetu.exe
+        run: |
+          pip install "pywinauto==0.6.9"
+          python desktop/app/smoke_windows.py desktop/app/src-tauri/target/release/tradesetu.exe
 
       - name: Collect installers
         run: |
