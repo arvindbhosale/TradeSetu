@@ -571,14 +571,54 @@ fn unique_download_path(dir: &Path, name: &str) -> PathBuf {
         .unwrap_or(candidate)
 }
 
+/// Saves a file the page downloads to the Downloads folder and shows it there.
+fn save_download(app: &AppHandle, event: DownloadEvent<'_>) -> bool {
+    match event {
+        DownloadEvent::Requested { destination, .. } => {
+            let name = destination
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "download".into());
+            if let Ok(dir) = app.path().download_dir() {
+                let target = unique_download_path(&dir, &name);
+                *destination = target.clone();
+                *app.state::<AppState>().last_download.lock().unwrap() = Some(target);
+            }
+        }
+        DownloadEvent::Finished { path, success, .. } => {
+            if success {
+                let saved = path.or_else(|| app.state::<AppState>().last_download.lock().unwrap().clone());
+                if let Some(p) = saved {
+                    let _ = reveal(app, p);
+                }
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
+/// Opens a desk page (the User manual, the chart window) in its own window. The window is built on another thread:
+/// this is called from inside the "new window" event, where building one on Windows fails or hangs.
 #[cfg(desktop)]
 fn open_desk_window(app: &AppHandle, url: Url) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = build_desk_window(&app, url.clone()) {
+            note_in_log(&app, &format!("Opening {} in a new window failed: {e}", url.path()));
+        }
+    });
+}
+
+#[cfg(desktop)]
+fn build_desk_window(app: &AppHandle, url: Url) -> tauri::Result<()> {
     static NEXT: AtomicU32 = AtomicU32::new(1);
     let label = format!("page-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let handle = app.clone();
     let popup = app.clone();
-    // The chart window (/charts, "Pop out" on the Charts tab) and any other desk page opened in a new window.
-    let _ = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
+    let dl = app.clone();
+    WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
         .title(app.package_info().name.clone())
         .inner_size(1280.0, 820.0)
         .min_inner_size(480.0, 360.0)
@@ -591,7 +631,9 @@ fn open_desk_window(app: &AppHandle, url: Url) {
             }
             NewWindowResponse::Deny
         })
-        .build();
+        .on_download(move |_webview, event| save_download(&dl, event))
+        .build()?;
+    Ok(())
 }
 
 fn navigation_allowed(app: &AppHandle, url: &Url) -> bool {
@@ -633,32 +675,7 @@ fn build_main_window(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(mobile)]
     let builder = builder.initialization_script(MOBILE_LINK_SCRIPT);
     builder
-        .on_download(move |_webview, event| {
-            match event {
-                DownloadEvent::Requested { destination, .. } => {
-                    let name = destination
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .filter(|n| !n.is_empty())
-                        .unwrap_or_else(|| "download".into());
-                    if let Ok(dir) = dl.path().download_dir() {
-                        let target = unique_download_path(&dir, &name);
-                        *destination = target.clone();
-                        *dl.state::<AppState>().last_download.lock().unwrap() = Some(target);
-                    }
-                }
-                DownloadEvent::Finished { path, success, .. } => {
-                    if success {
-                        let saved = path.or_else(|| dl.state::<AppState>().last_download.lock().unwrap().clone());
-                        if let Some(p) = saved {
-                            let _ = reveal(&dl, p);
-                        }
-                    }
-                }
-                _ => {}
-            }
-            true
-        })
+        .on_download(move |_webview, event| save_download(&dl, event))
         .build()?;
     Ok(())
 }
