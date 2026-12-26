@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime
 
 import pytest
@@ -9,7 +10,7 @@ import pytest
 from desk import market
 from desk.broker import OrderRejected
 from desk.kite import KiteError
-from desk.overnightbuy import OvernightBuy, check_rules, trading_days_between
+from desk.overnightbuy import OvernightBuy, check_rules, pick_expiry, trading_days_between
 
 
 class FakeDesk:
@@ -28,7 +29,7 @@ class FakeScalper:
     """A NIFTY chain: CE strikes above 26,000 and PE strikes below, priced by distance."""
 
     def __init__(self, expiries=("2026-12-08", "2026-12-15")):
-        self.desk, self.expiries, self.quotes = FakeDesk(), list(expiries), {}
+        self.desk, self.expiries, self.quotes, self.atm = FakeDesk(), list(expiries), {}, 26100
         self.prices = {"CE": {26100: 120.0, 26200: 80.0, 26250: 63.0, 26300: 48.0},
                        "PE": {25900: 110.0, 25800: 70.0, 25750: 58.0, 25700: 40.0}}
 
@@ -43,7 +44,7 @@ class FakeScalper:
                     row[kind.lower()] = {"key": f"NFO:{sym}", "exchange": "NFO", "tradingsymbol": sym, "strike": strike,
                                          "type": kind, "expiry": expiry, "lot_size": 65, "ltp": self.prices[kind][strike]}
             rows.append(row)
-        return {"expiry": expiry, "expiries": self.expiries, "spot": 26000.0, "spot_key": "NSE:NIFTY 50", "rows": rows}
+        return {"expiry": expiry, "expiries": self.expiries, "spot": 26000.0, "atm": self.atm, "spot_key": "NSE:NIFTY 50", "rows": rows}
 
     def quote(self, key):
         return self.quotes.get(key)
@@ -219,7 +220,7 @@ def test_carried_trade_survives_a_restart(tmp_path):
 
 def test_settings_are_checked(tmp_path):
     bot, _, _ = make(tmp_path)
-    for bad in ({"mode": "live"}, {"lots": 0}, {"lots": 1.5}, {"underlying": "BANKNIFTY"},
+    for bad in ({"mode": "live"}, {"lots": 0}, {"lots": 1.5}, {"underlying": "RELIANCE"},
                 {"rules": {"low": 70, "target_price": 62.5}}, {"rules": {"stop_pct": 100}}, {"rules": {"exit_at": "25:00"}}):
         with pytest.raises(ValueError):
             bot.set_settings(bad)
@@ -465,3 +466,216 @@ def test_daily_loss_limit_stops_new_live_buys(tmp_path):
     bot.step(at_s(clock, "2026-12-03 10:00:00"))
     assert not scalper.desk.orders and "daily loss limit" in bot.state["day"]["sides"]["CE"]["note"]
     assert "daily loss limit hit" in " ".join(scalper.desk.notes)
+
+
+# -- your own setup --------------------------------------------------------------------------------------------------
+def test_a_file_saved_before_the_own_setup_runs_as_it_did(tmp_path):
+    """Settings, today's marks and a carried trade written by the version before: same buys, same stoploss, same sale."""
+    old = {"settings": {"enabled": True, "lots": 2, "underlying": "NIFTY", "skip_vix_rise": True, "skip_before_expiry": True,
+                        "one_stop_a_day": False, "mode": "paper", "daily_loss_limit": 0.0, "max_above_trigger_pct": 10.0,
+                        "max_spread_pct": 5.0, "buffer_ticks": 2,
+                        "rules": {"target_price": 60.0, "low": 45.0, "high": 80.0, "rise_pct": 40.0, "stop_pct": 30.0,
+                                  "mark_at": "09:30", "exit_at": "09:45", "vix_rise_pct": 4.0}},
+           "day": {"date": "2026-12-04", "marked_at": "09:30", "stops": 0, "notes": [], "expiry": "2026-12-08", "sides": {
+               "PE": {"key": PE, "tradingsymbol": PE[4:], "exchange": "NFO", "strike": 25750, "lot_size": 65,
+                      "expiry": "2026-12-08", "price_at_mark": 58.0, "trigger": 81.2, "state": "waiting"}}},
+           "positions": [{"id": "old1", "mode": "paper", "side": "CE", "key": CE, "tradingsymbol": CE[4:], "exchange": "NFO",
+                          "expiry": "2026-12-08", "quantity": 65, "lots": 1, "lot_size": 65, "price_at_mark": 63.0,
+                          "trigger": 94.5, "day": "2026-12-03", "bought_at": "2026-12-03 11:00:00", "fill": 95.0,
+                          "stop": 47.5, "slippage": 0.5, "buy_charges": 25.0}], "closed": []}
+    (tmp_path / "overnightbuy.json").write_text(json.dumps(old))
+    clock = {}
+    scalper = FakeScalper()
+    bot = OvernightBuy(scalper, None, path=tmp_path / "overnightbuy.json", now=lambda: clock["now"])
+    rules = bot.settings()["rules"]
+    assert {k: rules[k] for k in old["settings"]["rules"]} == old["settings"]["rules"]
+    assert (rules["entry_by"], rules["pick_by"], rules["target_by"], rules["hold_days"]) == ("rise_pct", "price", "none", 1)
+    scalper.set(CE, 300.0)                                      # no target: a big rise is not sold early
+    scalper.set(PE, 80.0)
+    bot.step(at(clock, "2026-12-04 09:44"))
+    assert not scalper.desk.orders and bot.view()["positions"][0]["sell_on"] == "2026-12-04"
+    scalper.set(PE, 82.0)
+    bot.step(at(clock, "2026-12-04 09:45"))
+    sell, buy = scalper.desk.orders
+    assert sell["side"] == "SELL" and bot.state["closed"][0]["reason"] == "09:45 next-day exit"
+    assert buy["side"] == "BUY" and buy["quantity"] == 130
+    (p,) = bot.state["positions"]
+    assert p["stop"] == round(82.25 * 0.7, 2) and p["target"] is None and p["sell_on"] == "2026-12-07"
+
+
+def test_pick_expiry():
+    listed = ["2026-12-08", "2026-12-15", "2026-12-22", "2026-12-29", "2027-01-05", "2027-01-28"]
+    assert [pick_expiry(listed, "2026-12-03", k) for k in ("nearest", "next", "monthly", "next_monthly")] == [
+        "2026-12-08", "2026-12-15", "2026-12-29", "2027-01-28"]
+    assert [pick_expiry(listed, "2026-12-29", k) for k in ("nearest", "next", "monthly", "next_monthly")] == [
+        "2027-01-05", "2027-01-28", "2027-01-28", ""]
+    assert pick_expiry(["2026-12-08"], "2026-12-08", "nearest") == ""
+
+
+def test_strikes_from_the_index_calls_only_and_the_monthly_expiry(tmp_path):
+    bot, scalper, clock = make(tmp_path, expiries=("2026-12-08", "2026-12-15", "2026-12-29"))
+    bot.set_settings({"underlying": "BANKNIFTY", "sides": "CE", "rules": {"pick_by": "strike", "strike_steps": 1, "expiry": "monthly"}})
+    bot.step(clock["now"])
+    day = bot.state["day"]
+    assert day["expiry"] == "2026-12-29" and list(day["sides"]) == ["CE"] and day["sides"]["CE"]["strike"] == 26200
+    # A put one strike out of the money is one strike below; past the end of the list there is no price.
+    scalper.atm = 25900
+    bot.set_settings({"sides": "PE", "rules": {"expiry": "nearest"}})
+    assert bot.mark(clock["now"])["sides"]["PE"]["strike"] == 25800
+    bot.set_settings({"rules": {"strike_steps": 9}})
+    assert bot.mark(clock["now"])["sides"]["PE"]["state"] == "no_price"
+
+
+@pytest.mark.parametrize(("rules", "trigger", "not_yet", "reached"), [
+    ({"entry_by": "rise_points", "rise_points": 20}, 83.0, 82.9, 83.0),
+    ({"entry_by": "fall_pct", "fall_pct": 20}, 50.4, 50.5, 50.4),
+    ({"entry_by": "fall_points", "fall_points": 10}, 53.0, 53.1, 53.0),
+    ({"entry_by": "at_once"}, 63.0, None, 63.0)])
+def test_ways_to_buy(tmp_path, rules, trigger, not_yet, reached):
+    bot, scalper, clock = make(tmp_path)
+    bot.set_settings({"sides": "CE", "rules": rules})
+    bot.step(clock["now"])
+    assert bot.state["day"]["sides"]["CE"]["trigger"] == trigger and not bot.state["positions"]
+    if not_yet:
+        scalper.set(CE, not_yet)
+        bot.step(at(clock, "2026-12-03 10:00"))
+        assert not bot.state["positions"]
+    scalper.set(CE, reached)
+    bot.step(at(clock, "2026-12-03 10:01"))
+    assert bot.state["positions"][0]["fill"] == round(reached + 0.25, 2)
+
+
+def test_changing_the_buy_rule_after_the_marks_does_not_turn_a_waiting_buy_around(tmp_path):
+    bot, scalper, clock = make(tmp_path)
+    bot.step(clock["now"])
+    assert bot.view()["setup_changed"] is None
+    bot.set_settings({"rules": {"entry_by": "fall_pct"}})
+    scalper.set(CE, 63.0)                                       # below 94.5: a fall rule would buy here
+    bot.step(at(clock, "2026-12-03 10:00"))
+    assert not bot.state["positions"] and "next trading day" in bot.view()["setup_changed"]
+
+
+def test_points_stoploss_target_and_holding_for_days(tmp_path):
+    bot, scalper, clock = make(tmp_path, when="2026-12-09 09:20", expiries=("2026-12-15", "2026-12-22"))
+    bot.set_settings({"sides": "CE", "rules": {"stop_by": "points", "stop_points": 20, "target_by": "points",
+                                               "target_points": 40, "hold_days": 3}})
+    bot.step(clock["now"])
+    key = bot.state["day"]["sides"]["CE"]["key"]
+    scalper.set(key, 95.0)
+    bot.step(at(clock, "2026-12-09 10:00"))
+    (p,) = bot.state["positions"]
+    assert (p["fill"], p["stop"], p["target"], p["sell_on"]) == (95.25, 75.25, 135.25, "2026-12-14")
+    # The open trade keeps its plan when the setup changes.
+    bot.set_settings({"enabled": False, "rules": {"hold_days": 1, "exit_at": "10:30", "target_by": "none"}})
+    bot.step(at(clock, "2026-12-10 11:00"))
+    scalper.quotes[key] = {"ltp": 136.0, "bid": 120.0, "ask": 137.0}      # a stray trade: buyers do not pay the target
+    bot.step(at(clock, "2026-12-11 11:00"))
+    assert bot.state["positions"]
+    again = OvernightBuy(scalper, None, path=tmp_path / "overnightbuy.json", now=lambda: clock["now"])
+    bot.step(at(clock, "2026-12-14 09:25"))
+    assert bot.state["closed"][0]["reason"] == "09:25 exit, 3 trading days after buying"
+    scalper.set(key, 136.0)
+    again.step(at(clock, "2026-12-11 12:00"))
+    assert again.state["closed"][0]["reason"] == "Target" and again.state["closed"][0]["exit_price"] == 135.75
+
+
+def test_a_rupee_stoploss_bigger_than_the_price_still_leaves_one(tmp_path):
+    bot, scalper, clock = make(tmp_path)
+    bot.set_settings({"sides": "CE", "rules": {"stop_by": "points", "stop_points": 500}})
+    bot.step(clock["now"])
+    scalper.set(CE, 95.0)
+    bot.step(at(clock, "2026-12-03 10:00"))
+    assert bot.state["positions"][0]["stop"] == round(95.25 * 0.05, 2)
+
+
+def test_skips_weekday_vix_range_expiry_days_and_a_sale_after_expiry(tmp_path):
+    bot, _, clock = make(tmp_path)                              # Thursday, 3 trading days to expiry, VIX 12.2
+    for change, words in (({"weekdays": [0, 1]}, "Thursday"),
+                          ({"weekdays": [3], "rules": {"vix_low": 13}}, "outside your range"),
+                          ({"rules": {"vix_low": 0, "vix_high": 12}}, "outside your range"),
+                          ({"rules": {"vix_high": 0, "expiry_days": 3}}, "only 3 trading days"),
+                          ({"rules": {"expiry_days": 1, "hold_days": 4}}, "comes before the selling day")):
+        bot.set_settings(change)
+        assert words in bot.mark(clock["now"])["skip"]
+    bot.set_settings({"rules": {"hold_days": 3}})
+    assert "skip" not in bot.mark(clock["now"])
+
+
+def test_only_one_buy_a_day_and_last_buy_time(tmp_path):
+    bot, scalper, clock = make(tmp_path)
+    bot.set_settings({"one_buy_a_day": True, "rules": {"last_entry": "11:00"}})
+    bot.step(clock["now"])
+    scalper.set(CE, 95.0)
+    scalper.set(PE, 88.0)
+    bot.step(at(clock, "2026-12-03 11:01"))
+    assert not bot.state["positions"]
+    bot.step(at(clock, "2026-12-03 11:00"))
+    assert [p["side"] for p in bot.state["positions"]] == ["CE"]
+    assert "already bought" in bot.state["day"]["sides"]["PE"]["note"]
+
+
+def test_moving_the_marking_time_ahead_marks_again_only_before_a_buy(tmp_path):
+    bot, scalper, clock = make(tmp_path, when="2026-12-03 11:00")
+    bot.step(clock["now"])
+    assert bot.state["day"]["skip"].startswith("Missed")
+    bot.set_settings({"rules": {"mark_at": "11:30"}})
+    bot.step(at(clock, "2026-12-03 11:30"))
+    assert bot.state["day"]["marked_at"] == "11:30"
+    scalper.set(CE, 95.0)
+    bot.step(at(clock, "2026-12-03 11:40"))
+    bot.set_settings({"rules": {"mark_at": "14:00"}})
+    bot.step(at(clock, "2026-12-03 14:00"))
+    assert bot.state["day"]["marked_at"] == "11:30" and len(bot.state["positions"]) == 1
+
+
+def test_own_setup_is_checked(tmp_path):
+    bot, _, _ = make(tmp_path)
+    for bad in ({"sides": "XX"}, {"weekdays": []}, {"weekdays": [5]}, {"weekdays": [True]}, {"weekdays": 3},
+                {"rules": {"pick_by": "x"}}, {"rules": {"entry_by": ["at_once"]}}, {"rules": {"strike_steps": 1.5}},
+                {"rules": {"hold_days": 0}}, {"rules": {"hold_days": 6}}, {"rules": {"fall_pct": 100}},
+                {"rules": {"target_points": float("nan")}}, {"rules": {"stop_points": 0}}, {"rules": {"last_entry": "15:30"}},
+                {"rules": {"mark_at": "12:00", "last_entry": "11:00"}}, {"rules": {"vix_low": 20, "vix_high": 15}},
+                {"one_buy_a_day": True, "rules": {"entry_by": "at_once"}}):
+        with pytest.raises(ValueError):
+            bot.set_settings(bad)
+    view = bot.view()
+    assert view["original_setup"] and "SENSEX" in view["underlyings"]
+    bot.set_settings({"sides": "PE"})
+    assert not bot.view()["original_setup"]
+
+
+def test_live_target_deletes_the_gtt_before_it_sells(tmp_path):
+    bot, scalper, clock = make_live(tmp_path)
+    bot.set_settings({"one_buy_a_day": True, "rules": {"target_by": "pct", "target_pct": 20}})
+    scalper.set(CE, 95.0)
+    scalper.set(PE, 88.0)
+    bot.step(at_s(clock, "2026-12-03 10:00:00"))
+    assert len(scalper.desk.orders) == 1 and bot.state["day"]["sides"]["PE"]["state"] == "waiting"   # the call is working
+    scalper.desk.kite.fill("O1", average=95.0)
+    bot.step(at_s(clock, "2026-12-03 10:00:03"))
+    assert bot.state["positions"][0]["target"] == 114.0 and bot.state["day"]["sides"]["PE"]["state"] == "skipped"
+    scalper.quotes[CE] = {"ltp": 115.0, "bid": None, "ask": 116.0}
+    bot.step(at_s(clock, "2026-12-03 10:30:00"))
+    assert len(scalper.desk.orders) == 1 and scalper.desk.gtts["G1"]["status"] == "active"
+    scalper.set(CE, 115.0)
+    bot.step(at_s(clock, "2026-12-03 10:30:05"))
+    assert scalper.desk.gtts["G1"]["status"] == "deleted" and scalper.desk.orders[-1]["side"] == "SELL"
+    bot.step(at_s(clock, "2026-12-03 10:30:07"))
+    assert len(scalper.desk.orders) == 2                        # one sell only
+    scalper.desk.kite.fill("O2", average=114.7)
+    bot.step(at_s(clock, "2026-12-03 10:30:10"))
+    assert bot.state["closed"][0]["reason"] == "Target" and bot.state["closed"][0]["mode"] == "live"
+
+
+def test_live_target_when_the_stoploss_gtt_already_fired_follows_that_sell(tmp_path):
+    bot, scalper, clock = make_live(tmp_path)
+    bot.set_settings({"rules": {"target_by": "pct", "target_pct": 20}})
+    scalper.set(CE, 95.0)
+    bot.step(at_s(clock, "2026-12-03 10:00:00"))
+    scalper.desk.kite.fill("O1", average=95.0)
+    bot.step(at_s(clock, "2026-12-03 10:00:03"))
+    bot.step(at_s(clock, "2026-12-03 10:00:05"))               # the GTT was just checked: active
+    scalper.desk.gtts["G1"].update(status="triggered", order="GO1")
+    scalper.set(CE, 116.0)
+    bot.step(at_s(clock, "2026-12-03 10:00:08"))
+    assert len(scalper.desk.orders) == 1 and bot.state["positions"][0]["exit"]["id"] == "GO1"

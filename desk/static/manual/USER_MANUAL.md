@@ -74,7 +74,7 @@ The screenshots use sample data, not real prices.
    - [Close algo positions yourself](#close-algo-positions-yourself)
    - [Supervisor](#supervisor)
    - [Options & Futures algos](#options--futures-algos)
-   - [Overnight option buying (paper and live)](#overnight-option-buying-paper-and-live)
+   - [Overnight option buying (paper and live)](#overnight-option-buying-paper-and-live) ([backtest](#backtest-your-overnight-setup))
    - [Crypto algos on Delta Exchange India](#crypto-algos-on-delta-exchange-india)
 9. [Trade: orders, GTT, Kite](#9-trade-orders-gtt-kite)
    - [Pro Scalper: quick option trades from the index chart](#pro-scalper-quick-option-trades-from-the-index-chart)
@@ -145,7 +145,7 @@ A short list, in plain words, of what changed in the last few weeks. Each line l
 
 **Algos**
 
-- **Overnight option buying** (paper, and since 14 December live with real money): buys a NIFTY option after a 50% jump and sells it at 9:25 the next morning. *(tested on practice data only)* See [Overnight option buying](#overnight-option-buying-paper-and-live).
+- **Overnight option buying** (paper, and since 14 December live with real money): buys an index option on your own rule (index, strike, rise or fall, stoploss, target, selling day) and sells it on a later morning. *(tested on practice data only)* See [Overnight option buying](#overnight-option-buying-paper-and-live).
 - **Crypto algos on Delta Exchange India**, with Delta charts, a Delta backtest, a **Crypto options** page and a **Crypto P&L** page. See [Crypto algos](#crypto-algos-on-delta-exchange-india).
 - **Create an algo from every backtest**, including intraday index option buying on minute candles, and algos that trade **one chosen expiry** only. See [Create an algo from the result](#create-an-algo-from-the-result).
 - **Leg builder** on the Options & Futures algo form: Buy or Sell, Call or Put, strike and lots for each leg. See [Options & Futures algos](#options--futures-algos).
@@ -2354,21 +2354,54 @@ On for every option strategy algo, paper and live; untick **Breakeven alerts on 
 
 ### Overnight option buying (paper and live)
 
-**Algos → Overnight buying.** A fixed set of rules that buys a NIFTY option in the afternoon and sells it the next morning. It trades on the **paper** account, or with **real money** at Kite once you switch it to Live (see [Overnight buying with real money](#overnight-buying-with-real-money)). Paper trade it first.
+**Algos → Overnight buying.** Buys an index option on your own rule and sells it on a later morning. It trades on the **paper** account, or with **real money** at Kite once you switch it to Live (see [Overnight buying with real money](#overnight-buying-with-real-money)). Paper trade it first.
 
-1. **At 9:20** the desk marks the weekly call (CE) and put (PE) whose price is closest to **₹62.5**. A side priced outside ₹50 to ₹75 is not traded that day. On expiry day it uses next week's expiry.
-2. **Buy** a side when its price rises **50%** from the 9:20 price (₹60 → ₹90).
-3. **Stoploss** 50% below the buy price, watched the same day and the next morning.
-4. **Sell at 9:25 the next trading day**, whatever the price.
-5. Each side is bought at most once a day. After a stoploss the other side may still be bought; **Advanced → One stoploss a day** stops new buys after the first stoploss.
+The line above **Save** says your setup in words as you change it. What you can set:
 
-Two skips, both on by default: no trade on a day after India VIX rose more than 5%, and none on the day before expiry (the option loses about a third of its value overnight then). **Advanced** changes the price to look for, the lowest and highest price, the rise that buys, the stoploss, the VIX rise, the marking time and the selling time.
+| Part | Choices | Original setup |
+|---|---|---|
+| Index | NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, SENSEX | NIFTY |
+| Calls or puts | Both, calls only, puts only | Both |
+| Expiry | Nearest, the one after it, monthly, next monthly. Never an option that expires the same day | Nearest |
+| Choose the option at | 09:15 to 15:20 | 09:20 |
+| Choose by | **Option price**: closest to your price, inside your lowest and highest. **Strike**: at the money, up to 25 strikes out of or 10 in the money | Price ₹62.5, ₹50 to ₹75 |
+| Buy when the price | Rises by % or ₹, falls by % or ₹, or straight away | Rises 50% (₹60 → ₹90) |
+| Last buy at | Up to 15:29 | 15:29 |
+| Stoploss | % or ₹ below the buy price (never more than 95% below it) | 50% |
+| Target | None, or % or ₹ above the buy price | None |
+| Otherwise sell | 1 to 5 trading days after buying, 09:15 to 15:15 | Next trading day, 09:25 |
+| Buy on | Any weekdays | All |
+| Days to skip | Close to expiry; after a jump in India VIX; India VIX outside your range | 1 day left; VIX rose over 5% |
+| Limits | Only one buy a day; no new buys after a stoploss that day | Both off |
+
+How it runs:
+
+- Each side is bought at most once a day. The stoploss and the target are watched the same day and until the option is sold.
+- **An open trade keeps the stoploss, target and selling time it was bought with.** A change of the setup is for new buys. The **Open trades** table shows when each one is sold.
+- Once the day's options are chosen, their buy prices stay for that day. If you change the setup after that, the page says the new options start on the next trading day. Moving **Choose the option at** to a time still ahead, before anything was bought, chooses them again today.
+- The target counts when buyers pay it, not on one stray trade.
+- A buy whose option expires before the selling day is skipped.
+- **Back to the original setup** fills in the original rules; press **Save** to use them.
+- **Backtest this setup** runs what is in the form over past days (see below).
+- To hold **stock** options or option **strategies** overnight, or buy and sell futures, use the overnight schedule of F&O algos.
 
 - Paper buys fill at the sellers' price (ask) and sells at the buyers' price (bid). Each trade keeps the trigger price, the price seen when it was reached and the fill, so a month of paper trading shows the real slippage.
 - The position is carried overnight (NRML). The kill switch and the journal apply. Your **trade window** in Settings (09:30 to 15:00 by default) still limits its buys; the page warns when it does. Widen the window if you want buys until 15:29.
-- The desk must be running at 9:20, through the day and at 9:25 the next morning: a server always is; the desktop app must be open.
-- **What the research found.** On modelled option prices from February 2019 to December 2026 it made money every year, but the ten best trades made 44% of the profit, and a check on real 2026 option prices found a smaller profit than the model. Paper trade it for a month and compare before trusting it.
+- The desk must be running from the time the options are chosen until they are sold: a server always is; the desktop app must be open.
+- **What the research found, for the original setup only.** No other setup was tested, and the page says so when yours differs. On modelled option prices from February 2019 to December 2026 it made money every year, but the ten best trades made 44% of the profit, and a check on real 2026 option prices found a smaller profit than the model. The page's own backtest on real 1-minute NIFTY prices (2 January 2024 to 15 August 2026, 1 lot) made ₹74,383 on 214 trades. Five of those were sold at an estimated price; the other 209 made ₹49,170. It lost ₹36,792 in 2026, and without its five best trades it lost ₹55,138 in all. Paper trade it for a month and compare before trusting it.
 - **Price checks (paper and live).** When the buy price is reached, the buy waits while the sellers' price is more than **10%** above the buy price (a jump straight through it is not chased; it buys if the price comes back under that), or while the gap between buyers and sellers is wider than **5%** of the price. The **Today** table says why a buy is waiting. Both are under **Advanced**.
+
+#### Backtest your overnight setup
+
+Press **Backtest this setup** beside Save. It runs the setup in the form, saved or not, minute by minute with the same rules that trade it on paper and live.
+
+- **Real option prices.** For NIFTY (from 2021) and SENSEX (from 2024), download them once under **Option Simulator → History data**. They hold the nearest weekly expiry and about 10 strikes on each side of the index. Days this app recorded itself are used too, for any index.
+- **Days to test.** *Only with stored option prices* buys on real prices alone. *All days* also estimates missing prices from the index and India VIX; it needs a Kite login for past index candles. An estimate can be well off for cheap options.
+- A trade sold after its option left the stored strikes is sold at an estimate. The **Prices** table keeps those trades apart.
+- With stored prices only, buys on expiry day are mostly not tested: they use next week's expiry, which the download does not hold.
+- **Slippage** is taken off every buy and sell, because past prices have no buyers' and sellers' prices. The largest buyer-seller gap rule is not tested for the same reason.
+- Each minute has one price, so a stoploss or buy price touched only inside a minute is missed. Charges and lot size are today's.
+- Look at **Without the 5 best** and at each **Year** before trusting the total: buying cheap options often makes all its money in a few trades. Trying many setups until one looks good finds luck, not an edge.
 
 #### Overnight buying with real money
 
@@ -2384,13 +2417,13 @@ What it does with real money:
 
 1. **Buy.** A LIMIT order at the sellers' price plus 2 ticks (₹0.10), never above 10% over the buy price. It needs real buyers and sellers in the order book: no last-traded-price guesses. If it has not filled in 15 seconds it is moved once to the new sellers' price, then cancelled. A part fill is kept as the trade. A cancelled buy is not tried again that day for that side.
 2. **Stoploss at Kite.** As soon as the buy fills, a **GTT stoploss** is placed at Kite: it triggers at the stoploss and sends a sell 5% below it (so a fast fall still fills). The GTT stays at Kite overnight, so the trade is protected when this app is closed, the computer is off or you are not logged in. While the GTT is active the app does not sell on the stoploss itself. When the GTT fires, the app follows its sell order to the fill and records the real price. If the GTT cannot be placed you get an alert and the app watches the stoploss only while it runs: place a stoploss at Kite yourself before closing the app.
-3. **Sell at 9:25 next day** (and when you press **Exit**). The app first deletes the GTT (so there is never a second sell), then sends a LIMIT sell at the buyers' price minus 2 ticks. Not filled in 10 seconds: moved 2 ticks lower, again and again, with an alert after 5 moves. If the GTT cannot be deleted, no sell is sent and it tries again.
-4. **Daily loss limit.** Live trades closed today plus open live trades valued at the buyers' price. When that loss reaches your limit, no new live buy is made that day; open trades keep their GTT stoploss and their 9:25 sell.
+3. **Sell** at your selling time (9:25 next day in the original setup), at your target, and when you press **Exit**. Kite holds only the stoploss: **the target works only while the app runs**. The app first deletes the GTT (so there is never a second sell), then sends a LIMIT sell at the buyers' price minus 2 ticks. Not filled in 10 seconds: moved 2 ticks lower, again and again, with an alert after 5 moves. If the GTT cannot be deleted, no sell is sent and it tries again.
+4. **Daily loss limit.** Live trades closed today plus open live trades valued at the buyers' price. When that loss reaches your limit, no new live buy is made that day; open trades keep their GTT stoploss and their selling time.
 
 Things to know before using real money:
 
 - One NIFTY lot (65) of a ₹90 option is about ₹5,850, plus charges. Your **Max order value** and **Max orders per day** in Settings apply. The kill switch stops new buys, not the sells.
-- Kite must be logged in at **9:20** (to mark the options), through the day (to buy) and at **9:25** next morning (to sell). The GTT protects the stoploss without a login; the 9:25 sell does not happen without one, and is made as soon as you log in.
+- Kite must be logged in when the options are chosen, through the day (to buy) and at the selling time. The GTT protects the stoploss without a login; the sell does not happen without one, and is made as soon as you log in.
 - A price that opens below the stoploss is sold by the GTT near the opening price, which can be far below the stoploss. A GTT sell that does not fill at its limit stays open at Kite: check Kite's order book when you get a "GTT stoploss fired" alert.
 - Alerts and Telegram say **(LIVE)** for every real buy and sell. **Results** shows paper and live trades separately; the **Mode** column marks each trade.
 - Tested only against a simulated Kite, not yet with real orders: start with 1 lot.
@@ -2672,7 +2705,7 @@ The rating is a language model's opinion. It can be wrong, and two runs can disa
 | Pro Scalper: "Set your daily loss limit … before arming live" | Pro Scalper → **Settings** → **Daily loss limit (₹)**, Save, then arm again. |
 | Pro Scalper: "Live trading needs Kite's live price stream" | Save your own Kite Connect key and secret in Settings and log in to Kite today. Paper works without the stream. |
 | "Opening a short position (writing an option or selling a future) is done only by an armed F&O algo" | The Trade ticket and option chain never sell what you do not hold. Use an F&O algo, or Pro Scalper for an intraday sale. |
-| Overnight option buying bought nothing | Check the warning on its page: the Settings trade window (09:30 to 15:00 by default) refuses buys outside it, and the VIX and day-before-expiry skips may have applied. |
+| Overnight option buying bought nothing | Check the warning on its page: the Settings trade window (09:30 to 15:00 by default) refuses buys outside it, and the weekday, VIX and close-to-expiry skips may have applied. |
 | The risk disclaimer shows again | Its text has changed since you last accepted it. Read it and accept again. |
 | Anything looks wrong and you are unsure | Turn on the **Kill switch**, then check your positions in Kite itself. |
 

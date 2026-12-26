@@ -2761,6 +2761,51 @@
     $("#ob-live-problems").hidden = !(live && problems.length);
   }
   let obLast = null;
+  const OB_RULE_NUMBERS = ["target_price", "low", "high", "rise_pct", "rise_points", "fall_pct", "fall_points", "stop_pct",
+    "stop_points", "target_pct", "target_points", "expiry_days", "vix_rise_pct", "vix_low", "vix_high", "strike_steps", "hold_days"];
+  const OB_RULE_WORDS = ["mark_at", "exit_at", "last_entry", "pick_by", "expiry", "entry_by", "stop_by", "target_by"];
+  const OB_CHECKS = ["skip_vix_rise", "skip_before_expiry", "one_stop_a_day", "one_buy_a_day"];
+  const obStrike = (n) => (n === 0 ? "At the money (ATM)" : `${Math.abs(n)} ${n > 0 ? "out of" : "in"} the money`);
+  $("#form-overnight").strike_steps.replaceChildren(...Array.from({ length: 36 }, (_, i) => i - 10).map((n) => h("option", { value: String(n), text: obStrike(n) })));
+  $("#form-overnight").strike_steps.value = "0";
+  function overnightSetup() {
+    const form = $("#form-overnight"), rules = {};
+    OB_RULE_NUMBERS.forEach((k) => { rules[k] = Number(form[k].value); });
+    OB_RULE_WORDS.forEach((k) => { rules[k] = form[k].value; });
+    const out = { underlying: form.underlying.value, sides: form.sides.value, rules,
+      weekdays: $$("#ob-days input:checked").map((x) => Number(x.value)) };
+    OB_CHECKS.forEach((k) => { out[k] = form[k].checked; });
+    return out;
+  }
+  function fillOvernight(s) {
+    const form = $("#form-overnight");
+    form.underlying.value = s.underlying; form.sides.value = s.sides;
+    OB_CHECKS.forEach((k) => { form[k].checked = s[k]; });
+    [...OB_RULE_NUMBERS, ...OB_RULE_WORDS].forEach((k) => { form[k].value = s.rules[k]; });
+    $$("#ob-days input").forEach((x) => { x.checked = s.weekdays.includes(Number(x.value)); });
+    overnightWords();
+  }
+  function overnightWords() {
+    const form = $("#form-overnight"), s = overnightSetup(), r = s.rules;
+    const show = { price: r.pick_by === "price", strike: r.pick_by === "strike", rise_pct: r.entry_by === "rise_pct",
+      rise_points: r.entry_by === "rise_points", fall_pct: r.entry_by === "fall_pct", fall_points: r.entry_by === "fall_points",
+      "stop-pct": r.stop_by === "pct", "stop-points": r.stop_by === "points", "target-pct": r.target_by === "pct",
+      "target-points": r.target_by === "points", "expiry-days": s.skip_before_expiry, "vix-rise": s.skip_vix_rise };
+    // A hidden box is not sent through the browser's own checks, so it cannot block Save unseen.
+    form.querySelectorAll("[data-ob]").forEach((x) => { x.hidden = !show[x.dataset.ob]; x.querySelector("input, select").disabled = x.hidden; });
+    const what = s.sides === "both" ? "a call and a put" : s.sides === "CE" ? "a call" : "a put";
+    const expiry = { nearest: "nearest expiry", next: "expiry after the nearest", monthly: "monthly expiry", next_monthly: "next monthly expiry" }[r.expiry];
+    const pick = r.pick_by === "price" ? `priced closest to ₹${r.target_price} (between ₹${r.low} and ₹${r.high})` : r.strike_steps === 0 ? "at the money" : `${Math.abs(r.strike_steps)} strike${Math.abs(r.strike_steps) === 1 ? "" : "s"} ${r.strike_steps > 0 ? "out of" : "in"} the money`;
+    const buy = { rise_pct: `buy when it rises ${r.rise_pct}%`, rise_points: `buy when it rises ₹${r.rise_points}`,
+      fall_pct: `buy when it falls ${r.fall_pct}%`, fall_points: `buy when it falls ₹${r.fall_points}`, at_once: "buy straight away" }[r.entry_by];
+    const stop = r.stop_by === "pct" ? `${r.stop_pct}%` : `₹${r.stop_points}`;
+    const target = r.target_by === "none" ? "no target" : `target ${r.target_by === "pct" ? `${r.target_pct}%` : `₹${r.target_points}`} above it`;
+    const day = r.hold_days === 1 ? "the next trading day" : `${r.hold_days} trading days later`;
+    $("#ob-words").textContent = `Your setup: at ${r.mark_at} choose ${what} on ${s.underlying} (${expiry}), ${pick}; ${buy}, until ${r.last_entry}. Stoploss ${stop} below the buy price, ${target}. Otherwise sell at ${r.exit_at}, ${day}.`;
+    const base = obLast && obLast.defaults;
+    $("#ob-untested").hidden = !base || (["underlying", "sides", "weekdays", ...OB_CHECKS].every((k) => String(s[k]) === String(base[k]))
+      && Object.keys(base.rules).every((k) => String(r[k]) === String(base.rules[k])));
+  }
   async function refreshOvernight(fill = true) {
     let d;
     try { d = await api("/overnight-buy"); } catch (err) { showError("#ob-error", err); return; }
@@ -2776,10 +2821,12 @@
     if (fill) {
       form.mode.value = d.mode; form.phrase.value = ""; form.daily_loss_limit.value = s.daily_loss_limit;
       ["max_above_trigger_pct", "max_spread_pct", "buffer_ticks"].forEach((k) => { form[k].value = s[k]; });
-      form.enabled.checked = s.enabled; form.lots.value = s.lots; form.skip_vix_rise.checked = s.skip_vix_rise;
-      form.skip_before_expiry.checked = s.skip_before_expiry; form.one_stop_a_day.checked = s.one_stop_a_day;
-      ["target_price", "low", "high", "rise_pct", "stop_pct", "vix_rise_pct", "mark_at", "exit_at"].forEach((k) => { form[k].value = r[k]; });
+      form.enabled.checked = s.enabled; form.lots.value = s.lots;
+      form.underlying.replaceChildren(...d.underlyings.map((n) => h("option", { value: n, text: n })));
+      fillOvernight(s);
+      overnightHistory();
     }
+    $("#ob-changed").textContent = d.setup_changed || ""; $("#ob-changed").hidden = !d.setup_changed;
     const day = d.day || {};
     if (day.date !== d.today) {
       $("#ob-today").replaceChildren(h("p", { class: "hint", text: s.enabled ? `Nothing marked yet today. The options are marked at ${r.mark_at} on a trading day.` : "Switched off." }));
@@ -2789,7 +2836,7 @@
       $("#ob-today").replaceChildren(...lines.map((t) => h("p", { class: "hint", text: t })), table([
         { label: "Side", get: (x) => (x.kind === "CE" ? "Call" : "Put") },
         { label: "Option", get: (x) => x.tradingsymbol },
-        { label: `Price at ${r.mark_at}`, num: true, get: (x) => (x.price_at_mark != null ? inr2.format(x.price_at_mark) : null) },
+        { label: `Price at ${day.marked_at || r.mark_at}`, num: true, get: (x) => (x.price_at_mark != null ? inr2.format(x.price_at_mark) : null) },
         { label: "Buy at", num: true, get: (x) => (x.trigger != null ? inr2.format(x.trigger) : null) },
         { label: "State", get: (x) => x.note || OB_STATES[x.state] || x.state }], sides, "No options marked."));
     }
@@ -2800,6 +2847,8 @@
       { label: "Bought", get: (p) => p.bought_at },
       { label: "Buy price", num: true, get: (p) => inr2.format(p.fill) },
       { label: "Stoploss", num: true, get: (p) => inr2.format(p.stop) },
+      { label: "Target", num: true, get: (p) => (p.target ? inr2.format(p.target) : null) },
+      { label: "Sells", get: (p) => `${p.sell_on} ${p.exit_at}` },
       { label: "At broker", get: (p) => (p.mode !== "live" ? "" : p.selling ? "Selling…" : p.gtt ? `GTT ${p.gtt}` : (p.gtt_note || "No GTT: the desk watches the stoploss")) },
       { label: "Now", num: true, get: (p) => (p.ltp != null ? inr2.format(p.ltp) : null) },
       { label: "P&L ₹", num: true, get: (p) => (p.pnl != null ? inr.format(p.pnl) : null), tone: (p) => tone(p.pnl) },
@@ -2831,12 +2880,8 @@
     const form = event.target, button = form.querySelector("button[type=submit]");
     busy(button, true, "Saving…");
     try {
-      const rules = {};
-      ["target_price", "low", "high", "rise_pct", "stop_pct", "vix_rise_pct"].forEach((k) => { rules[k] = Number(form[k].value); });
-      rules.mark_at = form.mark_at.value; rules.exit_at = form.exit_at.value;
-      await api("/overnight-buy", { method: "PUT", body: { enabled: form.enabled.checked, lots: Number(form.lots.value),
-        skip_vix_rise: form.skip_vix_rise.checked, skip_before_expiry: form.skip_before_expiry.checked,
-        one_stop_a_day: form.one_stop_a_day.checked, rules, mode: form.mode.value, phrase: form.phrase.value,
+      await api("/overnight-buy", { method: "PUT", body: { ...overnightSetup(), enabled: form.enabled.checked,
+        lots: Number(form.lots.value), mode: form.mode.value, phrase: form.phrase.value,
         daily_loss_limit: Number(form.daily_loss_limit.value || 0),
         max_above_trigger_pct: Number(form.max_above_trigger_pct.value), max_spread_pct: Number(form.max_spread_pct.value),
         buffer_ticks: Number(form.buffer_ticks.value) } });
@@ -2844,6 +2889,90 @@
     } catch (err) { showError("#ob-error", err); }
     busy(button, false);
   });
+  // The backtest of the setup in the form: desk/overnightbacktest.py
+  let obJob = null, obDates = null;
+  function overnightHistory() {
+    const form = $("#form-ob-bt"), name = $("#form-overnight").underlying.value, held = obLast && obLast.history && obLast.history[name];
+    if (!name || !obLast || obDates === name) return;
+    obDates = name;
+    const back = new Date(`${obLast.today}T12:00:00Z`);
+    form.end.max = obLast.today;
+    form.stored_only.value = held ? "yes" : "no";
+    form.end.value = held ? held.last : obLast.today;
+    if (held && new Date(`${held.last}T12:00:00Z`) < back) back.setTime(new Date(`${held.last}T12:00:00Z`).getTime());
+    back.setUTCFullYear(back.getUTCFullYear() - 1);
+    const year = back.toISOString().slice(0, 10);
+    form.start.value = held && held.first > year ? held.first : year;
+    $("#ob-bt-stored").textContent = held ? `Stored ${name} option prices: ${held.days} days, ${held.first} to ${held.last}.`
+      : name === "NIFTY" || name === "SENSEX" ? `No ${name} option prices are stored. Download real ones first (Option Simulator → History data); without them every price is an estimate.`
+      : `No past ${name} option prices can be downloaded, so every price is an estimate, except on days this app recorded itself.`;
+  }
+  function renderOvernightBacktest(r, jobId) {
+    const rs = (v) => (v == null ? "–" : `${v < 0 ? "−" : ""}₹${inr.format(Math.abs(v))}`);
+    const tile = (label, value, cls) => h("div", { class: "tile" }, h("div", { class: "k", text: label }), h("div", { class: "v " + (cls || ""), text: value }));
+    const s = r.summary, c = r.counts;
+    const split = (title, rows) => h("div", { class: "scroll" }, table([
+      { label: title, get: (g) => g.name }, { label: "Trades", num: true, get: (g) => g.trades },
+      { label: "Won", num: true, get: (g) => (g.win_rate == null ? null : `${g.win_rate}%`) },
+      { label: "Average ₹", num: true, get: (g) => (g.average == null ? null : inr.format(g.average)), tone: (g) => tone(g.average) },
+      { label: "Net ₹", num: true, get: (g) => inr.format(g.net), tone: (g) => tone(g.net) }], rows, ""));
+    const days = [[c.days, "days tested"], [c.no_stored_prices, "days without stored prices"], [c.no_index_prices, "days without index prices"],
+      [c.not_marked, "days the options could not be chosen"], [c.skipped_weekday, "skipped by weekday"], [c.skipped_expiry, "skipped close to expiry"],
+      [c.skipped_vix, "skipped by India VIX"], [c.out_of_range, "calls or puts out of your price range"], [c.never_reached, "never reached the buy price"],
+      [c.jumped_past, "jumped past the buy price"], [r.still_open, "still open at the end"]].filter(([n]) => n).map(([n, t]) => `${n} ${t}`).join(" · ");
+    const csv = h("button", { type: "button", text: "Download trades (CSV)", onclick: async (e) => {
+      busy(e.target, true, "Preparing…");
+      try { await download(`/overnight-buy/backtest/${jobId}.csv`, "overnight-buying-backtest.csv"); showError("#ob-bt-error", null); }
+      catch (err) { showError("#ob-bt-error", err); }
+      busy(e.target, false);
+    } });
+    $("#ob-bt-result").replaceChildren(...[
+      h("p", { class: "hint", text: `${r.settings.underlying}, ${r.start} to ${r.end}, ${r.settings.lots} ${r.settings.lots === 1 ? "lot" : "lots"} of ${r.lot_size}. After charges at today's rates and ${r.slippage_pct}% slippage on each buy and sell.${r.stopped ? " Stopped early." : ""}` }),
+      s.trades ? h("div", { class: "tiles" }, tile("Net P&L", rs(s.net), tone(s.net)), tile("Trades", String(s.trades)), tile("Won", `${s.win_rate}%`),
+        tile("Average trade", rs(s.average), tone(s.average)), tile("Average win", rs(s.average_win)), tile("Average loss", rs(s.average_loss)),
+        tile("Worst fall", rs(-s.drawdown), s.drawdown ? "neg" : ""), tile("Longest losing run", String(s.losing_streak)),
+        tile("Without the 5 best", rs(s.without_best_5), tone(s.without_best_5)), tile("Most money in one trade", rs(r.most_used))) : h("p", { class: "hint", text: "No trades." }),
+      r.notes.length ? h("div", { class: "warnbox" }, r.notes.map((t) => h("div", { text: t }))) : null,
+      equitySvg(r.equity),
+      h("p", { class: "hint", text: days }),
+      s.trades ? split("Prices", [{ name: "All stored", ...r.stored }, { name: "Some estimated", ...r.estimated }].filter((g) => g.trades)) : null,
+      s.trades ? split("Year", r.by_year) : null, s.trades ? split("Side", r.by_side) : null, s.trades ? split("Sold by", r.by_exit) : null,
+      s.trades ? split("Bought on", r.by_weekday) : null,
+      s.trades ? h("details", { class: "advanced" }, h("summary", { text: `All ${s.trades} trades` }), h("div", { class: "scroll" }, table([
+        { label: "Bought", get: (t) => t.bought_at.slice(0, 16) }, { label: "Option", get: (t) => t.tradingsymbol },
+        { label: "Price when chosen", num: true, get: (t) => inr2.format(t.price_at_mark) }, { label: "Bought at", num: true, get: (t) => inr2.format(t.fill) },
+        { label: "Sold", get: (t) => t.sold_at.slice(0, 16) }, { label: "Sold at", num: true, get: (t) => inr2.format(t.exit_price) },
+        { label: "Why", get: (t) => t.why }, { label: "Prices", get: (t) => (t.stored ? "Stored" : "Estimated") },
+        { label: "Net ₹", num: true, get: (t) => inr.format(t.net), tone: (t) => tone(t.net) }], r.trades, "")), csv) : null].filter(Boolean));
+  }
+  async function runOvernightBacktest() {
+    const form = $("#form-ob-bt"), setup = $("#form-overnight"), button = form.querySelector("button[type=submit]"), bar = $("#ob-bt-progress");
+    if (obJob || !setup.reportValidity() || !form.reportValidity()) return;
+    showError("#ob-bt-error", null); $("#ob-bt-result").replaceChildren();
+    busy(button, true, "Running…"); $("#ob-backtest").disabled = true; $("#ob-bt-stop").disabled = false;
+    try {
+      const { job } = await api("/overnight-buy/backtest", { method: "POST", body: { start: form.start.value, end: form.end.value,
+        slippage_pct: Number(form.slippage_pct.value), stored_only: form.stored_only.value === "yes",
+        setup: { ...overnightSetup(), lots: Number(setup.lots.value), max_above_trigger_pct: Number(setup.max_above_trigger_pct.value) } } });
+      obJob = job.id; bar.removeAttribute("value"); bar.hidden = false; $("#ob-bt-stop").hidden = false;
+      for (let fails = 0; ;) {
+        await new Promise((done) => setTimeout(done, 1000));
+        let now;
+        try { now = await api(`/jobs/${job.id}`); fails = 0; } catch (err) { if (++fails > 5) throw err; continue; }
+        if (now.progress) { bar.max = now.progress.total || 1; bar.value = now.progress.done; }
+        if (now.status === "error") throw new Error((now.error || "The backtest failed.").replace(/^ValueError: /, ""));
+        if (now.status === "done") { renderOvernightBacktest(now.result, job.id); break; }
+      }
+    } catch (err) { showError("#ob-bt-error", err); }
+    obJob = null; bar.hidden = true; $("#ob-bt-stop").hidden = true; $("#ob-backtest").disabled = false; busy(button, false);
+  }
+  $("#form-ob-bt").addEventListener("submit", (event) => { event.preventDefault(); runOvernightBacktest(); });
+  $("#ob-backtest").addEventListener("click", () => { $("#ob-bt-panel").scrollIntoView({ behavior: "smooth" }); runOvernightBacktest(); });
+  $("#ob-bt-stop").addEventListener("click", async (event) => { if (obJob) { event.target.disabled = true; try { await api(`/jobs/${obJob}/stop`, { method: "POST" }); } catch (err) { /* it finishes anyway */ } } });
+  $("#form-overnight").underlying.addEventListener("change", overnightHistory);
+  $("#form-overnight").addEventListener("input", overnightWords);
+  $("#form-overnight").addEventListener("change", overnightWords);
+  $("#ob-reset").addEventListener("click", () => { if (obLast) { fillOvernight(obLast.defaults); overnightHistory(); } });
   $("#form-overnight").mode.addEventListener("change", () => overnightLiveUi(obLast));
   $("#form-overnight").daily_loss_limit.addEventListener("input", () => overnightLiveUi(obLast));
   setInterval(() => { if (!$("#algo-overnight").hidden && !$("#tab-algos").hidden && !document.hidden) refreshOvernight(false); }, 10000);
