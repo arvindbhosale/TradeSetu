@@ -749,7 +749,9 @@ pub fn run() {
             }
         });
     let app = builder
-        .plugin(tauri_plugin_opener::init())
+        // Left on, the plugin takes over every target="_blank" click and asks for a permission the desk's pages do not
+        // have, so the click does nothing. on_new_window and navigation_allowed handle those links.
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .manage(AppState::default())
         .invoke_handler(invoke_handler())
         .setup(|app| {

@@ -65,9 +65,8 @@ def wait_for(what: str, check, seconds: float):
 def main(exe: str) -> None:
     global PID
     home = Path(tempfile.mkdtemp())
-    for folder in (home, home / "desk"):        # the first-start question is not what is tested here
-        folder.mkdir(exist_ok=True)
-        (folder / "disclaimer.json").write_text(json.dumps({"version": disclaimer.VERSION}), encoding="utf-8")
+    # The first-start question is not what is tested here.
+    (home / "disclaimer.json").write_text(json.dumps({"version": disclaimer.VERSION}), encoding="utf-8")
     downloads = Path.home() / "Downloads"
     before = set(downloads.glob("trading-notes*.pdf"))
     app = subprocess.Popen([exe], env={**os.environ, "TRADESETU_HOME": str(home), "BHARAT_DESK_HOME": str(home)})
