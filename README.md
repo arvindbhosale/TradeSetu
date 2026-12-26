@@ -178,7 +178,7 @@ Differences to know:
 
 ## Setup guide
 
-**Easiest: the desktop app.** Download the installer for macOS, Windows or Linux from [Releases](https://github.com/arvindbhosale/TradeSetu/releases) (tags `desktop-v…`). No Python needed, and it tells you when a new version is out. There is also an Android app, which needs a desk running on your own server. See [desktop/README.md](desktop/README.md).
+**Easiest: the desktop app.** Download the installer for Windows, Linux or an Intel Mac from [Releases](https://github.com/arvindbhosale/TradeSetu/releases) (tags `desktop-v…`). No Python needed, and it tells you when a new version is out. On a Mac with an Apple chip, run from source as below. There is also an Android app, which needs a desk running on your own server. See [desktop/README.md](desktop/README.md).
 
 To run from source you need **Python 3.11 or later** and **Git**. For live orders you also need an account and API app with one of the [supported brokers](#supported-brokers), for example a **Zerodha account** with a [Kite Connect](https://developers.kite.trade) app (paid). Paper trading, charts and backtests work without a broker.
 

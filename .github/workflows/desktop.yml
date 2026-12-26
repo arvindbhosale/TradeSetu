@@ -1,8 +1,9 @@
 name: Desktop app
 
 # Builds the native app (Tauri window + the desk backend frozen with
-# PyInstaller) for macOS (Apple Silicon and Intel), Windows and Linux, plus an
-# Android APK that opens a hosted desk.
+# PyInstaller) for macOS (Intel), Windows and Linux, plus an Android APK that
+# opens a hosted desk. There is no Apple Silicon build: GitHub's arm64 macOS
+# runners were often unavailable, and one missing build blocks the release.
 #
 # Merging to main never publishes. Pull requests that touch the app build the
 # installers as workflow artifacts only. A release is published only when you
@@ -99,13 +100,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macOS Apple Silicon
-            os: macos-15
-            # app: the .app.tar.gz that installed Macs update from
-            bundles: app,dmg
-            slug: macOS-AppleSilicon
           - name: macOS Intel
             os: macos-15-intel
+            # app: the .app.tar.gz that installed Macs update from
             bundles: app,dmg
             slug: macOS-Intel
           - name: Windows
@@ -345,11 +342,11 @@ jobs:
                   return {"signature": f.read().strip(), "url": f"{base}/{os.path.basename(path)}"}
           wanted = {
               # {os}-{arch}-{installer}: an app updates only from the kind it was installed with.
-              "darwin-aarch64-app": "*macOS-AppleSilicon.app.tar.gz.sig",
               "darwin-x86_64-app": "*macOS-Intel.app.tar.gz.sig",
               "windows-x86_64-nsis": "*Windows-x64-Setup.exe.sig",
               "windows-x86_64-msi": "*Windows-x64.msi.sig",
               # AppImage only: a .deb install finds no entry and is told to download the new version.
+              # So is an Apple Silicon app from 0.8.2 or earlier, the last releases that had one.
               "linux-x86_64-appimage": "*Linux-x86_64.AppImage.sig",
           }
           platforms = {key: e for key, pattern in wanted.items() if (e := entry(pattern))}
@@ -359,7 +356,6 @@ jobs:
                     "TAURI_SIGNING_PRIVATE_KEY (see desktop/README.md, App updates) and run the release again.")
               sys.exit(1)
           # Plain fallbacks for installs whose kind is not recorded in the app.
-          platforms["darwin-aarch64"] = platforms["darwin-aarch64-app"]
           platforms["darwin-x86_64"] = platforms["darwin-x86_64-app"]
           platforms["windows-x86_64"] = platforms["windows-x86_64-nsis"]
           notes = os.environ.get("NOTES", "").replace("\\n", "\n").strip()
@@ -389,7 +385,6 @@ jobs:
 
           | Computer | Installer |
           |---|---|
-          | Mac with Apple chip (M1 to M4) | $(link '*macOS-AppleSilicon.dmg') |
           | Mac with Intel chip | $(link '*macOS-Intel.dmg') |
           | Windows 10 / 11 (installer, recommended) | $(link '*Windows-x64-Setup.exe') |
           | Windows 10 / 11 (MSI, for managed PCs) | $(link '*Windows-x64.msi') |
@@ -410,7 +405,7 @@ jobs:
 
           ## Updates
 
-          Installed apps (from 0.9.0 on) find this version by themselves: Windows Setup.exe and MSI, Mac and AppImage install it from the update box or Desk menu > Check for updates. A .deb install and the Android app show that a new version is out; install it from the table above. Your settings, keys, paper book and algos stay as they are.
+          Installed apps (from 0.9.0 on) find this version by themselves: Windows Setup.exe and MSI, Intel Mac and AppImage install it from the update box or Desk menu > Check for updates. A .deb install and the Android app show that a new version is out; install it from the table above. There is no new build for Macs with an Apple chip after 0.8.2. Your settings, keys, paper book and algos stay as they are.
 
           ## How it runs
 

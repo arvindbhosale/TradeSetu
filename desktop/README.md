@@ -1,6 +1,6 @@
 # Desktop and Android app
 
-A native window (Tauri) with the desk backend frozen by PyInstaller inside it. Installers for macOS (Apple Silicon and Intel), Windows and Linux are built by [`.github/workflows/desktop.yml`](../.github/workflows/desktop.yml) and published as GitHub releases tagged `desktop-v<version>`.
+A native window (Tauri) with the desk backend frozen by PyInstaller inside it. Installers for macOS (Intel), Windows and Linux are built by [`.github/workflows/desktop.yml`](../.github/workflows/desktop.yml) and published as GitHub releases tagged `desktop-v<version>`. Apple Silicon Macs have no build after 0.8.2, because GitHub's arm64 macOS runners were often unavailable and held up every release; on those, [build locally](#build-locally) or run from source.
 
 ## How it works
 
@@ -47,7 +47,7 @@ Pushing a tag `desktop-v<version>` does the same. The version you type is stampe
 Installed apps update only to releases you publish (above); merging to main never reaches them.
 
 - **Desktop**: about 10 seconds after start, and from **Desk menu > Check for updates…**, the app reads `latest.json` from the fixed release `desktop-updates`. The release workflow rewrites that file each time it publishes. When a newer version is listed, the app asks: **Update now** (download, check the signature, stop the desk backend, install, reopen), **When I close the app** (download now, install on close), or **Later**. **Connection settings > Updates** turns the check at start off, switches to "Install when I close the app", checks now, and skips a version. During market hours (weekdays 09:00 to 15:40 IST) the box warns that a restart pauses algos for about 30 seconds.
-- What updates itself: Windows Setup.exe and MSI, macOS, Linux AppImage. A `.deb` install is told to download the new version.
+- What updates itself: Windows Setup.exe and MSI, macOS (Intel), Linux AppImage. A `.deb` install, or an Apple Silicon app from 0.8.2 or earlier, is told to download the new version.
 - Your data stays: settings, keys, paper book and algos are in `~/.tradingagents/desk`, the connection choice in the app's config folder, both outside the install. The bundled backend is replaced with the app.
 - **Android**: an APK from outside the Play Store cannot replace itself. On start the phone app checks GitHub for a newer `desktop-v…` release with an APK and shows **Download**; the browser downloads it and Android asks to install. This needs the fixed signing key above, otherwise Android refuses to install over the old app. The desk inside the phone app comes from your server, so it is already current after each server deploy; only the app shell changes with a release.
 - "What is new" in the update box comes from the **notes** field of Run workflow (use `\n` between lines).

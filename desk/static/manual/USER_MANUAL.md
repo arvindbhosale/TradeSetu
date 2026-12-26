@@ -273,7 +273,7 @@ The app always needs a connection. Prices, your account and orders are read live
 - **When I close the app**: downloads it now and installs it when you close TradeSetu. It never restarts while you use it.
 - **Later**: asks again next time.
 
-During market hours (weekdays 09:00 to 15:40) the box warns you that a restart pauses your algos for about 30 seconds. Under **Connection settings → Updates** you can turn the check at start off, choose *Install when I close the app*, check now, or skip one version. Your settings, keys, paper account and algos are kept outside the app's folder, so an update never touches them. The Windows Setup, MSI, Mac and AppImage versions update themselves; a Linux `.deb` install is told to download the new one.
+During market hours (weekdays 09:00 to 15:40) the box warns you that a restart pauses your algos for about 30 seconds. Under **Connection settings → Updates** you can turn the check at start off, choose *Install when I close the app*, check now, or skip one version. Your settings, keys, paper account and algos are kept outside the app's folder, so an update never touches them. The Windows Setup, MSI, Intel Mac and AppImage versions update themselves; a Linux `.deb` install is told to download the new one. There is no new desktop app for Macs with an Apple chip after 0.8.2.
 
 **Phone app (Android).** An app installed from outside the Play Store cannot replace itself. When a new version is out the app shows **Download**; your browser downloads it and Android asks to install it. The desk inside the phone app comes from your server, so it is already up to date after each server update; only the app itself changes with a new version.
 
