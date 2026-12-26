@@ -654,6 +654,9 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     def notes_view():
         return notes_page()
 
+    # /dl/: the phone app cannot save files, so it opens links under /dl/ in the phone's own browser, which is not
+    # signed in. Nothing private is in the notes (the same file is already public under /static/).
+    @app.get("/dl/trading-notes.pdf")
     @app.get("/notes.pdf")
     def notes_pdf():
         path = STATIC / "notes" / NOTES_PDF
@@ -5144,7 +5147,7 @@ def notes_page(for_print: bool = False) -> str:
                          theme="light")
     return _doc_page("Trading notes · TradeSetu",
                      '<a href="/">← Back to the desk</a><span>TradeSetu trading notes</span>'
-                     '<a class="manual-pdf" href="/notes.pdf" download>Download PDF</a>', body)
+                     '<a class="manual-pdf" href="/dl/trading-notes.pdf">Download PDF</a>', body)
 
 
 # Free or low-cost OpenAI-compatible LLM services, as starting points for Settings.

@@ -516,9 +516,12 @@ def test_the_trading_notes_and_their_pdf_are_served_inside_the_app(hosted):
 
     assert hosted.get("/notes").status_code == 303                         # behind the sign-in
     assert hosted.get("/notes.pdf").status_code == 303
+    handed = hosted.get("/dl/trading-notes.pdf")                            # the phone app's download: its browser has no session
+    assert handed.status_code == 200 and handed.content.startswith(b"%PDF")
+    assert handed.headers["content-disposition"].startswith("attachment")   # saved, in browsers and apps alike
     sign_in(hosted)
     page = hosted.get("/notes")
-    assert page.status_code == 200 and 'id="18-option-strategies"' in page.text and 'href="/notes.pdf"' in page.text
+    assert page.status_code == 200 and 'id="18-option-strategies"' in page.text and 'href="/dl/trading-notes.pdf">' in page.text
     assert "{{" not in page.text                                            # every number was filled in
     images = set(re.findall(r'src="(/static/(?:notes|manual)/img/[^"]+)"', page.text))
     assert any("/notes/img/" in i for i in images) and any("/manual/img/" in i for i in images)
