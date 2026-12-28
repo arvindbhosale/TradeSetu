@@ -99,6 +99,7 @@ from .algo import AlgoError
 from .broker import Desk, OrderRejected, fees
 from .fno import INDICES
 from .kite import KiteError
+from .legadjust import LegAdjust
 from .margin import MarginUnavailable, basket as zerodha_basket, why_not as margin_why_not
 from .options import EXPIRY_CLOSE, SPOT, STRIKE_STEP, YAHOO_SPOT
 from .settings import home
@@ -200,7 +201,7 @@ def _copy(value):
     return json.loads(json.dumps(value))
 
 
-class FnoAlgoEngine:
+class FnoAlgoEngine(LegAdjust):
     def __init__(self, desk: Desk, derivatives, path=None, fetch=None, now=market.now_ist, library=None):
         from .custom import CustomStrategies
 
@@ -218,6 +219,11 @@ class FnoAlgoEngine:
                 for algo in stored:
                     if isinstance(algo, dict) and "id" in algo:
                         self._algos[algo["id"]] = {**_copy(_BLANK), **algo}
+
+    # What the leg adjustment (``legadjust``) asks of the engine's own rules.
+    _targets = staticmethod(lambda algo: targets(algo))
+    _product = staticmethod(lambda algo: "MIS" if same_day(algo) else "NRML")
+    _leaves_by_clock = staticmethod(lambda algo: same_day(algo) or overnight(algo))
 
     # -- storage --------------------------------------------------------------------------------------------------
 
@@ -682,6 +688,7 @@ class FnoAlgoEngine:
         with self._lock:
             algo = self.get(algo_id)
             algo.update(armed=None, again=None)              # an entry that was waiting is not carried over a stop
+            self._drop_adjust(algo)
             if enabled:
                 if algo["mode"] == "live":
                     if " ".join(str(phrase).upper().split()) != arm_phrase(algo["name"]):
@@ -1399,6 +1406,8 @@ class FnoAlgoEngine:
                 return f"Blocked: {why}", False
             if any(g["pending"] for g in book["legs"]):
                 return "Running: waiting for fills", True
+        if book and live and session:
+            self._check_broker(algo)
         if not session:
             if book and same_day(algo) and book["phase"] != "closing":
                 self._log(algo, "Legs still open after the close. An intraday algo carries nothing overnight; it closes "
@@ -1491,7 +1500,7 @@ class FnoAlgoEngine:
         again[what] += 1
         strikes = None
         if rule["mode"] == "same":
-            at = {g["index"]: g["strike"] for g in book["legs"]}
+            at = {g["index"]: g["strike"] for g in book["legs"] if g["index"] is not None}   # not legs added by hand
             strikes = [at.get(n) for n in range(max(at) + 1)]
         after = self._now() + timedelta(minutes=rule["wait"])
         again["next"] = {"after": after.strftime("%Y-%m-%d %H:%M:%S"), "what": what, "strikes": strikes,
@@ -2016,7 +2025,7 @@ class FnoAlgoEngine:
         net = book.get("net_open")
         if net is None:
             net = FnoAlgoEngine._net_entry(book)
-        return abs(net) or (book.get("margin") or 0.0)
+        return abs(net) or (book.get("margin_first") or book.get("margin") or 0.0)
 
     @classmethod
     def pct_risk(cls, algo: dict) -> float:
@@ -2151,7 +2160,8 @@ class FnoAlgoEngine:
             return timed
         open_legs = [g for g in book["legs"] if g["open_qty"]]
         underlying = self._breakeven_price_name(algo)
-        prices = self._marks([g["instrument"] for g in open_legs] + ([underlying] if underlying else []))
+        prices = self._marks([g["instrument"] for g in open_legs] + ([underlying] if underlying else [])
+                             + self._shadow_names(book))
         for g in open_legs:
             if prices.get(g["instrument"]):
                 g["seen"] = prices[g["instrument"]]          # the last price seen, for a paper square-off without one
@@ -2167,11 +2177,12 @@ class FnoAlgoEngine:
             why = self._price_error or "Kite did not return these contracts; trying again"
             raise AlgoError(f"No live price for {', '.join(missing)}; the maximum loss cannot be watched. {why}")
         book["pnl"], book["peak"] = round(pnl, 2), max(book.get("peak", 0.0), pnl)
+        self._follow_shadow(algo, prices)
         if algo["max_loss"] and pnl <= -algo["max_loss"]:
             return self._begin_close(algo, f"maximum loss: ₹{pnl:,.0f} against ₹{algo['max_loss']:,.0f}", block=True,
                                      hit="stop")
         if book.get("floor") is not None and pnl <= book["floor"]:
-            return self._begin_close(algo, f"stoploss moved after adding: ₹{pnl:,.0f} against ₹{book['floor']:,.0f}",
+            return self._begin_close(algo, f"stoploss moved after {book.get('floor_from') or 'adding'}: ₹{pnl:,.0f} against ₹{book['floor']:,.0f}",
                                      block=True, hit="stop")
         lock = risk.ProfitLock(**algo["lock"]) if algo.get("lock") else risk.NO_LOCK
         if lock.per == "slot":
@@ -2205,7 +2216,9 @@ class FnoAlgoEngine:
             if g["closing"] and not self._left(g) and not g["pending"]:
                 g["closing"] = False              # its close has filled (a live order settles after the send)
                 g.pop("close_to", None)
-        if not any(g["closing"] for g in book["legs"]):
+        if book.get("adjusting"):
+            return self._work_adjust(algo)            # after every rule that closes the whole position
+        if not any(g["closing"] for g in book["legs"]) and not book.get("adjustments"):
             stepped = self._profit_steps(algo, prices)
             if stepped:
                 return stepped
@@ -2340,7 +2353,7 @@ class FnoAlgoEngine:
         the price nears or reaches one. What was sent is kept in the book, so a restart repeats nothing."""
         book, now = algo["book"], self._now()
         legs = book["legs"]
-        if any(g["pending"] or g["closing"] or g.get("late") for g in legs):
+        if book.get("adjusting") or any(g["pending"] or g["closing"] or g.get("late") for g in legs):
             return
         held, state = breakeven.signature(legs), book.get("breakevens")
         if not held:
@@ -2927,6 +2940,8 @@ class FnoAlgoEngine:
         closes the position may be entered again after."""
         book = algo["book"]
         book["phase"], book["reason"], book["hit"] = "closing", reason, hit
+        if book.get("adjusting"):
+            self._settle_adjust(algo, reason)
         for g in book["legs"]:
             g["closing"], g["tries"], g["wait"] = True, 0, False
             g.pop("close_to", None)
@@ -2988,7 +3003,9 @@ class FnoAlgoEngine:
                                                "reason": book["reason"], "pnl": round(pnl, 2),
                                                "legs": [g["tradingsymbol"] for g in book["legs"]],
                                                "partials": book.get("partials") or [],
-                                               "adds": book.get("adds") or []}])[-50:]
+                                               "adds": book.get("adds") or [],
+                                               "adjustments": book.get("adjustments") or [],
+                                               **self._shadow_result(book)}])[-50:]
         self._log(algo, f"Flat: {book['reason']}. Trade P&L ₹{pnl:,.2f} after charges.")
         self.desk.notifier.notify(f"F&O algo “{algo['name']}” closed", f"{book['reason']} · ₹{pnl:,.0f} · {algo['mode']}",
                                   "good" if pnl >= 0 else "warn")

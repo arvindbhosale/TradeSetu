@@ -2100,6 +2100,7 @@
     $("#ad-title").replaceChildren(a.name, " ", h("span", { class: "pill " + (a.mode === "live" ? "bad" : ""), text: a.mode === "live" ? "LIVE" : "Paper" }), " ",
       h("span", { class: "pill " + (blocked ? "warn" : a.enabled ? "good" : ""), text: a.status }));
     $("#ad-edit").hidden = !d.can_edit;
+    $("#ad-adjust").hidden = kind !== "fno" || !canAdjust(a);
     $("#ad-exit").hidden = a.exit_requested || !(kind === "fno" ? a.book : a.position || a.pending);
     const what = kind === "fno"
       ? `${a.kind === "futures" ? `${a.underlying} futures` : a.structure_name} on ${a.underlying} (${a.expiry_kind}) · ${a.lots} lot(s)`
@@ -2111,6 +2112,7 @@
     const status = (g) => h("span", { class: "pill " + (g.status === "Active" ? "good" : ""), text: g.status === "Active" ? "Open" : g.status });
     $("#ad-body").replaceChildren(...[
       h("p", { class: "hint", text: what + (d.can_edit ? "" : " · Stop it to edit.") }),
+      kind === "fno" ? gapNote(a) : null,
       h("div", { class: "tiles" },
         tile("Realised P&L (booked)", money(t.realized), `${t.closed} closed, after charges`, tone(t.realized)),
         tile("Unrealised P&L (open)", money(t.unrealized), t.unrealized == null ? "no live price for a held leg" : `${t.held} still held, at current price`, tone(t.unrealized)),
@@ -2143,6 +2145,8 @@
         { label: "Why closed", get: (r) => r.reason }, { label: "P&L after charges", num: true, get: (r) => money(r.pnl), tone: (r) => tone(r.pnl) },
         { label: "Booked in steps", get: (r) => ((r.partials || []).length ? r.partials.map((p) => `${p.time}: ${p.lots} lot${p.lots === 1 ? "" : "s"} (${p.why})`).join("; ") : "–") },
         { label: "Added", get: (r) => ((r.adds || []).length ? r.adds.map((p) => `${p.time}: ${p.lots} lot${p.lots === 1 ? "" : "s"}${p.leg ? ` of ${p.leg}` : ""}`).join("; ") : "–") },
+        { label: "Adjusted", get: (r) => ((r.adjustments || []).length ? r.adjustments.map((p) => `${p.time}: ${[p.closed.length ? `closed ${p.closed.join(", ")}` : "", p.added.length ? `added ${p.added.join(", ")}` : ""].filter(Boolean).join("; ")}`).join(" | ") : "–") },
+        { label: "Without adjusting", num: true, get: (r) => (r.unadjusted == null ? "–" : money(r.unadjusted) + (r.unadjusted_why ? ` (${r.unadjusted_why})` : "")), tone: (r) => tone(r.unadjusted) },
         { label: "Legs", get: (r) => (r.legs || []).join(", ") }], a.history.slice().reverse(), "")) : null,
       d.orders.length ? h("h3", { text: "Pending orders" }) : null,
       d.orders.length ? h("div", { class: "scroll" }, table([
@@ -3267,6 +3271,7 @@
             a.hold_until ? act("Allow entries", "release") : null,
             canEdit(a) && !a.exit_requested ? h("button", { type: "button", text: "Edit", onclick: () => editFnoAlgo(a) }) : null,
             a.enabled ? act("Stop", "stop") : act("Start", "start", a.mode === "live" ? "danger" : "primary"),
+            canAdjust(a) ? h("button", { type: "button", text: "Adjust", title: "Close some legs and add new ones; the algo carries on", onclick: () => openAdjust(a) }) : null,
             a.enabled ? act("Run now", "run") : null, book && !a.exit_requested ? act("Exit", "exit", "danger") : null,
             !a.enabled && book ? act("Clear legs", "clear") : null, !a.enabled && !book ? act("Delete", "delete") : null)),
         h("dl", { class: "kv" },
@@ -3278,14 +3283,206 @@
         book ? h("div", { class: "scroll" }, h("table", {},
           h("thead", {}, h("tr", {}, ["Leg", "Expiry", "Qty", "Held", "Avg", "Pending"].map((t) => h("th", { text: t })))),
           h("tbody", {}, book.legs.map((g) => h("tr", {}, h("td", { class: g.action > 0 ? "up" : "down", text: `${g.action > 0 ? "BUY" : "SELL"} ${g.tradingsymbol}` }),
-            h("td", { text: g.expiry }), h("td", { class: "num", text: g.quantity }), h("td", { class: "num", text: g.open_qty + (g.stopped ? " (stoploss hit)" : "") + (g.reentry ? " (re-entry)" : "") }),
+            h("td", { text: g.expiry }), h("td", { class: "num", text: g.quantity }), h("td", { class: "num", text: g.open_qty + (g.stopped ? " (stoploss hit)" : "") + (g.by_hand ? " (closed by you)" : "") + (g.added ? " (added)" : "") + (g.reentry ? " (re-entry)" : "") }),
             h("td", { class: "num", text: g.avg ? rupees(g.avg, 2) : "–" }),
             h("td", { text: g.pending.map((p) => `${p.side} ${p.quantity} @ ${p.price} (#${p.order_id})`).join(", ") || "–" })))))) : null,
+        gapNote(a),
         breakevenWords(a) ? h("p", { class: "hint", text: `Breakevens: ${breakevenWords(a)}` }) : null,
         h("details", {}, h("summary", { text: "Activity" }),
           h("pre", { class: "log", text: a.log.slice().reverse().map((e) => `${e.time_ist}  ${e.message}`).join("\n") })));
     }));
   }
+
+  // -- adjust a running option algo: close some legs, add others, inside the same trade -----------------------------
+
+  const adjusting = { algo: null, view: null, chains: {}, close: new Map(), add: [], plan: null, seq: 0, timer: null, sending: false };
+
+  const canAdjust = (a) => a.kind === "structure" && a.enabled && a.book && a.book.phase === "open" && !a.book.adjusting && !a.exit_requested;
+
+  async function openAdjust(algo) {
+    Object.assign(adjusting, { algo, view: null, chains: {}, close: new Map(), add: [], plan: null, sending: false });
+    adjusting.seq += 1;
+    $("#aj-title").replaceChildren(`Adjust ${algo.name} `, h("span", { class: "pill " + (algo.mode === "live" ? "bad" : ""), text: algo.mode === "live" ? "LIVE" : "Paper" }));
+    $("#aj-body").replaceChildren(h("p", { class: "hint", text: "Loading prices…" }));
+    if (!$("#adjust-dialog").open) $("#adjust-dialog").showModal();
+    try { adjusting.view = await api(`/fno-algos/${algo.id}/adjust`); }
+    catch (err) { $("#aj-body").replaceChildren(h("p", { class: "error", text: err.message })); return; }
+    adjusting.chains[adjusting.view.expiry] = adjusting.view.chain;
+    paintAdjust();
+  }
+
+  function adjustBody() {
+    return { close: [...adjusting.close].map(([leg, lots]) => ({ leg, lots, symbol: adjusting.view.legs.find((g) => g.leg === leg).symbol })),
+      add: adjusting.add.map((g) => ({ ...g, lots: Number(g.lots), strike: Number(g.strike), stop_loss: Number(g.stop_loss) || 0 })) };
+  }
+
+  function lotsPicker(value, most, onpick, label) {
+    const box = h("input", { type: "number", min: 1, max: most || null, step: 1, value, inputmode: "numeric", "aria-label": label });
+    box.addEventListener("input", () => onpick(Number(box.value)));
+    return box;
+  }
+
+  function paintAdjust() {
+    const v = adjusting.view, side = (s) => (s === "BUY" ? "Bought" : "Sold");
+    const legRow = (g) => {
+      const tick = h("input", { type: "checkbox", "aria-label": `Close ${g.symbol}` });
+      tick.checked = adjusting.close.has(g.leg);
+      const lots = lotsPicker(adjusting.close.get(g.leg) || g.lots, g.lots, (n) => { if (adjusting.close.has(g.leg)) { adjusting.close.set(g.leg, n); planAdjust(); } }, `Lots of ${g.symbol} to close`);
+      lots.disabled = !tick.checked || g.lots === 1;
+      tick.addEventListener("change", () => {
+        if (tick.checked) adjusting.close.set(g.leg, Number(lots.value) || g.lots); else adjusting.close.delete(g.leg);
+        lots.disabled = !tick.checked || g.lots === 1;
+        planAdjust();
+      });
+      return h("tr", {}, h("td", {}, tick),
+        h("td", {}, h("span", { class: g.side === "BUY" ? "pos" : "neg", text: side(g.side) }), ` ${g.strike == null ? "" : g.strike.toLocaleString("en-IN") + " "}${g.type}`),
+        h("td", { text: g.expiry }), h("td", { class: "num" }, lots, ` of ${g.lots}`), h("td", { class: "num", text: rupees(g.avg, 2) }),
+        h("td", { class: "num", text: g.last == null ? "–" : rupees(g.last, 2) }), h("td", { class: "num " + tone(g.pnl), text: fnoRupees(g.pnl) }));
+    };
+    $("#aj-body").replaceChildren(...[
+      h("p", { class: "hint", text: `${v.underlying} ${v.spot == null ? "–" : v.spot.toLocaleString("en-IN")}. The algo keeps running with the new legs. The stoploss and target stay on the whole trade, so a loss booked here counts in them.` }),
+      h("h3", { text: "Legs held now" }),
+      h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Close", "Leg", "Expiry", "Lots to close", "Entry ₹", "Price now ₹", "P&L"].map((t, i) => h("th", { class: i > 2 ? "num" : null, text: t })))),
+        h("tbody", {}, v.legs.map(legRow)))),
+      h("h3", { text: "New legs" }),
+      v.no_new_legs ? h("p", { class: "hint warn", text: v.no_new_legs }) : null,
+      h("div", { id: "aj-new" }),
+      v.no_new_legs ? null : h("button", { type: "button", id: "aj-add", text: "+ Add leg", onclick: () => { addAdjustLeg(); } }),
+      h("div", { id: "aj-plan" }),
+      h("p", { class: "error", id: "aj-error", hidden: true }),
+      h("div", { class: "aj-foot" }, h("button", { type: "button", id: "aj-send", class: adjusting.algo.mode === "live" ? "danger" : "primary", text: adjusting.algo.mode === "live" ? "Send live orders" : "Adjust now", disabled: true, onclick: sendAdjust }),
+        h("span", { class: "hint", text: `New legs added ${v.used} of ${v.most} times in this trade.` }))].filter(Boolean));
+    paintNewLegs();
+    planAdjust();
+  }
+
+  function addAdjustLeg() {
+    const v = adjusting.view;
+    // The leg being closed is the likely pattern: same side and type, two strikes further from the price.
+    const from = v.legs.find((g) => adjusting.close.has(g.leg) && g.type !== "FUT" && !adjusting.add.some((x) => x.side === g.side && x.type === g.type))
+      || v.legs.find((g) => g.side === "SELL" && g.type !== "FUT") || { side: "SELL", type: "CE", strike: v.spot, expiry: v.expiry };
+    const strikes = v.chain.map((r) => r.strike), out = from.type === "CE" ? 2 : -2;
+    const at = strikes.reduce((best, k, i) => (Math.abs(k - from.strike) < Math.abs(strikes[best] - from.strike) ? i : best), 0);
+    adjusting.add.push({ side: from.side, type: from.type, expiry: v.expiry, strike: strikes[Math.min(Math.max(at + out, 0), strikes.length - 1)],
+      lots: adjusting.close.get(from.leg) || from.lots || 1, stop_loss: "" });
+    paintNewLegs();
+    planAdjust();
+  }
+
+  function paintNewLegs() {
+    const v = adjusting.view, host = $("#aj-new");
+    if (!host) return;
+    const pick = (label, options, value, onpick) => {
+      const el = h("select", {}, options.map(([k, text]) => h("option", { value: k, text })));
+      el.value = String(value);
+      el.addEventListener("change", () => onpick(el.value));
+      return h("label", {}, label, el);
+    };
+    host.replaceChildren(...adjusting.add.map((g, i) => {
+      const chain = adjusting.chains[g.expiry] || [];
+      const set = (key, again) => (value) => { g[key] = value; if (again) paintNewLegs(); planAdjust(); };
+      const stop = h("input", { type: "number", min: 0, max: 1000, step: 1, placeholder: "as the algo", value: g.stop_loss, inputmode: "numeric" });
+      stop.addEventListener("input", () => { g.stop_loss = stop.value; planAdjust(); });
+      return h("div", { class: "aj-leg" },
+        pick("Buy or sell", [["SELL", "Sell"], ["BUY", "Buy"]], g.side, set("side")),
+        pick("Type", [["CE", "Call (CE)"], ["PE", "Put (PE)"]], g.type, set("type", true)),
+        pick("Expiry", v.expiries.map((d) => [d, d]), g.expiry, async (d) => {
+          if (!adjusting.chains[d]) {
+            try { adjusting.chains[d] = (await api(`/fno-algos/${adjusting.algo.id}/adjust?expiry=${d}`)).chain; }
+            catch (err) { showError("#aj-error", err); paintNewLegs(); return; }
+          }
+          g.expiry = d;
+          if (!adjusting.chains[d].some((r) => r.strike === Number(g.strike)) && adjusting.chains[d].length) {
+            g.strike = adjusting.chains[d].reduce((a, r) => (Math.abs(r.strike - g.strike) < Math.abs(a - g.strike) ? r.strike : a), adjusting.chains[d][0].strike);
+          }
+          paintNewLegs(); planAdjust();
+        }),
+        pick("Strike and price", chain.map((r) => [r.strike, `${r.strike.toLocaleString("en-IN")} · ${r[g.type] == null ? "no price" : rupees(r[g.type], 2)}`]), g.strike, set("strike")),
+        h("label", {}, "Lots", lotsPicker(g.lots, null, set("lots"), "Lots")),
+        h("label", {}, "Own stoploss %", stop),
+        h("button", { type: "button", text: "Remove", onclick: () => { adjusting.add.splice(i, 1); paintNewLegs(); planAdjust(); } }));
+    }));
+    if ($("#aj-add")) $("#aj-add").disabled = adjusting.add.length >= 4;
+  }
+
+  function planAdjust() {
+    clearTimeout(adjusting.timer);
+    adjusting.seq += 1;
+    adjusting.plan = null;
+    if ($("#aj-send")) $("#aj-send").disabled = true;
+    showError("#aj-error", null);
+    const host = $("#aj-plan");
+    if (!host) return;
+    if (!adjusting.close.size && !adjusting.add.length) { host.replaceChildren(h("p", { class: "hint", text: "Tick the legs to close and add new ones to see the position after it." })); return; }
+    const seq = adjusting.seq;
+    adjusting.timer = setTimeout(async () => {
+      let p;
+      try { p = await api(`/fno-algos/${adjusting.algo.id}/adjust/preview`, { method: "POST", body: adjustBody() }); }
+      catch (err) { if (seq === adjusting.seq) { host.replaceChildren(); showError("#aj-error", err); } return; }
+      if (seq !== adjusting.seq) return;                       // changed while the prices were read
+      adjusting.plan = p;
+      paintPlan(host, p);
+      if (!adjusting.sending) $("#aj-send").disabled = false;
+    }, 350);
+  }
+
+  function paintPlan(host, p) {
+    const levels = (list, about) => (list == null ? "not worked out" : list.length ? (about ? "about " : "") + list.map((x) => x.toLocaleString("en-IN", { maximumFractionDigits: 0 })).join(" and ") : "none");
+    const tile = (k, v, sub, cls) => h("div", { class: "tile" }, h("div", { class: "k", text: k }), h("div", { class: "v " + (cls || ""), text: v }), sub ? h("div", { class: "s", text: sub }) : null);
+    const limit = (v, none) => (v == null ? none : fnoRupees(v));
+    host.replaceChildren(h("h3", { text: "After the adjustment" }),
+      h("div", { class: "tiles" },
+        tile("Booked so far", fnoRupees(p.booked), `trade P&L ${fnoRupees(p.pnl)}, now ${fnoRupees(p.pnl_now)}`, tone(p.booked)),
+        tile("Can still lose", p.room == null ? "No stoploss" : fnoRupees(p.room), p.level == null ? "set a maximum loss" : `closes at ${fnoRupees(p.level)} for the whole trade`),
+        tile("Breakevens at expiry", levels(p.breakevens, p.estimate), `now ${levels(p.breakevens_now)}`),
+        tile("Margin", rupees(p.margin), `now ${rupees(p.margin_now)} · ${p.margin_source}`),
+        p.one_expiry ? tile("Most profit at expiry", limit(p.best, "No limit"), "with what is booked") : null,
+        p.one_expiry ? tile("Most loss at expiry", limit(p.worst, "No limit"), "if no stoploss closed it first") : null),
+      ...p.warnings.map((w) => h("p", { class: "hint warn", text: w })),
+      h("h3", { text: "Orders, in this order" }),
+      h("ol", { class: "aj-orders" }, p.orders.map((o) => h("li", {}, h("span", { class: o.side === "BUY" ? "pos" : "neg", text: o.side === "BUY" ? "Buy" : "Sell" }),
+        ` ${o.quantity} ${o.symbol} at about ${rupees(o.price, 2)} (${o.opens ? "new leg" : "close"})`))));
+  }
+
+  async function sendAdjust() {
+    const algo = adjusting.algo, body = adjustBody(), p = adjusting.plan;
+    if (!p || adjusting.sending) return;
+    if (algo.mode === "live") {
+      const typed = window.prompt(`This sends ${p.orders.length} LIVE order step(s) for “${algo.name}”, one after another as each fills.\n\nType  ADJUST  to send.`);
+      if (typed == null) return;
+      body.phrase = typed;
+    }
+    const button = $("#aj-send");
+    adjusting.sending = true;
+    busy(button, true, "Sending…");
+    try {
+      await api(`/fno-algos/${algo.id}/adjust`, { method: "POST", body });
+      $("#adjust-dialog").close();
+    } catch (err) { showError("#aj-error", err); }
+    adjusting.sending = false;
+    busy(button, false);
+    refreshFnoAlgos();
+    if ($("#algo-dialog").open) loadAlgoDetail();
+  }
+
+  async function matchBroker(algo) {
+    const legs = algo.book.gap.map((g) => `• ${g.symbol}: algo ${g.algo}, broker ${g.broker}`).join("\n");
+    if (!window.confirm(`Update “${algo.name}” to what the broker holds?\n\n${legs}\n\nThe missing quantity is booked as closed at the broker's trade price. No order is sent.`)) return;
+    showError("#fno-algo-error", null);
+    try { await api(`/fno-algos/${algo.id}/match-broker`, { method: "POST", body: {} }); } catch (err) { showError("#fno-algo-error", err); window.alert(err.message); }
+    refreshFnoAlgos();
+    if ($("#algo-dialog").open) loadAlgoDetail();
+  }
+
+  function gapNote(a) {
+    if (!a.book || !(a.book.gap || []).length) return null;
+    return h("div", { class: "hint warn aj-gap" }, h("span", { text: `The broker does not hold ${a.book.gap.map((g) => g.symbol).join(", ")} as this algo does. Its P&L, stoploss and breakevens count legs that are not there. ` }),
+      h("button", { type: "button", text: "Match with broker", onclick: () => matchBroker(a) }));
+  }
+
+  $("#aj-close").addEventListener("click", () => $("#adjust-dialog").close());
+  $("#adjust-dialog").addEventListener("close", () => { clearTimeout(adjusting.timer); adjusting.seq += 1; });
+  $("#ad-adjust").addEventListener("click", () => { if (detailView.data) openAdjust(detailView.data.algo); });
 
   // -- supervisor: holds algos, closes positions, kill switch; never opens a trade ------
 

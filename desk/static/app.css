@@ -349,6 +349,14 @@ details.advanced-panel[open] > summary { margin-bottom: 12px; }
 .row > details.params-advanced { flex-basis: 100%; }
 .algo .head .name { all: unset; cursor: pointer; font-size: 15px; font-weight: 650; } .algo .head .name:hover, .algo .head .name:focus-visible { color: var(--accent); text-decoration: underline; }
 dialog#algo-dialog { width: min(1100px, 96vw); max-height: 92vh; border: 1px solid var(--line); border-radius: 16px; padding: 0; background: var(--bg); color: var(--text); box-shadow: 0 20px 60px rgba(0,0,0,.35); }
+dialog#adjust-dialog { width: min(960px, 96vw); max-height: 92vh; border: 1px solid var(--line); border-radius: 16px; padding: 0; background: var(--bg); color: var(--text); box-shadow: 0 20px 60px rgba(0,0,0,.35); }
+dialog#adjust-dialog::backdrop { background: rgba(8, 11, 18, .55); }
+#aj-body h3 { margin: 16px 0 8px; } #aj-body td input[type=number] { width: 64px; }
+.aj-leg { display: grid; grid-template-columns: .8fr 1fr 1.1fr 1.6fr .6fr .9fr auto; gap: 8px; align-items: end; margin-bottom: 10px; }
+.aj-leg label { display: grid; gap: 4px; font-size: 12px; color: var(--text2); min-width: 0; } .aj-leg input, .aj-leg select { width: 100%; min-width: 0; }
+.aj-orders { margin: 0; padding-left: 20px; font-variant-numeric: tabular-nums; }
+.aj-foot { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 16px; } .aj-gap { margin: 8px 0; }
+@media (max-width: 760px) { .aj-leg { grid-template-columns: 1fr 1fr; border: 1px solid var(--line); border-radius: 10px; padding: 10px; } }
 dialog#algo-dialog::backdrop { background: rgba(8, 11, 18, .55); }
 #ad-body { padding: 14px 18px 18px; }
 .editing-banner { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; background: var(--warn-bg); color: var(--warn-ink); border-radius: 10px; padding: 8px 12px; margin-bottom: 10px; }

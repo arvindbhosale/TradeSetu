@@ -86,6 +86,11 @@ The screenshots use sample data, not real prices.
 
 ---
 
+## What's new (28 December 2026)
+
+- **Adjust a running option algo** *(tested on practice data only)*: close the legs that go against you, add new ones, and the same algo carries on with new breakevens. The stoploss and target stay on the whole trade. See [Adjust a running option algo](#adjust-a-running-option-algo).
+- **Legs closed in your broker's app** are now noticed: a live F&O algo says when the broker no longer holds one of its legs, and **Match with broker** updates it.
+
 ## What's new (25 December 2026)
 
 - **New option strategy page**, the same for **Backtest → Option strategy** and **Algos → Options & Futures**: every rule has its own switch, each leg is a card with its own settings, and **Your strategy in words** says what you have set. **Save** keeps a setup; both pages open it. See [The setup page](#the-setup-page).
@@ -2229,7 +2234,33 @@ Every stock and F&O algo that holds a position shows this chart on its card, wit
 - **Exit selected**: tick the algos (stocks and F&O together) and press it. **Close all paper** / **Close all live** closes every algo position of that account. Live exits ask you to type EXIT.
 - The target and stoploss GTT is cancelled before the sell, so it cannot fire later on shares already sold. F&O: the sold legs are bought back first, then the bought legs (hedges) are sold, so you are never left with a naked short.
 - Exits are limit orders through your risk limits, and work with the kill switch on. Outside market hours an exit waits for the open. A live exit is done only when your broker reports the fill.
-- Single legs of an F&O algo cannot be closed on their own (that could leave a sold leg without its hedge). Exit closes the whole strategy.
+- Exit closes the whole strategy. To close or replace single legs of an option algo, use [Adjust](#adjust-a-running-option-algo).
+
+### Adjust a running option algo
+
+When an option trade goes against you, press **Adjust** on the algo (in the list or in its Details). Tick the legs to close, press **+ Add leg** for new ones, and check **After the adjustment** before you confirm. A live algo asks you to type ADJUST.
+
+**What the preview shows:** the P&L booked on closed legs, how much more the trade can lose before its stoploss, the breakevens and the margin before and after, the most it can make and lose at expiry, and the orders in the order they go out.
+
+**What carries on**
+
+- **Maximum loss, target and % stoploss stay on the whole trade.** With a ₹10,000 maximum loss and ₹6,000 already lost, the new legs have ₹4,000 left. A % stoploss stays on the first entry's premium or capital. You cannot adjust into a position that is already past its stoploss.
+- **Breakevens** are worked out again with the booked result in them, and the alerts follow the new ones.
+- **Leg rules** apply to new legs from their own fill price, or give a leg its **Own stoploss %**. A new leg does not re-enter after its stoploss. The exit time, exit day and **Lock profit** go on as before. Every leg closes by the earliest expiry held.
+- **Profit steps and automatic adds stop** for the rest of the trade, but a stoploss already moved by a profit step stays. A leg waiting to re-enter after its stoploss no longer does.
+- **The next entry** uses the algo's own legs again.
+
+**The order of work:** buy the new bought legs, buy back the sold legs you close, sell the new legs, then sell bought legs no longer needed. In live each step waits for the fill of the one before, and the whole trade's stoploss is checked between steps. If a step is refused or does not fill, the adjustment stops there, you get an alert, and the algo watches the legs it holds. Check them: a hedge you meant to sell may still be open.
+
+**Limits**
+
+- Never more lots sold than at the entry, and new legs at most twice in one trade. Closing legs is always allowed, also with the kill switch on.
+- In live, no sold leg without a bought one to cover it, unless **Allow naked F&O shorts** is on in Settings.
+- The algo must be running, with no order still waiting to fill. New legs follow your trade window and daily loss limit.
+
+**Does it pay?** Adjusting books a loss and sells again, often while the market is trending, so a second move the same way loses again. **Details → Closed trades** shows **Without adjusting**: what the legs you started with would have made under the same whole-trade stoploss and target. Leg stoplosses are not counted in it. Compare the two over many trades.
+
+**If you closed a leg in your broker's app**, the algo notices within about two minutes and alerts you. Press **Match with broker**: the leg is booked as closed at the broker's trade price (the last price when the broker lists no trade), and no order is sent. Legs you *open* in the broker's app are not picked up; add them with **Adjust**.
 
 ### Live intraday algos need live candles
 
