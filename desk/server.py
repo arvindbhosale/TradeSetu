@@ -69,6 +69,7 @@ from . import (
     simstrategies,
 )
 from .algo import AlgoEngine, AlgoError, arm_phrase
+from .algopnl import AlgoPnl
 from .auth import (
     COOKIE,
     REMEMBER_COOKIE,
@@ -248,6 +249,10 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     algos.extra_ticks.append(settle_paper_options)
     fno_algos = FnoAlgoEngine(desk, derivatives, fetch=fetch, library=library)
     algos.extra_ticks.append(fno_algos.tick)
+    algo_pnl = AlgoPnl(desk.ledger.path.parent / "algo_pnl.db", now=desk._now)     # each algo trade's P&L by the minute
+    fno_algos.pnl_log = algo_pnl
+    peaks.samplers += [fno_algos.track_stopped,
+                       lambda mode, price_of: algo_pnl.sample_stocks(algos.list(), desk.ledger, mode, price_of)]
     chain_history = ChainHistory(desk.ledger.path.parent / "option_history.db",
                                  client=NseClient(get_json=offline_json, download=lambda url: (_ for _ in ()).throw(OSError("offline")))
                                  if fetch is not None else None, now=lambda: market.now_ist().replace(tzinfo=None))
@@ -2764,7 +2769,21 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
 
     @app.get("/api/algos")
     def algo_list():
-        return {"algos": algos.list(), "run_after_ist": "15:50"}
+        rows = algos.list()
+        for row in rows:
+            if row["position"]:
+                with contextlib.suppress(Exception):
+                    legs = desk.ledger.legs(f"algo:{row['name']}", modes=(row["mode"],))
+                    row["pnl_line"] = algo_pnl.running(f"stock:{row['id']}", next(
+                        (g["opened_at"] for g in legs if g["status"] == "Active"), None))
+        return {"algos": rows, "run_after_ist": "15:50"}
+
+    @app.get("/api/algo-pnl/{kind}/{algo_id}")
+    def algo_pnl_line(kind: str, algo_id: str, trade: str | None = None):
+        """One trade's P&L from entry to now or its close; the latest trade when none is named."""
+        if kind not in ("stock", "fno"):
+            raise AlgoError("no such algo")
+        return algo_pnl.view(f"{kind}:{algo_id}", trade or None)
 
     @app.post("/api/algos")
     def algo_create(payload: dict):
@@ -2824,11 +2843,14 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
 
     @app.post("/api/algos/{algo_id}/clear")
     def algo_clear(algo_id: str):
-        return algos.forget_position(algo_id)
+        cleared = algos.forget_position(algo_id)
+        algo_pnl.finish_open(f"stock:{algo_id}", "position cleared by hand")
+        return cleared
 
     @app.delete("/api/algos/{algo_id}")
     def algo_delete(algo_id: str):
         algos.delete(algo_id)
+        algo_pnl.forget(f"stock:{algo_id}")
         return {"ok": True}
 
     @app.post("/api/algos/{algo_id}/exit")
@@ -2918,6 +2940,9 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             if row["book"] and row["book"].get("pnl") is None:
                 with contextlib.suppress(Exception):
                     row["book"]["pnl"] = fno_algos.mtm(fno_algos.get(row["id"]))
+            if row["book"]:
+                with contextlib.suppress(Exception):
+                    row["pnl_line"] = algo_pnl.running(f"fno:{row['id']}", fno_algos.track_key(row["book"]))
         return {"algos": rows, "kite_connected": kite.connected, "can_trade": kite.can_trade,
                 "naked_live": settings.get("fno_naked_live")}
 

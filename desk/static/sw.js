@@ -4,7 +4,7 @@
 // never cached, because a stale price or order status is worse than none.
 const CACHE = "desk-shell-v59";
 const SHELL = ["/static/app.css", "/static/strategy.css", "/static/strategy.js", "/static/strategy-result.js", "/static/app.js", "/static/theme.js", "/static/lightweight-charts.js",
-  "/static/offline.html", "/static/icon-192.png", "/static/logo-mark.png", "/static/favicon.ico"];
+  "/static/offline.html", "/static/icon-192.png", "/static/logo-mark.png", "/static/favicon.ico", "/static/algo-pnl.js"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));

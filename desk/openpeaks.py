@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import threading
 from datetime import time as clock_time
 from pathlib import Path
 
 from . import market
 
+logger = logging.getLogger(__name__)
 SAMPLE_SECONDS = 60
 FROM, UNTIL = clock_time(9, 15), clock_time(23, 30)       # NSE/BSE open to the MCX close
 KEEP_DAYS = 400
@@ -29,6 +31,7 @@ class OpenPeaks:
         self.desk, self.path, self._now = desk, path, now
         self._lock = threading.RLock()
         self._last = None
+        self.samplers: list = []         # called as (mode, price_of) once a minute with the prices just read
         self._data: dict = {"trades": {}, "sources": {}}
         with contextlib.suppress(OSError, json.JSONDecodeError, AttributeError):
             stored = json.loads(path.read_text(encoding="utf-8"))
@@ -89,10 +92,14 @@ class OpenPeaks:
         self._last = now
         for mode in ("paper", "live"):
             rows = self.desk.ledger.report(mode)["open"]          # no prices: just which positions are open
-            if not rows:
-                continue
-            prices = self._prices([f"{r['exchange']}:{r['symbol']}" for r in rows])
-            self.record(mode, self.desk.ledger.report(mode, prices.get)["open"])
+            prices = self._prices([f"{r['exchange']}:{r['symbol']}" for r in rows]) if rows else {}
+            if rows:
+                self.record(mode, self.desk.ledger.report(mode, prices.get)["open"])
+            for sampler in self.samplers:            # also with nothing open: that is how one sees a position close
+                try:
+                    sampler(mode, prices.get)
+                except Exception:  # noqa: BLE001 - one recorder's failure must not stop the others
+                    logger.exception("open P&L sampler failed")
 
     def _prices(self, instruments: list[str]) -> dict[str, float]:
         """Last prices, in one Kite call when it is connected; the desk's usual lookup for any it did not give."""

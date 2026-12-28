@@ -527,6 +527,7 @@
   const strategyUi = window.deskStrategy({ $, $$, h, inr, inr2, api, busy, showError, SERIES_CHOICES, seriesWord, strikeWords });
   const strategyResult = window.deskStrategyResult({ $, $$, h, inr, inr2, rupees, pct, table, tone, stepsText, addsText, drawChart });
   const strategyName = (key) => ((state.app.strategies.find((x) => x.key === key) || {}).name || key);
+  const algoPnl = window.deskAlgoPnl({ h, inr, inr2, tone, table });       // static/algo-pnl.js
   let sbtPage = null, fnoPage = null;                   // the two setup pages, made in startStructures and startFnoAlgos
 
   function exitRulesBox() {
@@ -2070,10 +2071,10 @@
 
   // -- one algo in detail: every leg's buy and sell price, booked and open P&L, pending orders ---------------------
 
-  const detailView = { kind: null, id: null, data: null, timer: null };
+  const detailView = { kind: null, id: null, data: null, timer: null, trade: "" };
 
   async function openAlgoDetail(kind, id) {
-    Object.assign(detailView, { kind, id, data: null });
+    Object.assign(detailView, { kind, id, data: null, trade: "" });
     const dialog = $("#algo-dialog");
     $("#ad-body").replaceChildren(h("p", { class: "hint", text: "Loading…" }));
     if (!dialog.open) dialog.showModal();
@@ -2084,9 +2085,13 @@
 
   async function loadAlgoDetail() {
     const { kind, id } = detailView;
-    let d;
-    try { d = await api(`/${kind === "fno" ? "fno-algos" : "algos"}/${id}/detail`); }
+    let d, line;
+    try {
+      [d, line] = await Promise.all([api(`/${kind === "fno" ? "fno-algos" : "algos"}/${id}/detail`),
+        api(`/algo-pnl/${kind}/${id}?trade=${encodeURIComponent(detailView.trade)}`).catch(() => null)]);
+    }
     catch (err) { $("#ad-body").replaceChildren(h("p", { class: "error", text: err.message })); return; }
+    if (detailView.kind !== kind || detailView.id !== id) return;      // another algo was opened meanwhile
     detailView.data = d;
     const a = d.algo, t = d.totals;
     const money = (v) => (v == null ? "–" : (v > 0 ? "+" : v < 0 ? "−" : "") + "₹" + inr2.format(Math.abs(v)));
@@ -2114,6 +2119,8 @@
         tile("Total", money(t.total), "realised + unrealised", tone(t.total)),
         tile("Open positions", t.held ? `${t.held} ${noun}${t.held === 1 ? "" : "s"}` : "None",
           d.orders.length ? `Pending orders: ${d.orders.length}, waiting at the broker or for the trade window` : "Pending orders: none")),
+      line ? algoPnl.detail(line, { priceName: kind === "fno" ? a.underlying : a.symbol, open: Boolean(kind === "fno" ? a.book : a.position),
+        pick: (key) => { detailView.trade = key; loadAlgoDetail(); } }) : null,
       h("h3", { text: kind === "fno" ? "Each leg" : "Each stock" }),
       h("div", { class: "scroll" }, table([
         { label: "Stock / contract", get: (g) => g.symbol + otherMode(g) }, { label: "Status", get: status },
@@ -2279,6 +2286,7 @@
           h("dt", { text: "Last signal" }), h("dd", { text: signal }),
           a.pending ? h("dt", { text: "Pending order" }) : null,
           a.pending ? h("dd", { text: `${a.pending.side} ${a.pending.quantity} at ${rupees(a.pending.price, 2)}, order ${a.pending.order_id}, sent ${a.pending.placed}` }) : null),
+        algoPnl.card(a.pnl_line),
         h("details", {}, h("summary", { text: "Activity" }),
           h("pre", { class: "log", text: a.log.slice().reverse().map((e) => `${e.time_ist}  ${e.message}`).join("\n") })));
     }));
@@ -3271,6 +3279,7 @@
           h("dt", { text: "Exit rules" }), h("dd", { text: risk }),
           h("dt", { text: "Position" }), h("dd", { text: book ? `${book.phase}${book.pnl != null ? ` · P&L ${fnoRupees(book.pnl)}` : ""} · margin about ${rupees(book.margin)} · opened ${book.opened} IST${book.exit_plan ? ` · exits ${book.exit_plan.text}` : ""}` : "flat" }),
           h("dt", { text: "Realised" }), h("dd", { text: `${fnoRupees(a.realized)} over ${a.trades} trade(s), after charges` })),
+        algoPnl.card(a.pnl_line),
         book ? h("div", { class: "scroll" }, h("table", {},
           h("thead", {}, h("tr", {}, ["Leg", "Expiry", "Qty", "Held", "Avg", "Pending"].map((t) => h("th", { text: t })))),
           h("tbody", {}, book.legs.map((g) => h("tr", {}, h("td", { class: g.action > 0 ? "up" : "down", text: `${g.action > 0 ? "BUY" : "SELL"} ${g.tradingsymbol}` }),
