@@ -211,6 +211,7 @@ class FnoAlgoEngine:
         self._algos: dict[str, dict] = {}
         self._price_error: str | None = None
         self._retry_at: dict[str, datetime] = {}
+        self.pnl_log = None                     # algopnl.AlgoPnl, set by the server: each trade's P&L by the minute
         with contextlib.suppress(OSError, json.JSONDecodeError):
             stored = json.loads(self.path.read_text(encoding="utf-8"))
             if isinstance(stored, list):
@@ -761,6 +762,8 @@ class FnoAlgoEngine:
                                 "them yourself, then delete.")
             del self._algos[algo_id]
             self._save()
+            if self.pnl_log:
+                self.pnl_log.forget(f"fno:{algo_id}")
 
     def forget_book(self, algo_id: str) -> dict:
         """Mark a stopped algo flat, after its legs were dealt with by hand."""
@@ -771,6 +774,7 @@ class FnoAlgoEngine:
             if algo["book"]:
                 legs = ", ".join(f"{g['tradingsymbol']} {g['open_qty']}" for g in algo["book"]["legs"] if g["open_qty"])
                 self._log(algo, f"Open legs cleared by hand ({legs or 'none'}); no order was sent.")
+                self._track_end(algo, None, "legs cleared by hand")
             algo["book"] = None
             self._save()
             return _copy(algo)
@@ -1883,6 +1887,7 @@ class FnoAlgoEngine:
             if g.get("enter") or (g.get("at") and clock < g["at"]):
                 g["wait"] = True                 # its own entry time or rule is later: its strike is picked then
         algo["book"] = {"phase": "opening", "direction": direction, "opened": self._now().strftime("%Y-%m-%d %H:%M"),
+                        "track": self._now().strftime("%Y-%m-%d %H:%M:%S"),
                         "day": today, "spot": round(plan["spot"], 2), "near": plan["near"], "far": plan["far"],
                         "exits": plan["exits"], "margin": plan["margin"], "legs": plan["legs"], "reason": None, "peak": 0.0,
                         "lots_open": algo["lots"], "steps_done": 0, "partials": [], "adds_done": 0, "adds": [],
@@ -2151,6 +2156,7 @@ class FnoAlgoEngine:
             if prices.get(g["instrument"]):
                 g["seen"] = prices[g["instrument"]]          # the last price seen, for a paper square-off without one
         pnl = self.mtm(algo, prices)
+        self._track(algo, pnl, prices, underlying)
         if underlying and prices.get(underlying):
             try:
                 self._breakeven_alerts(algo, prices, prices[underlying], pnl)
@@ -2274,6 +2280,48 @@ class FnoAlgoEngine:
                    or (g.get("reentry") and g["open_qty"] < g["quantity"]) for g in book["legs"]):
             return self._begin_close(algo, "every leg has exited on its own rules", block=True)
         return f"Running: open, P&L {'−' if pnl < 0 else ''}₹{abs(pnl):,.0f}", True
+
+    # -- the P&L line (algopnl) -----------------------------------------------------------------------------------
+
+    @staticmethod
+    def track_key(book: dict | None) -> str | None:
+        """Names one trade of the algo on its P&L line (a position opened before the line existed: its entry time)."""
+        return (book.get("track") or book["opened"]) if book else None
+
+    def _chart_price_name(self, algo: dict) -> str | None:
+        """The price drawn beside the P&L when the breakeven alerts do not already read one."""
+        if not self._metal(algo):
+            return spot_name(algo["underlying"])
+        return next((g["instrument"] for g in algo["book"]["legs"] if g["type"] == "FUT" and g["open_qty"]), None)
+
+    def _track(self, algo: dict, pnl: float | None, prices: dict, name: str | None = None) -> None:
+        """One point of the trade's P&L line, at most one a minute. ``name``: the price already read to draw beside it."""
+        book, source = algo["book"], f"fno:{algo['id']}"
+        if not self.pnl_log or pnl is None or not any(g["avg"] for g in book["legs"]):   # every leg still waits
+            return
+        key = self.track_key(book)
+        if not self.pnl_log.due(source, key):
+            return
+        name = name or self._chart_price_name(algo)
+        price = prices.get(name) if name else None
+        if name and not price:
+            with contextlib.suppress(Exception):               # the line does without it; the position's rules must run
+                price = self.desk.last_price(name)[0]
+        self.pnl_log.record(source, key, pnl, price, book["opened"])
+
+    def _track_end(self, algo: dict, pnl: float | None, reason: str) -> None:
+        if self.pnl_log:
+            self.pnl_log.finish(f"fno:{algo['id']}", self.track_key(algo["book"]), pnl, reason)
+
+    def track_stopped(self, mode: str, price_of) -> None:
+        """Keep the P&L line of stopped algos that still hold legs: no check of theirs runs to record it."""
+        with self._lock:
+            for algo in self._algos.values():
+                book = algo["book"]
+                if not book or algo["enabled"] or algo["exit_requested"] or algo["mode"] != mode or not self._session_open(algo):
+                    continue
+                prices = {g["instrument"]: price_of(g["instrument"]) for g in book["legs"] if g["open_qty"]}
+                self._track(algo, self.mtm(algo, prices), prices)
 
     # -- breakeven alerts -----------------------------------------------------------------------------------------
 
@@ -2944,6 +2992,7 @@ class FnoAlgoEngine:
         self._log(algo, f"Flat: {book['reason']}. Trade P&L ₹{pnl:,.2f} after charges.")
         self.desk.notifier.notify(f"F&O algo “{algo['name']}” closed", f"{book['reason']} · ₹{pnl:,.0f} · {algo['mode']}",
                                   "good" if pnl >= 0 else "warn")
+        self._track_end(algo, pnl, book["reason"])
         self._plan_again(algo, book)
         algo["book"] = None
         if algo["exit_requested"]:

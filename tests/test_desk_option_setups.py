@@ -101,4 +101,4 @@ def test_the_page_loads_the_builder_before_the_app(client):
     page = client.get("/").text
     assert page.index("/static/strategy.js") < page.index("/static/strategy-result.js") < page.index("/static/app.js")
     worker = client.get("/sw.js").text
-    assert all(f"/static/{name}" in worker for name in ("strategy.js", "strategy-result.js", "strategy.css"))
+    assert all(f"/static/{name}" in worker for name in ("strategy.js", "strategy-result.js", "algo-pnl.js", "strategy.css"))

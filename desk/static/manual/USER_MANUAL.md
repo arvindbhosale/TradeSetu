@@ -2213,6 +2213,16 @@ Open **Activity** to see everything the algo did and why.
 - An intraday limit order still unfilled after 3 minutes is cancelled.
 - Deleting or stopping an algo never sells its shares.
 
+### Overall P&L chart of an algo
+
+Every stock and F&O algo that holds a position shows this chart on its card, with the P&L now, the highest and the lowest since entry. It runs from the entry to the close, over as many days as the trade lasts. Example: opened Monday, +₹1,000 at Tuesday's close, −₹500 at Wednesday's: the line shows both and everything between.
+
+- **What it counts**: the whole trade. Open legs at their price at that minute, plus what is already booked (closed legs, profit steps), less the charges paid so far. When the trade closes, the last point is its booked result.
+- **Details** shows the same chart larger, with the index or stock price beside it (dotted, right scale). Move over it for the time and P&L of a point. A trade over several days also has a table with each day's P&L at the end of the day, its change, highest and lowest. **Trade** switches to earlier trades of that algo; a closed trade is kept for 400 days.
+- One point is recorded a minute while the market is open, also for a stopped algo that still holds its position. Nights and holidays are left out of the chart.
+- Nothing is recorded while the desk is off or the broker gives no prices: the line then has a break. A position opened before this chart was added starts from the first minute recorded.
+- Crypto algos and Overnight option buying do not have this chart.
+
 ### Close algo positions yourself
 
 - **Exit** on an algo (in the list or in its Details) closes what it holds now and stops it. It also works on a stopped algo that still holds shares: it only sells, it does not start trading again.

@@ -63,6 +63,7 @@ README = """{app} backup, made {made} IST
 
 desk/      settings, paper and live books, algos, journals, and everything recorded:
            option_history.db   option prices, day by day and minute by minute (SQLite)
+           algo_pnl.db         each algo trade's P&L, minute by minute (SQLite)
            sim_history.db      1-minute prices downloaded for the Option Simulator (SQLite)
            prices/             stock and index candles
            indexflow/          index stocks flow, one folder a day
