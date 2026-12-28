@@ -2963,6 +2963,22 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     def fno_algo_exit(algo_id: str):
         return fno_algos.request_exit(algo_id)
 
+    @app.get("/api/fno-algos/{algo_id}/adjust")
+    def fno_algo_adjust_view(algo_id: str, expiry: str = ""):
+        return finite(fno_algos.adjust_view(algo_id, expiry))
+
+    @app.post("/api/fno-algos/{algo_id}/adjust/preview")
+    def fno_algo_adjust_preview(algo_id: str, payload: dict):
+        return finite(fno_algos.adjust_preview(algo_id, body_of(payload)))
+
+    @app.post("/api/fno-algos/{algo_id}/adjust")
+    def fno_algo_adjust(algo_id: str, payload: dict):
+        return fno_algos.adjust(algo_id, body_of(payload))
+
+    @app.post("/api/fno-algos/{algo_id}/match-broker")
+    def fno_algo_match_broker(algo_id: str):
+        return fno_algos.match_broker(algo_id)
+
     @app.post("/api/fno-algos/{algo_id}/run")
     def fno_algo_run(algo_id: str):
         algo = fno_algos.get(algo_id)
