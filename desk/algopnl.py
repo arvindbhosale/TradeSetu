@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS trades(
   UNIQUE(source, key));
 CREATE TABLE IF NOT EXISTS points(
   trade INTEGER NOT NULL, at TEXT NOT NULL, pnl REAL NOT NULL, price REAL, PRIMARY KEY(trade, at)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS ran(
+  source TEXT NOT NULL, day TEXT NOT NULL, mode TEXT NOT NULL, size REAL NOT NULL, total REAL,
+  PRIMARY KEY(source, day)) WITHOUT ROWID;
 """
 
 
@@ -60,6 +63,7 @@ class AlgoPnl:
         self._lock = threading.RLock()
         self._db: sqlite3.Connection | None = None
         self._last: dict[tuple[str, str], str] = {}         # the minute last written for a trade
+        self._ran: dict[str, tuple] = {}                    # what was last written about an algo's day
 
     def _open(self) -> sqlite3.Connection:
         if self._db is None:
@@ -129,6 +133,36 @@ class AlgoPnl:
             except (sqlite3.Error, OSError):
                 logger.exception("the close of %s was not recorded", source)
 
+    def ran(self, source: str, mode: str, size: float, total: float | None = None) -> None:
+        """The algo was running, or holding something, today: what its yearly figures count as a day. ``size``: its
+        budget or lots. ``total``: its P&L in dollars since it was created, for crypto algos, which have no line."""
+        now = self._now()
+        day, row = now.strftime("%Y-%m-%d"), (now.strftime(STAMP if total is not None else "%Y-%m-%d"), mode, size)
+        with self._lock:
+            if self._ran.get(source) == row:
+                return
+            try:
+                with self._open() as db:
+                    db.execute("INSERT OR REPLACE INTO ran(source, day, mode, size, total) VALUES(?, ?, ?, ?, ?)",
+                               (source, day, mode, float(size), None if total is None else round(float(total), 2)))
+            except (sqlite3.Error, OSError):
+                logger.exception("the day of %s was not recorded", source)
+                return
+            self._ran[source] = row
+
+    def days(self, source: str) -> dict:
+        """``lines``: each trade with its P&L at the end of every recorded day. ``ran``: the days the algo ran."""
+        with self._lock:
+            db = self._open()
+            lines = {r["id"]: {"opened": r["opened"], "closed": r["closed"], "days": {}} for r in db.execute(
+                "SELECT id, opened, closed FROM trades WHERE source = ? ORDER BY opened, id", (source,))}
+            for r in db.execute("SELECT p.trade, substr(p.at, 1, 10) AS day, p.pnl, MAX(p.at) FROM points p JOIN trades t "
+                                "ON t.id = p.trade WHERE t.source = ? GROUP BY p.trade, substr(p.at, 1, 10)", (source,)):
+                lines[r["trade"]]["days"][r["day"]] = r["pnl"]
+            ran = {r["day"]: {"mode": r["mode"], "size": r["size"], "total": r["total"]}
+                   for r in db.execute("SELECT day, mode, size, total FROM ran WHERE source = ?", (source,))}
+        return {"lines": list(lines.values()), "ran": ran}
+
     def finish_open(self, source: str, reason: str) -> None:
         for key in self._unfinished(source, None):
             self.finish(source, key, None, reason)
@@ -137,10 +171,12 @@ class AlgoPnl:
         """The algo was deleted: its lines go with it."""
         with self._lock:
             self._last = {k: v for k, v in self._last.items() if k[0] != source}
+            self._ran.pop(source, None)
             try:
                 with self._open() as db:
                     db.execute("DELETE FROM points WHERE trade IN (SELECT id FROM trades WHERE source = ?)", (source,))
                     db.execute("DELETE FROM trades WHERE source = ?", (source,))
+                    db.execute("DELETE FROM ran WHERE source = ?", (source,))
             except (sqlite3.Error, OSError):
                 logger.exception("the P&L lines of %s were not deleted", source)
 
@@ -150,6 +186,8 @@ class AlgoPnl:
         """One point for each stock algo of ``mode`` holding shares, and the booked result of any that has sold."""
         for algo in (a for a in algos if a["mode"] == mode):
             source = f"stock:{algo['id']}"
+            if algo.get("enabled") or algo["position"]:
+                self.ran(source, mode, algo.get("budget") or 0)
             legs = ledger.legs(f"algo:{algo['name']}", price_of, (mode,))
             leg = next((g for g in legs if g["status"] == "Active"), None)
             if leg and not algo["position"]:

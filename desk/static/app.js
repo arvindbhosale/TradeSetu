@@ -1061,7 +1061,7 @@
         if (levels) params = { ...params, direction: 1 };          // a stock algo buys only
         await stockAlgo({ symbol: body.symbol, strategy, strategy_params: params, interval: body.interval,
           trade_type: body.trade_type, max_hold_days: body.max_hold_days || 0, late_candles: body.late_candles || 0,
-          late_max_pct: body.late_max_pct || 1, exits: levels ? null : body.exits,
+          late_max_pct: body.late_max_pct || 1, backtest: backtestOf(result, result.params.capital * result.params.allocation_pct / 100), exits: levels ? null : body.exits,
           steps: levels ? null : body.steps, adds: levels ? null : body.adds });
       } else if (kind === "optimise") {
         await stockAlgo({ symbol: body.symbol, strategy: body.strategy, strategy_params: optimiserPick(result).params, interval: body.interval,
@@ -1075,7 +1075,7 @@
           expiry_kind: body.expiry_kind, ...readExpiryPick($("#bt-deploy-expiry")), schedule: body.mode, entry_time: body.entry_time, exit_time: body.exit_time,
           exit_days_before: body.exit_days_before, exit_weekday: body.exit_weekday ?? null, exit_expiry: body.exit_expiry ?? null, min_days: body.min_days, strategy: body.strategy, weekdays: body.weekdays, dte: body.dte || [], k: body.k, w: body.w,
           legs: body.legs, lots: body.lots, leg_exits: body.leg_exits, leg_scope: body.leg_scope, hedge_exit: body.hedge_exit || "all", play: body.play || null, max_loss: maxLoss, target: Number(body.target_rs || 0),
-          stop_pct: Number(body.stop_pct || 0), target_pct: Number(body.target_pct || 0), pct_of: body.pct_of || "premium", rr: Number(body.rr || 0), margin_pct: body.margin_pct, mode, steps: body.steps, adds: body.adds, lock: body.lock || null, entry_filter: body.entry_filter || null } });
+          stop_pct: Number(body.stop_pct || 0), target_pct: Number(body.target_pct || 0), pct_of: body.pct_of || "premium", rr: Number(body.rr || 0), margin_pct: body.margin_pct, mode, steps: body.steps, adds: body.adds, lock: body.lock || null, entry_filter: body.entry_filter || null, backtest: backtestOf(result, body.lots) } });
         made.push(name); await refreshFnoAlgos();
       } else if (kind === "options") {
         // Bought calls lean bullish (on while the strategy is long); bought puts bearish (on once it has turned flat),
@@ -1086,6 +1086,7 @@
           const call = side === "calls", each = sides.length > 1 ? `${name} ${side}` : name;
           await api("/fno-algos", { method: "POST", body: { name: each, kind: "structure", structure: "custom", bias: call ? "bull" : "bear",
             legs: [{ side: "BUY", type: call ? "CE" : "PE", strikes: call ? -m : m, lots: 1, expiry: "near" }],
+            backtest: sides.length > 1 ? null : backtestOf(result, body.lots),      // calls and puts together say little about either
             underlying: body.underlying, expiry_kind: optionsExpiryKind(body.underlying), ...readExpiryPick($("#bt-deploy-expiry")),
             schedule: "signal", strategy: body.strategy, strategy_params: body.strategy_params, interval: body.interval || "1d",
             ...(intraday ? { trade_type: body.trade_type || "intraday" } : {}),
@@ -1109,7 +1110,7 @@
         await api("/fno-algos", { method: "POST", body: { name, kind: "futures", underlying: body.underlying,
           expiry_kind: "monthly", ...night, lots: body.lots,
           max_loss: maxLoss, target: Number(body.target_rs || 0), stop_pct: Number(body.stop_pct || 0), target_pct: Number(body.target_pct || 0),
-          rr: Number(body.rr || 0), margin_pct: body.margin_pct, mode, steps: body.steps, adds: body.adds } });
+          rr: Number(body.rr || 0), margin_pct: body.margin_pct, mode, steps: body.steps, adds: body.adds, backtest: backtestOf(result, body.lots) } });
         made.push(name); await refreshFnoAlgos();
       }
       const tab = ["stock", "optimise", "aiscan"].includes(kind) ? "stocks" : "fno";
@@ -1122,6 +1123,20 @@
     busy(button, false);
   }
   $("#bt-deploy-go").addEventListener("click", createDeployedAlgo);
+
+  // Calmar with its warning: a short test, or one with few trades, may not have met its worst fall yet.
+  function calmarTile(m, checks) {
+    const thin = checks && [checks.few_trades ? `under ${checks.min_trades || 30} trades` : "", checks.short_period ? "under a year" : ""].filter(Boolean).join(", ");
+    return h("div", { class: "tile" }, h("div", { class: "k", text: "Calmar" }), h("div", { class: "v", text: m.calmar == null ? "–" : m.calmar.toFixed(2) }),
+      h("div", { class: "s" + (thin && m.calmar != null ? " warn" : ""), text: m.calmar == null ? "worst fall too small to divide by" : thin ? `A guide only: ${thin}` : "CAGR ÷ max drawdown" }));
+  }
+
+  // What an algo keeps of the backtest it is made from. ``size``: the lots or the rupees that backtest traded with.
+  function backtestOf(r, size) {
+    const m = r.metrics, c = m.checks || {};
+    return { sharpe: m.sharpe, calmar: m.calmar, cagr_pct: m.cagr_pct, max_drawdown_pct: m.max_drawdown_pct, trades: m.trades,
+      capital: r.params.capital, size, start: r.period.start, end: r.period.end, short: Boolean(c.few_trades || c.short_period) };
+  }
 
   function renderBacktest(r) {
     lastBacktest = r;
@@ -1137,6 +1152,7 @@
       tile("CAGR", pct(m.cagr_pct), r.benchmark ? `${r.benchmark_name} ${pct(r.benchmark.cagr_pct)}` : null),
       tile("Max drawdown", pct(m.max_drawdown_pct, false), `on ${m.max_drawdown_date}`),
       tile("Sharpe", m.sharpe == null ? "–" : m.sharpe.toFixed(2), `Sortino ${m.sortino == null ? "–" : m.sortino.toFixed(2)}`),
+      calmarTile(m, m.checks),
       tile("Win rate", m.win_rate_pct == null ? "–" : m.win_rate_pct + "%", `${m.trades} closed trade${m.trades === 1 ? "" : "s"}`),
       tile("Profit factor", m.profit_factor == null ? "–" : m.profit_factor.toFixed(2), `In market ${m.exposure_pct}% of days`),
       tile("Final value", rupees(m.final_value), `from ${rupees(r.params.capital)}`),
@@ -1158,6 +1174,7 @@
     const stat = (label, get, fmt) => ({ label, get, fmt });
     const rows = [stat("Total return", (x) => x.total_return_pct, pct), stat("CAGR", (x) => x.cagr_pct, pct),
       stat("Volatility", (x) => x.volatility_pct, (v) => pct(v, false)), stat("Sharpe", (x) => x.sharpe, (v) => (v == null ? "–" : v.toFixed(2))),
+      stat("Calmar", (x) => x.calmar, (v) => (v == null ? "–" : v.toFixed(2))),
       stat("Max drawdown", (x) => x.max_drawdown_pct, (v) => pct(v, false)), stat("Final value", (x) => x.final_value, (v) => rupees(v))];
     const cols = [{ name: r.strategy.name, data: m }, { name: "Buy & hold", data: r.buy_hold }];
     if (r.benchmark) cols.push({ name: r.benchmark_name, data: r.benchmark });
@@ -2119,6 +2136,7 @@
         tile("Total", money(t.total), "realised + unrealised", tone(t.total)),
         tile("Open positions", t.held ? `${t.held} ${noun}${t.held === 1 ? "" : "s"}` : "None",
           d.orders.length ? `Pending orders: ${d.orders.length}, waiting at the broker or for the trade window` : "Pending orders: none")),
+      algoPnl.ratios(a.ratios),
       line ? algoPnl.detail(line, { priceName: kind === "fno" ? a.underlying : a.symbol, open: Boolean(kind === "fno" ? a.book : a.position),
         pick: (key) => { detailView.trade = key; loadAlgoDetail(); } }) : null,
       h("h3", { text: kind === "fno" ? "Each leg" : "Each stock" }),
@@ -2280,6 +2298,7 @@
             + (a.product !== "MIS" && a.max_hold_days ? ` · sold after ${a.max_hold_days} day${a.max_hold_days > 1 ? "s" : ""} held` : "") }),
           h("dt", { text: "Exit rules" }), h("dd", { text: a.exits_text }),
           h("dt", { text: "Budget" }), h("dd", { text: rupees(a.budget) }),
+          h("dt", { text: "Sharpe · Calmar" }), h("dd", {}, algoPnl.ratioLine(a.ratios)),
           a.queued ? h("dt", { text: "Queued" }) : null, a.queued ? h("dd", { text: `${a.queued.side} (${a.queued.reason}), waiting for the trade window` }) : null,
           a.protect ? h("dt", { text: "Protected by" }) : null, a.protect ? h("dd", { text: `GTT ${a.protect}` }) : null,
           h("dt", { text: "Position" }), h("dd", { text: a.position ? `${a.position} shares at ${rupees(a.average_price, 2)}${a.entry_at ? ` · opened ${a.entry_at} IST` : ""}` : "flat" }),
@@ -2336,7 +2355,12 @@
       busy(button, true, dalgo.editing ? "Saving…" : "Creating…");
       try {
         if (dalgo.editing) await api(`/delta-algos/${dalgo.editing}`, { method: "PUT", body });
-        else await api("/delta-algos", { method: "POST", body });
+        else {
+          // The backtest goes with the algo only while the form still says what was tested.
+          const bt = dalgo.backtest, same = bt && body.instrument === "future" && JSON.stringify(body.strategy_params) === bt.params
+            && ["symbol", "strategy", "interval", "direction", "leverage", "stop_loss_pct", "target_pct", "day_loss_limit"].every((k) => body[k] === bt.body[k]);
+          await api("/delta-algos", { method: "POST", body: { ...body, backtest: same ? bt.sent : null } });
+        }
         resetDeltaForm(); refreshDeltaAlgos();
       } catch (err) { showError("#dalgo-error", err); } finally { busy(button, false); }
     });
@@ -2348,7 +2372,7 @@
 
   function resetDeltaForm() {
     const form = $("#form-dalgo");
-    dalgo.editing = null; form.reset(); $("#dalgo-editing").hidden = true;
+    dalgo.editing = null; dalgo.backtest = null; form.reset(); $("#dalgo-editing").hidden = true;
     $("#dalgo-form-title").textContent = "New crypto algo (Delta Exchange India)";
     $("button[type=submit]", form).textContent = "Create algo";
     form.strategy.dispatchEvent(new Event("change")); loadDeltaContract();
@@ -2420,7 +2444,9 @@
           h("dt", { text: "Trades" }), h("dd", { text: a.instrument === "option" ? `${a.strategy_name} on ${a.symbol}, ${a.interval} candles · buys ${a.direction === "long" ? "calls" : a.direction === "short" ? "puts" : "calls and puts"} (${a.option_offset ? `${Math.abs(a.option_offset)} ${a.option_offset > 0 ? "out of" : "in"} the money` : "ATM"}, expiry ${a.option_min_hours}h+ away) · ${rupees(a.budget)} a trade` : `${a.strategy_name} on ${a.symbol}, ${a.interval} candles · ${DIRECTION_WORDS[a.direction]} · ${rupees(a.budget)} margin at ${a.leverage}x` }),
           h("dt", { text: "Exit rules" }), h("dd", { text: [a.stop_loss_pct ? `Stoploss ${a.stop_loss_pct}%` : "no Stoploss", a.target_pct ? `Target ${a.target_pct}%` : "no Target", a.day_loss_limit ? `daily loss limit ${rupees(a.day_loss_limit)}` : null].filter(Boolean).join(" · ") }),
           h("dt", { text: "Position" }), h("dd", { text: pos }),
-          h("dt", { text: "P&L" }), h("dd", { text: `${rupees(a.realised_inr)} booked (${a.trades.length} trade(s)), today ${rupees(a.day_inr)}, after fees, at ₹${data.inr_rate} a dollar` })),
+          h("dt", { text: "P&L" }), h("dd", { text: `${rupees(a.realised_inr)} booked (${a.trades.length} trade(s)), today ${rupees(a.day_inr)}, after fees, at ₹${data.inr_rate} a dollar` }),
+          h("dt", { text: "Sharpe · Calmar" }), h("dd", {}, algoPnl.ratioLine(a.ratios))),
+        h("details", {}, h("summary", { text: "Sharpe and Calmar" }), algoPnl.ratios(a.ratios)),
         a.trades.length ? h("details", {}, h("summary", { text: "Trades" }), table(
           [{ label: "Side", get: (t) => t.side }, { label: "Contracts", get: (t) => t.contracts, num: true },
             { label: "Entry", get: (t) => usd(t.entry, 4), num: true }, { label: "Exit", get: (t) => usd(t.exit, 4), num: true },
@@ -2511,6 +2537,7 @@
       h("p", { class: "hint", text: `${out.config.strategy_name} on ${out.config.symbol}, ${out.config.interval} candles, ${out.candles.toLocaleString()} candles from ${out.first} to ${out.last} IST (Delta Exchange India). ₹${out.rate} a dollar.` }),
       h("div", { class: "tiles" }, tile("Net P&L", rupees(out.total_inr), tone(out.total_inr)), tile("Return on margin", pct(out.return_pct)),
         tile("Trades", String(out.count)), tile("Win rate", `${out.win_rate}%`), tile("Worst drawdown", rupees(out.max_drawdown_inr), "neg"),
+        tile("Sharpe", out.sharpe == null ? "–" : out.sharpe.toFixed(2)), calmarTile(out, out),
         tile("Best / worst trade", `${rupees(out.best_inr)} / ${rupees(out.worst_inr)}`)),
       out.skipped_small ? h("p", { class: "hint warn", text: `${out.skipped_small} signal(s) skipped: the budget was below one contract's margin.` }) : null,
       equitySvg(out.equity),
@@ -2523,6 +2550,8 @@
         form.strategy.value = body.strategy; form.strategy.dispatchEvent(new Event("change"));
         Object.entries(body.strategy_params || {}).forEach(([k, v]) => { const el = form.querySelector(`[name="p_${k}"]`); if (el) el.value = v; });
         form.name.value = `${body.symbol} ${out.config.strategy_name}`.slice(0, 40).replace(/[^A-Za-z0-9 \-_&.]/g, " ");
+        dalgo.backtest = { body, params: JSON.stringify(readParams("#dalgo-params")), sent: { sharpe: out.sharpe, calmar: out.calmar, cagr_pct: out.cagr_pct, max_drawdown_pct: out.max_drawdown_pct,
+          trades: out.count, capital: body.budget, size: body.budget, start: body.from, end: body.to, short: out.few_trades || out.short_period } };
         form.mode.value = "paper"; loadDeltaContract(); form.scrollIntoView({ behavior: "smooth" });
       } })),
       out.trades.length ? h("details", {}, h("summary", { text: `Trades (${out.count}${out.count > out.trades.length ? `, newest ${out.trades.length} shown` : ""})` }), h("div", { class: "scroll" }, table(
@@ -3278,7 +3307,8 @@
           h("dt", { text: "Trades" }), h("dd", { text: `${a.kind === "futures" ? `${a.underlying} near-month futures, ${{ long: "buy only", short: "sell only", both: "buy and sell" }[a.direction] || a.direction}` : `${a.structure_name}${a.legs_text ? ` (${a.legs_text})` : ""} · ${a.underlying} ${a.expiry_text || a.expiry_kind}`} · ${a.lots} lot(s) · ${how}` }),
           h("dt", { text: "Exit rules" }), h("dd", { text: risk }),
           h("dt", { text: "Position" }), h("dd", { text: book ? `${book.phase}${book.pnl != null ? ` · P&L ${fnoRupees(book.pnl)}` : ""} · margin about ${rupees(book.margin)} · opened ${book.opened} IST${book.exit_plan ? ` · exits ${book.exit_plan.text}` : ""}` : "flat" }),
-          h("dt", { text: "Realised" }), h("dd", { text: `${fnoRupees(a.realized)} over ${a.trades} trade(s), after charges` })),
+          h("dt", { text: "Realised" }), h("dd", { text: `${fnoRupees(a.realized)} over ${a.trades} trade(s), after charges` }),
+          h("dt", { text: "Sharpe · Calmar" }), h("dd", {}, algoPnl.ratioLine(a.ratios))),
         algoPnl.card(a.pnl_line),
         book ? h("div", { class: "scroll" }, h("table", {},
           h("thead", {}, h("tr", {}, ["Leg", "Expiry", "Qty", "Held", "Avg", "Pending"].map((t) => h("th", { text: t })))),
@@ -5154,6 +5184,7 @@
       ...r.params_names.map((name) => ({ label: name, num: true, get: (x) => x.params[name] })),
       { label: r.objective_name, num: true, get: (x) => (x.score == null ? "too few trades" : x.score) },
       { label: "Return", num: true, get: (x) => pct(x.metrics.total_return_pct), tone: (x) => tone(x.metrics.total_return_pct) },
+      ...[["sharpe", "Sharpe"], ["calmar", "Calmar"]].filter(([k]) => k !== r.objective).map(([k, label]) => ({ label, num: true, get: (x) => (x.metrics[k] == null ? "–" : x.metrics[k].toFixed(2)) })),
       { label: "Max DD", num: true, get: (x) => pct(x.metrics.max_drawdown_pct, false) }, { label: "Trades", num: true, get: (x) => x.metrics.trades },
       { label: "Win rate", num: true, get: (x) => (x.metrics.win_rate_pct == null ? "–" : x.metrics.win_rate_pct + "%") }], r.grid, ""));
     renderLuck(r);
@@ -5253,6 +5284,7 @@
       tile("Total return", pct(m.total_return_pct), `${r.period[0]} to ${r.period[1]}`, tone(m.total_return_pct)),
       tile("Yearly return", pct(m.cagr_pct), `worst fall ${pct(m.max_drawdown_pct, false)}`),
       tile("Trades", String(m.trades), m.win_rate_pct == null ? "" : `${m.win_rate_pct}% made money`),
+      tile("Sharpe", m.sharpe == null ? "–" : m.sharpe.toFixed(2), "above the safe rate in Settings"), calmarTile(m, m),
       tile("Average hold", m.avg_days == null ? "–" : `${m.avg_days} days`, m.open_position ? "a trade is still open" : null),
       tile("Move together", r.correlation.toFixed(2), "correlation of daily moves; 1 = always together"),
       tile("Gap closes in", r.half_life_days == null ? "does not" : `~${r.half_life_days} days`, "time for the gap to halve"));
@@ -7444,6 +7476,7 @@
     "cagr": { t: (v, n) => `Growth per year, compounded.` + (n != null && n > -100 ? ` At ${v} a year, ₹1,00,000 becomes ${lakh(100000 * Math.pow(1 + n / 100, 5))} in 5 years.` : ""), link: MANUAL.backtest },
     "max drawdown": { t: (v, n) => `The worst fall from a peak to a low: ${v}.` + (n != null && Math.abs(n) < 100 ? ` To get back from a fall of ${Math.abs(n).toFixed(1)}% needs a gain of ${((1 / (1 - Math.abs(n) / 100) - 1) * 100).toFixed(1)}%. Ask yourself whether you would have kept trading through it.` : ""), link: MANUAL.backtest },
     "sharpe": { t: (v, n) => `Return above the risk-free rate (Settings) for each unit of ups and downs, per year.` + (n == null ? "" : n < 0 ? ` ${v} is below 0: a safe deposit did better.` : n < 1 ? ` ${v}: some return, but a lot of swing for it.` : n < 2 ? ` ${v}: a good return for the swing.` : ` ${v} is unusually high: check for too few trades or settings fitted to this period.`) + " Sortino counts only the falls.", link: MANUAL.backtest },
+    "calmar": { t: (v, n) => "Yearly return (CAGR) ÷ the worst fall from a peak." + (n == null ? " Not shown when the worst fall is 0.5% or less." : n < 0 ? ` ${v} is below 0: it lost money.` : n < 1 ? ` ${v}: the worst fall was bigger than a year's return.` : n < 3 ? ` ${v}: a year's return was ${v} times the worst fall.` : ` ${v} is unusually high: often a period with no bad stretch in it.`) + " It counts only the worst fall that happened in this period; a bigger one may still come. Read it with Sharpe: option selling can show a high Sharpe until its first big loss.", link: MANUAL.backtest },
     "win rate": { t: (v) => `${v} of trades made money. On its own it says little: winning 40% of trades pays if the average win is well above the average loss, and winning 80% loses money if one loss wipes out many wins. Read it with Profit factor and the average win and loss.`, link: MANUAL.results },
     "profit factor": { t: (v, n) => (n == null ? "Money won ÷ money lost." : `₹${n.toFixed(2)} won for every ₹1 lost.`) + " Under 1 loses money. About 1.5 or more after charges is healthy; very high values from a few trades are usually luck.", link: MANUAL.backtest },
     "final value": { t: (v) => `What the capital grew (or shrank) to: ${v}, after every charge.`, link: MANUAL.backtest },
@@ -7571,6 +7604,7 @@
       c.few_trades
         ? item("warn", `Only ${c.trades} closed trade${c.trades === 1 ? "" : "s"}. Under ${c.min_trades}, the result can be luck: test a longer period or other stocks before trusting it.`)
         : item("ok", `${c.trades} closed trades: enough to read the averages, if the period has both rising and falling markets.`),
+      ...(c.short_period ? [item("warn", `The test covers only ${c.months} month${c.months === 1 ? "" : "s"}. CAGR and Calmar stretch that to a full year, and the worst fall may not have happened yet: use at least a year, better one with a sharp fall in it.`)] : []),
       c.beats_safe
         ? item("ok", `Beat a safe ${c.safe_rate_pct}% a year (the risk-free rate in Settings). ${rupees(capital)} at that rate would be ${rupees(c.safe_final)}; this ended at ${rupees(final)}.`)
         : item("warn", `Did not beat a safe ${c.safe_rate_pct}% a year (the risk-free rate in Settings). ${rupees(capital)} at that rate would be ${rupees(c.safe_final)}; this ended at ${rupees(final)}. The risk bought nothing.`));

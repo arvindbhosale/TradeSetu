@@ -40,7 +40,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import data, market
+from . import algoratios, data, market
 from .delta import RESOLUTIONS, DeltaClient, DeltaError, _num, round_tick
 from .settings import home
 
@@ -66,6 +66,7 @@ _BLANK = {
     "log": [], "trades": [], "realised_usd": 0.0, "day": None, "day_usd": 0.0, "day_stopped": None,
     "exit_requested": False, "blocked": None, "leverage_set": None, "since_us": 0,
     "instrument": "future", "option_offset": 0, "option_min_hours": 12, "held": None, "spot": None,
+    "backtest": None, "rules_changed": None,
 }
 OPTION_EXIT_HOURS = 1.0                # sell a held option this long before it expires
 
@@ -77,6 +78,8 @@ class DeltaAlgos:
         self.settings, self.library, self.notifier = settings, library, notifier
         self.path = path or home() / "delta_algos.json"
         self._now = now
+        self.pnl_log = None                    # algopnl.AlgoPnl, set by the server: each algo's P&L by the day
+        self._mark: dict[str, tuple] = {}      # the last price read for an algo, its contract's size, the option priced
         self._factory = client_factory or (lambda cfg: DeltaClient(cfg.get("api_key", ""), cfg.get("api_secret", ""),
                                                                     bool(cfg.get("testnet"))))
         self._client: tuple[tuple, DeltaClient] | None = None
@@ -204,7 +207,8 @@ class DeltaAlgos:
             if any(a["name"].lower() == cfg["name"].lower() for a in self._algos.values()):
                 raise DeltaAlgoError("An algo with that name already exists.")
             algo = {**json.loads(json.dumps(_BLANK)), **cfg, "id": secrets.token_hex(6),
-                    "created": self._now().isoformat(timespec="seconds")}
+                    "created": self._now().isoformat(timespec="seconds"),
+                    "backtest": algoratios.snapshot(raw.get("backtest"))}
             self._algos[algo["id"]] = algo
             self._log(algo, f"Created: {self._summary(algo)}.")
             self._save()
@@ -221,6 +225,7 @@ class DeltaAlgos:
                 raise DeltaAlgoError("Stop the live algo before editing it.")
             if any(a["id"] != algo_id and a["name"].lower() == cfg["name"].lower() for a in self._algos.values()):
                 raise DeltaAlgoError("An algo with that name already exists.")
+            algoratios.mark_edit(algo, [k for k in cfg if cfg[k] != algo.get(k)], self._now())
             algo.update(cfg)
             if algo["position"]:
                 self._set_levels(algo)
@@ -329,6 +334,7 @@ class DeltaAlgos:
                 self._notify(f"Crypto algo “{algo['name']}” is blocked", status, "bad",
                              key=f"delta-blocked:{algo['id']}:{status}")
             algo["status"] = status
+            self._record(algo)
             self._save()
             return {"status": status, "algo": json.loads(json.dumps(algo))}
 
@@ -348,6 +354,7 @@ class DeltaAlgos:
             product, price = client.product(algo["held"]), self._option_exit_price(client, algo["held"], live)
             algo["spot"] = spot
         self._roll_day(algo, now)
+        self._mark[algo["id"]] = (price, product["contract_value"], algo.get("held"))
 
         if live and not self._sync(algo, client, product, price):
             return f"Blocked: {algo['blocked']}"
@@ -438,6 +445,19 @@ class DeltaAlgos:
                 return "Blocked: live orders are off in Settings"
             self._open(algo, client, product, price, want, f"{bar} signal")
         return self._running(algo)
+
+    def _record(self, algo: dict) -> None:
+        """The algo's P&L in dollars since it was created, booked and open: the last figure of its day so far."""
+        mark = self._mark.pop(algo["id"], None)
+        if self.pnl_log is None or mark is None:           # no price this time: nothing new to say
+            return
+        price, contract_value, priced = mark
+        if algo.get("held") != priced:                     # an option bought just now: that price was the future's
+            price = algo["entry_price"]
+        total = algo["realised_usd"]
+        if algo["position"]:
+            total += (price - algo["entry_price"]) * _held_side(algo) * abs(algo["position"]) * contract_value
+        self.pnl_log.ran(f"delta:{algo['id']}", algo["mode"], algo["budget"], total)
 
     def _running(self, algo: dict) -> str:
         if not algo["position"]:

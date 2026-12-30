@@ -553,28 +553,41 @@ def _points(series: pd.Series) -> list:
     return [[d.strftime("%Y-%m-%d"), round(float(v), 2)] for d, v in series.items()]
 
 
-def _curve_stats(curve: pd.Series, params: BacktestParams) -> dict:
+MIN_FALL_PCT = 0.5       # a worst fall this small divides to a Calmar that means nothing
+
+
+def calmar_ratio(cagr_pct: float | None, max_drawdown_pct: float | None) -> float | None:
+    """Yearly return ÷ worst fall from a peak; None when the fall is too small to divide by."""
+    fall = abs(max_drawdown_pct or 0)
+    return (cagr_pct or 0) / fall if fall > MIN_FALL_PCT else None
+
+
+def _curve_stats(curve: pd.Series, params: BacktestParams, year: int = TRADING_DAYS) -> dict:
+    """``year``: how many of the curve's days make a year (crypto trades on all 365)."""
     start, end = float(curve.iloc[0]), float(curve.iloc[-1])
     base = params.capital if curve.iloc[0] == params.capital else start
     years = max((curve.index[-1] - curve.index[0]).days, 1) / 365.25
     total = end / base - 1
     cagr = (end / base) ** (1 / years) - 1 if end > 0 else -1.0
     returns = curve.pct_change().dropna()
-    rf_daily = params.risk_free_rate_pct / 100 / TRADING_DAYS
+    rf_daily = params.risk_free_rate_pct / 100 / year
     excess = returns - rf_daily
     sd = returns.std(ddof=1)
-    sharpe = float(excess.mean() / sd * math.sqrt(TRADING_DAYS)) if sd and sd > 0 else None
+    broke = float(curve.min()) <= 0         # nothing left: a daily % change means nothing from there on
+    sharpe = float(excess.mean() / sd * math.sqrt(year)) if sd and sd > 0 and not broke else None
     downside = math.sqrt(float((np.minimum(excess, 0) ** 2).mean())) if len(excess) else 0.0
-    sortino = float(excess.mean() / downside * math.sqrt(TRADING_DAYS)) if downside > 0 else None
+    sortino = float(excess.mean() / downside * math.sqrt(year)) if downside > 0 and not broke else None
     peak = curve.cummax()
     drawdown = curve / peak - 1
     trough = drawdown.idxmin()
+    calmar = calmar_ratio(cagr * 100, float(drawdown.min()) * 100)
     return {
         "final_value": round(end, 2), "total_return_pct": round(total * 100, 2),
         "cagr_pct": round(cagr * 100, 2),
-        "volatility_pct": round(float(sd) * math.sqrt(TRADING_DAYS) * 100, 2) if sd == sd else None,
+        "volatility_pct": round(float(sd) * math.sqrt(year) * 100, 2) if sd == sd else None,
         "sharpe": None if sharpe is None else round(sharpe, 2),
         "sortino": None if sortino is None else round(sortino, 2),
+        "calmar": None if calmar is None else round(calmar, 2),
         "max_drawdown_pct": round(float(drawdown.min()) * 100, 2),
         "max_drawdown_date": trough.strftime("%Y-%m-%d"),
     }
@@ -604,6 +617,7 @@ def _metrics(curve, trades, params, total_charges, in_market) -> dict:
 
 
 MIN_TRADES = 30          # fewer closed trades than this and the result says little about the strategy
+MIN_YEARS = 0.95         # a shorter test (a year less its last few days) is stretched to a year by CAGR and Calmar
 MONTE_CARLO_RUNS = 1000
 
 
@@ -614,6 +628,7 @@ def checks(pnls: list[float], capital: float, final: float, years: float, safe_r
     times, one by one and in runs of consecutive trades)."""
     safe_final = capital * (1 + safe_rate_pct / 100) ** years
     out = {"trades": len(pnls), "min_trades": MIN_TRADES, "few_trades": len(pnls) < MIN_TRADES,
+           "months": round(years * 12, 1), "short_period": years < MIN_YEARS,
            "safe_rate_pct": safe_rate_pct, "safe_final": round(safe_final, 2), "beats_safe": final > safe_final}
     mc = montecarlo.simulate(pnls, capital, safe_final, runs=runs, seed=seed)
     if mc:

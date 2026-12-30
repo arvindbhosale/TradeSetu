@@ -13,6 +13,7 @@ import math
 import pandas as pd
 
 from . import montecarlo
+from .backtest import MIN_TRADES, MIN_YEARS, BacktestParams, _curve_stats
 from .deltaalgo import GST, _sign, _wanted
 
 WARMUP_BARS = 300
@@ -90,6 +91,12 @@ def _report(trades: list[dict], equity: list, cfg: dict, rate: float, skipped: i
     wins = [t for t in trades if t["pnl_inr"] > 0]
     total = round(sum(t["pnl_inr"] for t in trades), 2)
     step = max(1, len(curve) // 600)
+    # The account at the end of each day, on the budget: crypto trades every day, so a year is 365 of them.
+    value = pd.concat([pd.Series([0.0], index=[curve.index[0].normalize() - pd.Timedelta(days=1)]),
+                       curve.groupby(curve.index.normalize()).last()]) + cfg["budget"] if len(curve) else None
+    stats = _curve_stats(value, BacktestParams(capital=cfg["budget"], risk_free_rate_pct=cfg.get("risk_free_rate_pct", 6.5)),
+                         365) if value is not None else {}
+    years = (value.index[-1] - value.index[0]).days / 365.25 if value is not None else 0.0
     return {"trades": trades[-500:], "count": len(trades), "wins": len(wins),
             "win_rate": round(100 * len(wins) / len(trades), 1) if trades else 0.0, "total_inr": total,
             "return_pct": round(100 * total / cfg["budget"], 1), "max_drawdown_inr": round(drawdown, 2),
@@ -97,5 +104,7 @@ def _report(trades: list[dict], equity: list, cfg: dict, rate: float, skipped: i
             "worst_inr": min((t["pnl_inr"] for t in trades), default=0.0),
             "equity": [{"time": int(pd.Timestamp(t).value // 1_000_000_000), "value": round(float(v), 2)}
                        for t, v in curve.iloc[::step].items()],
+            **{k: stats.get(k) for k in ("sharpe", "calmar", "cagr_pct", "max_drawdown_pct")},
+            "few_trades": len(trades) < MIN_TRADES, "short_period": years < MIN_YEARS, "months": round(years * 12, 1),
             "skipped_small": skipped, "rate": rate,
             "monte_carlo": montecarlo.simulate([t["pnl_inr"] for t in trades], cfg["budget"])}

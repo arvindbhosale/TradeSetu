@@ -72,7 +72,7 @@ import pandas as pd
 
 from tradingagents.dataflows.symbols import kite_instrument, normalize_symbol, safe_ticker_component
 
-from . import data, market, risk, scalein, scaleout
+from . import algoratios, data, market, risk, scalein, scaleout
 from .broker import MIS_MARGIN_PCT, Desk, OrderRejected
 from .kite import KiteError
 from .settings import home
@@ -296,7 +296,8 @@ class AlgoEngine:
             if any(a["name"].lower() == config["name"].lower() for a in self._algos.values()):
                 raise AlgoError("An algo with that name already exists.")
             algo = {**json.loads(json.dumps(_BLANK)), **config, "id": uuid.uuid4().hex[:10],
-                    "created": self._now().strftime("%Y-%m-%d %H:%M:%S")}
+                    "created": self._now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "backtest": algoratios.snapshot(raw.get("backtest"))}
             self._log(algo, f"Created: {self._summary(algo)}.")
             self._algos[algo["id"]] = algo
             self._save()
@@ -337,6 +338,7 @@ class AlgoEngine:
                     raise AlgoError(f"The target and stoploss of this algo sit at your broker as GTT {algo['protect']}. "
                                     f"Change them there, or close the position first.")
             was_enabled = algo["enabled"]
+            algoratios.mark_edit(algo, changed, self._now())
             algo.update(config)
             if core:
                 # A different stock, strategy or candle is a new algo in all but name: wait for a fresh signal.
@@ -1767,7 +1769,7 @@ _BLANK = {
     "entry_at": None, "steps": None, "steps_done": 0, "entry_qty": 0,
     "adds": None, "adds_done": 0, "add_stop": None, "first_price": None, "first_qty": 0, "risk0": 0.0, "adds_made": [],
     "late_candles": 0, "late_max_pct": 1.0, "stale_from": None,
-    "mc": None, "rp": None, "rule_plan": False,
+    "mc": None, "rp": None, "rule_plan": False, "backtest": None, "rules_changed": None,
 }
 
 

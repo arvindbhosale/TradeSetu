@@ -16,13 +16,13 @@ import math
 import numpy as np
 import pandas as pd
 
-from .backtest import BacktestParams, run_strategy
+from .backtest import BacktestParams, calmar_ratio, run_strategy
 from .luck import heatmap, overfitting_score
 
 MAX_COMBOS = 400
 OBJECTIVES = {
     "sharpe": "Sharpe ratio", "cagr_pct": "Yearly return (CAGR)", "total_return_pct": "Total return",
-    "calmar": "Return ÷ drawdown", "profit_factor": "Profit factor",
+    "calmar": "Calmar ratio (yearly return ÷ worst fall)", "profit_factor": "Profit factor",
 }
 
 
@@ -53,8 +53,8 @@ def grid(strategy, ranges: dict) -> list[dict]:
 
 def score(metrics: dict, objective: str) -> float:
     if objective == "calmar":
-        drawdown = abs(metrics.get("max_drawdown_pct") or 0)
-        return (metrics.get("cagr_pct") or 0) / drawdown if drawdown > 0.5 else -math.inf
+        ratio = calmar_ratio(metrics.get("cagr_pct"), metrics.get("max_drawdown_pct"))
+        return -math.inf if ratio is None else ratio
     value = metrics.get(objective)
     return -math.inf if value is None else float(value)
 
@@ -73,7 +73,7 @@ def _evaluate(bars, strategy, combos, params, objective, min_trades, returns=Non
             curve = pd.Series({pd.Timestamp(d): float(v) for d, v in result["equity"]})
             returns[tuple(sorted(combo.items()))] = curve.pct_change().dropna()
         rows.append({"params": combo, "score": score(metrics, objective) if ok else -math.inf,
-                     "metrics": {k: metrics.get(k) for k in ("total_return_pct", "cagr_pct", "sharpe", "max_drawdown_pct",
+                     "metrics": {k: metrics.get(k) for k in ("total_return_pct", "cagr_pct", "sharpe", "calmar", "max_drawdown_pct",
                                                              "trades", "win_rate_pct", "profit_factor")}})
     rows.sort(key=lambda r: r["score"], reverse=True)
     return rows
