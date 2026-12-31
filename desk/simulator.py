@@ -42,6 +42,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from .charges import DEFAULT_SCHEDULE, futures_charges, order_charges
 from .options import (
     LOT_DEFAULT,
     RATE,
@@ -80,6 +81,8 @@ MAX_LEGS = 20
 VIX_WEEK, VIX_MONTH = 1.0, 0.87
 SKEW = 5.0
 DONOR_MIN_DAYS = 1.0               # a nearest real expiry closer than this (expiry day) says nothing about later ones
+TABLE_CLOSES = 9                   # days between today and the day before expiry shown in the profit table at most
+TABLE_ROWS = 16                    # index levels in the profit table, about
 MTM_MAX_POINTS = 1500             # points on the P&L-over-time chart at most
 WEEKLY_UNDERLYINGS = ("NIFTY", "SENSEX")
 MONTHLY_ONLY_FROM = date(2024, 11, 20)   # other indices lost their weekly expiries
@@ -93,6 +96,60 @@ STRATEGY_NEAR = 0.1                # a ratio further than 10% from the one asked
 def _years(moment: pd.Timestamp, expiry: date) -> float:
     end = pd.Timestamp(expiry) + pd.Timedelta(hours=15, minutes=30)
     return max((end - moment).total_seconds(), 0.0) / (365 * 86400)
+
+
+def exchange_of(underlying: str) -> str:
+    return "BFO" if underlying in ("SENSEX", "BANKEX") else "NFO"
+
+
+def order_fee(kind: str, side: str, qty: int, price: float, exchange: str) -> float:
+    """Brokerage, taxes and exchange fees of one order (``side`` BUY or SELL) at today's rates."""
+    if price <= 0 or qty <= 0:
+        return 0.0
+    if kind == "FUT":
+        return futures_charges(side, qty, price, exchange).total
+    return order_charges(side, qty, price, "NRML", exchange).total
+
+
+def exercise_fee(kind: str, sign: int, qty: int, price: float) -> float:
+    """A lot held to its own expiry sends no order; a bought option in the money pays STT on its intrinsic value."""
+    return price * qty * DEFAULT_SCHEDULE.options_stt_sell_pct if sign > 0 and kind != "FUT" else 0.0
+
+
+def table_moments(moment: pd.Timestamp, end: date, holidays) -> list[pd.Timestamp]:
+    """The columns of the profit table: now, each trading day's close (a spread of them when the expiry is far), the
+    day before expiry and the expiry day also at the open, 12:30 on the expiry day, and the expiry itself (15:30)."""
+    def on(day: date, minute: int) -> pd.Timestamp:
+        return pd.Timestamp(day) + pd.Timedelta(minutes=minute)
+
+    days, day = [], next_trading(moment.date(), holidays)
+    while day < end:
+        days.append(day)
+        day = next_trading(day, holidays)
+    out = [moment]
+    if moment.date() < end:
+        out.append(on(moment.date(), LAST_MIN))
+    closes = days[:-1]
+    if len(closes) > TABLE_CLOSES:
+        closes = [closes[round(i * (len(closes) - 1) / (TABLE_CLOSES - 1))] for i in range(TABLE_CLOSES)]
+    out += [on(d, LAST_MIN) for d in closes]
+    if days:
+        out += [on(days[-1], OPEN_MIN), on(days[-1], LAST_MIN)]
+    out += [on(end, OPEN_MIN), on(end, 12 * 60 + 30)]
+    last = on(end, LAST_MIN + 1)
+    return [moment] + [x for x in out[1:] if moment < x < last] + [last]
+
+
+def table_levels(spot: float, move: float, strikes, step: float) -> list[float]:
+    """Round index levels for the profit table, highest first, with the index's own level among them. They cover 1.6
+    expected moves (``move``, in points) and every strike within 3."""
+    near = [k for k in strikes if abs(k - spot) <= 3 * move]
+    low = min([spot - 1.6 * move] + [k - step for k in near])
+    high = max([spot + 1.6 * move] + [k + step for k in near])
+    gap = next((step * k for k in (1, 2, 4, 5, 10, 20, 40, 50, 100) if (high - low) / (step * k) <= TABLE_ROWS), step * 200)
+    first, last = math.floor(low / gap), math.ceil(high / gap)
+    levels = {float(i * gap) for i in range(first, last + 1) if i > 0 and abs(i * gap - spot) > 0.01}
+    return sorted(levels | {round(spot, 2)}, reverse=True)
 
 
 def hhmm(minute: int) -> int:
@@ -1104,7 +1161,7 @@ class Simulator:
 
     def analyse(self, underlying: str, at, legs, target_at=None, iv_change: float = 0.0, spot_change: float = 0.0,
                 lot_size: int | None = None, multiplier: int = 1, points: int = 241, iv_crush: float = 4.0,
-                risk_basis: dict | None = None) -> dict:
+                risk_basis: dict | None = None, day_table: bool = False) -> dict:
         underlying = underlying.upper()
         if underlying not in SPOT:
             raise ValueError(f"underlying must be one of {', '.join(SPOT)}")
@@ -1155,6 +1212,38 @@ class Simulator:
 
         def pnl(s: float, when, at_near: bool, extra: float | None = 0.0) -> float:
             return realised + sum(g["sign"] * (worth(g, s, when, at_near, extra) - g["entry"]) * g["open"] * unit for g in live)
+
+        def by_day() -> dict | None:
+            """P&L for index levels (rows) at moments up to the first expiry (columns), at the changed IV, with the
+            charges of the whole trade (orders sent so far and closing what is open there) kept apart."""
+            running = [g for g in live if g["years"] > 0]
+            if not running:
+                return None
+            end = min(g["expiry"] for g in (open_options or running))
+            moments = table_moments(moment, end, holidays)
+            exchange, buy, sell = exchange_of(underlying), "BUY", "SELL"
+            paid = sum(order_fee(g["kind"], buy if g["sign"] > 0 else sell, g["lots"] * unit, g["entry"], exchange)
+                       + sum(order_fee(g["kind"], sell if g["sign"] > 0 else buy, x["lots"] * unit, x["price"], exchange)
+                             for x in g["exits"] if x["at"] <= moment) for g in valued if g["entered"])
+            ends = [atm_vol * math.sqrt(max((when - moment).total_seconds(), 0.0) / (365 * 86400)) for when in moments]
+            levels = table_levels(spot, spot * max(ends[-1], 0.003), [g["strike"] for g in live if g["kind"] != "FUT"],
+                                  STRIKE_STEP.get(underlying, 50))
+            rows = []
+            for s in levels:
+                money, fees = [], []
+                for j, when in enumerate(moments):
+                    final = j == len(moments) - 1
+                    total, cost = realised, paid
+                    for g in live:
+                        value, qty = worth(g, s, when, final and bool(near)), g["open"] * unit
+                        total += g["sign"] * (value - g["entry"]) * qty
+                        cost += (exercise_fee(g["kind"], g["sign"], qty, value) if g["years"] <= 0 or (final and g["expiry"] == end)
+                                 else order_fee(g["kind"], sell if g["sign"] > 0 else buy, qty, value, exchange))
+                    money.append(round(total, 2))
+                    fees.append(round(cost, 2))
+                rows.append({"spot": s, "pnl": money, "charges": fees})
+            return {"columns": [{"at": when.strftime("%Y-%m-%dT%H:%M"), "low": round(spot * math.exp(-sd), 2),
+                                 "high": round(spot * math.exp(sd), 2)} for when, sd in zip(moments, ends, strict=True)], "rows": rows}
 
         strikes = sorted({g["strike"] for g in live if g["kind"] != "FUT"})
         horizon = max(t_near, 1 / 365)
@@ -1310,6 +1399,7 @@ class Simulator:
             "target_table": table,
             "model_legs": sum(1 for g in valued if g["src"] == "model"),
             "iv_risk": iv_risk,
+            "day_table": by_day() if day_table and live and not flat else None,
         }
 
     # ---- ready-made strategies

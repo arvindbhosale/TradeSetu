@@ -78,7 +78,7 @@ function lastClose() {
 
 const KEEP = ["underlying", "at", "expiry", "atm", "legs", "lotSize", "multiplier", "notes", "target", "targetFollows", "ivChange", "ivCrush",
   "mtmStep", "straddleStep", "wheelZoom", "showOi", "sortBy", "view", "plan", "askRr", "riskBy", "group", "riskFilter",
-  "page", "test", "editing", "charges"];
+  "page", "test", "editing", "charges", "unit", "showMove", "linkStrikes", "tableCharges"];
 
 const S = {
   root: /** @type {HTMLElement|null} */ (null), shown: false, busy: false, timer: 0, histTimer: 0,
@@ -88,7 +88,9 @@ const S = {
   view: "payoff", lower: "positions", hideChain: false, error: "", drawer: "", saved: /** @type {any[]} */ ([]),
   history: /** @type {any} */ (null), run: false, runStep: "+1m", exitPick: /** @type {Record<string, number>} */ ({}),
   zoom: /** @type {Record<string, number[]|null>} */ ({}), wheelZoom: false, mtmStep: 5, straddle: /** @type {any} */ (null), straddleStep: 5,
-  showOi: false, sortBy: "",
+  showOi: false, sortBy: "", chartW: 720, redraw: /** @type {(() => void)|null} */ (null),
+  // Profit table and the strikes under the payoff: ₹ or a % of margin / premium, the cell being read, strikes moved together.
+  unit: "rs", showMove: true, linkStrikes: false, tableCharges: true, pin: /** @type {any} */ (null),
   strategies: /** @type {any[]} */ ([]), group: "neutral", riskFilter: "all", askRr: "1", riskBy: { kind: "move", move: 2, amount: 5000 },
   plan: /** @type {any} */ (null), undo: /** @type {any} */ (null),
   // Manual backtests: the page shown, the backtest chosen, its results, the trade being changed and what was just added.
@@ -127,11 +129,16 @@ function legsBody() {
 
 async function analyse() {
   if (!S.legs.length) { S.result = null; S.mtm = null; return; }
-  const spotChange = S.spotRef == null || !S.chain ? 0 : S.spotRef - S.chain.spot;
-  S.result = await api("/sim/analyse", { method: "POST", body: { underlying: S.underlying, at: S.at, legs: legsBody(), target_at: S.target,
-    iv_change: S.ivChange, spot_change: spotChange, lot_size: S.lotSize, multiplier: S.multiplier, iv_crush: S.ivCrush || 4,
-    risk_basis: S.plan?.basis || null } });
+  S.result = await analysis();
   if (S.view === "mtm") await loadMtm();
+}
+
+/** The desk's answer for the positions as they are now. */
+function analysis() {
+  const spotChange = S.spotRef == null || !S.chain ? 0 : S.spotRef - S.chain.spot;
+  return api("/sim/analyse", { method: "POST", body: { underlying: S.underlying, at: S.at, legs: legsBody(), target_at: S.target,
+    iv_change: S.ivChange, spot_change: spotChange, lot_size: S.lotSize, multiplier: S.multiplier, iv_crush: S.ivCrush || 4,
+    risk_basis: S.plan?.basis || null, day_table: S.view === "table" } });
 }
 
 async function loadMtm() {
@@ -218,19 +225,45 @@ function addLeg(side, kind, row) {
   work(analyse);
 }
 
-/** Move a position one strike up or down. Its entry price becomes the new strike's price at the minute it was entered. */
-function shiftStrike(g, dir) {
-  if (g.kind === "FUT" || g.exits.length) return;
-  const strike = g.strike + dir * (S.chain?.step || 50);
-  if (strike <= 0) return;
-  work(async () => {
-    const probe = { id: g.id, side: g.side, lots: g.lots, kind: g.kind, strike, expiry: g.expiry, entry: g.entry, entry_at: g.entry_at, exits: [], on: true };
-    const then = await api("/sim/analyse", { method: "POST", body: { underlying: S.underlying, at: g.entry_at, legs: [probe], lot_size: S.lotSize, multiplier: S.multiplier } });
-    const leg = then.legs[0];
-    if (!leg || !leg.entered) throw new Error(`No ${nf0.format(strike)} ${g.kind} price at ${clockOf(g.entry_at)}.`);
-    g.strike = strike; g.entry = leg.ltp;
-    await analyse();
+/** Positions with some strikes moved by ``shift`` points. Each entry price becomes the new strike's price at the
+ *  minute it was entered; ``seen`` keeps prices already asked for. The positions passed in are left as they are. */
+async function movedLegs(legs, ids, shift, seen = new Map()) {
+  const moved = legs.filter((g) => ids.includes(g.id)).map((g) => ({ ...g, strike: g.strike + shift }));
+  if (moved.some((g) => g.strike <= 0)) throw new Error("There is no strike that low.");
+  const key = (g) => [g.entry_at, g.kind, g.strike, g.expiry].join(" ");
+  const ask = moved.filter((g) => !seen.has(key(g)));
+  for (const at of new Set(ask.map((g) => g.entry_at))) {
+    const then = ask.filter((g) => g.entry_at === at);
+    const r = await api("/sim/analyse", { method: "POST", body: { underlying: S.underlying, at, lot_size: S.lotSize, multiplier: S.multiplier,
+      legs: then.map((g) => ({ id: g.id, side: g.side, lots: g.lots, kind: g.kind, strike: g.strike, expiry: g.expiry, entry: g.entry, entry_at: g.entry_at, exits: [], on: true })) } });
+    for (const g of then) {
+      const leg = r.legs.find((x) => x.id === g.id);
+      if (!leg || !leg.entered) throw new Error(`No ${nf0.format(g.strike)} ${g.kind} price at ${clockOf(g.entry_at)}.`);
+      seen.set(key(g), leg.ltp);
+    }
+  }
+  for (const g of moved) g.entry = seen.get(key(g));
+  return legs.map((g) => moved.find((x) => x.id === g.id) || g);
+}
+
+const canMove = (g) => g.kind !== "FUT" && !g.exits.length;
+
+/** The positions that move with ``g``: itself, or every option leg when strikes move together. */
+const movesWith = (g) => S.linkStrikes ? S.legs.filter((x) => x.on && canMove(x)).map((x) => x.id) : [g.id];
+
+/** Move positions by whole strikes and work everything out again. */
+function moveStrikes(ids, shift, seen) {
+  if (!shift || !ids.length) return Promise.resolve();
+  return work(async () => {
+    const before = S.legs;
+    S.legs = await movedLegs(S.legs, ids, shift, seen);
+    try { await analyse(); } catch (err) { S.legs = before; throw err; }
   });
+}
+
+/** Move a position one strike up or down. */
+function shiftStrike(g, dir) {
+  if (canMove(g)) moveStrikes([g.id], dir * (S.chain?.step || 50));
 }
 
 function legResult(g) { return S.result ? S.result.legs.find((x) => x.id === g.id) : null; }
@@ -414,8 +447,8 @@ function rightPanel() {
         stat("Later legs lose all time value", rupees(risk.max_loss_no_time_value), "", cls(risk.max_loss_no_time_value))))
     : r.max_loss != null ? h("p", { class: "hint" }, "Max loss is fixed: every leg expires on the same date, so IV cannot change it. It changes only if you add, exit or resize legs.") : null;
   const views = h("div", { class: "sim-tabs" },
-    ...[["strategies", "Ready-made strategies"], ["payoff", "Payoff"], ["mtm", "P&L over time"], ["straddle", "Rolling straddle"], ["oi", "OI by strike"]].map(([k, t]) => h("button", { type: "button", "aria-pressed": String(S.view === k),
-      onclick: () => { S.view = k; if (k === "mtm") work(loadMtm); else if (k === "straddle") work(loadStraddle); else render(); } }, t)),
+    ...[["strategies", "Ready-made strategies"], ["payoff", "Payoff"], ["table", "Profit table"], ["mtm", "P&L over time"], ["straddle", "Rolling straddle"], ["oi", "OI by strike"]].map(([k, t]) => h("button", { type: "button", "aria-pressed": String(S.view === k),
+      onclick: () => { S.view = k; if (k === "mtm") work(loadMtm); else if (k === "table") work(analyse); else if (k === "straddle") work(loadStraddle); else render(); } }, t)),
     h("span", { class: "grow" }),
     S.hideChain ? h("button", { type: "button", class: "link", onclick: () => { S.hideChain = false; render(); } }, "Show chain") : null);
   let body;
@@ -426,7 +459,7 @@ function rightPanel() {
   else if (!r) body = [h("p", { class: "hint" }, "Buy (B) or sell (S) from the chain to build positions, or start from a ready-made strategy. Step the clock to see them move."), strategiesPanel()];
   else body = S.view === "mtm" ? mtmChart() : [r.flat ? h("p", { class: "hint" }, r.legs.some((x) => x.entered)
     ? "These positions cancel each other (same option bought and sold), so the payoff is flat at the booked P&L."
-    : "No position is open at this minute: your entries are later in the day. Step forward to see them.") : null, payoffBlock()];
+    : "No position is open at this minute: your entries are later in the day. Step forward to see them.") : null, S.view === "table" ? profitTable() : payoffBlock()];
   return h("div", { class: "sim-panel" }, views, alone || !r ? null : planBar(), alone ? null : stats,
     !alone && r && r.rr_counted ? h("p", { class: "hint" }, countedText(r.rr_counted)) : null,
     alone ? null : ivRisk, body, r && S.view !== "strategies" ? lowerBlock() : null);
@@ -545,6 +578,14 @@ function fitText(o) {
   return ["PE", "CE"].filter((k) => by[k].length).map((k) => by[k].sort((a, b) => a - b).map((v) => nf0.format(v)).join(" / ") + " " + k).join(" · ");
 }
 
+/** The index levels the payoff opens on: 2.6 expected moves each way and every strike. Reset zoom shows them all. */
+function payoffView() {
+  const r = S.result, one = r.sigma.find((b) => b.k === 1), step = S.chain.step;
+  if (!one) return null;
+  const move = one.level - r.spot, strikes = S.legs.filter((g) => g.on && g.kind !== "FUT").map((g) => g.strike);
+  return [Math.min(r.spot - 2.6 * move, ...strikes.map((k) => k - 3 * step)), Math.max(r.spot + 2.6 * move, ...strikes.map((k) => k + 3 * step))];
+}
+
 function payoffBlock() {
   const r = S.result, c = S.chain;
   const [tday, ttime] = S.target.split("T");
@@ -557,13 +598,11 @@ function payoffBlock() {
       h("span", {}, h("i", { style: "border-color:var(--good)" }), `At expiry (${dayMonth(r.near_expiry || c.expiry)})`),
       h("span", {}, h("i", { style: "border-color:var(--sim-target);border-top-style:dashed" }), `On target (${dayMonth(r.target_at)} ${clockOf(r.target_at)})`),
       c.rows.some((x) => x.CE.oi || x.PE.oi) ? h("label", { class: "check", title: "Open interest by strike behind the payoff" },
-        h("input", { type: "checkbox", checked: S.showOi, onchange: (e) => { S.showOi = e.target.checked; render(); } }), " OI") : null),
-    zoomable("payoff", [r.payoff[0].spot, r.payoff[r.payoff.length - 1].spot], payoffChart, "payoff"),
-    h("div", { class: "sim-ctrl" },
-      h("span", { class: "step" }, "Change IV:",
-        h("button", { type: "button", onclick: () => { S.ivChange -= 1; work(analyse); } }, "−"),
-        h("b", {}, `${S.ivChange > 0 ? "+" : ""}${S.ivChange}%`),
-        h("button", { type: "button", onclick: () => { S.ivChange += 1; work(analyse); } }, "+")),
+        h("input", { type: "checkbox", checked: S.showOi, onchange: (e) => { S.showOi = e.target.checked; persist(); render(); } }), " OI") : null,
+      moveBox(), h("span", { class: "grow" }), unitButtons()),
+    zoomable("payoff", [r.payoff[0].spot, r.payoff[r.payoff.length - 1].spot], payoffChart, "payoff", payoffView()),
+    strikeHelp(),
+    h("div", { class: "sim-ctrl" }, ivStep(),
       h("span", { class: "step" }, "Target on:",
         h("input", { type: "date", value: tday, min: S.at.slice(0, 10), max: r.near_expiry || undefined, onchange: (e) => e.target.value && setTarget(e.target.value, th, tm) }),
         h("select", { onchange: (e) => setTarget(tday, e.target.value, tm) }, ...[9, 10, 11, 12, 13, 14, 15].map((x) => h("option", { value: pad(x), selected: pad(x) === th }, pad(x)))),
@@ -579,6 +618,89 @@ function payoffBlock() {
     S.spotRef != null || !S.targetFollows || S.ivChange
       ? h("p", { class: "sim-note" }, `P&L if the index is at ${nf0.format(r.ref_spot)} on ${dayMonth(r.target_at)} ${clockOf(r.target_at)}`
         + (S.ivChange ? ` with IV ${S.ivChange > 0 ? "+" : ""}${S.ivChange}` : "") + ": ", h("b", { class: cls(r.projected) }, rupees(r.projected))) : null);
+}
+
+/** Volatility points added to every leg, for the payoff on the target date and the profit table. */
+function ivStep() {
+  const set = (v) => { S.ivChange = v; work(analyse); };
+  return h("span", { class: "step" }, "Change IV:",
+    h("button", { type: "button", "aria-label": "Lower volatility", onclick: () => set(S.ivChange - 1) }, "−"),
+    h("b", {}, `${S.ivChange > 0 ? "+" : ""}${S.ivChange}%`),
+    h("button", { type: "button", "aria-label": "Higher volatility", onclick: () => set(S.ivChange + 1) }, "+"),
+    S.ivChange ? h("button", { type: "button", class: "link", onclick: () => set(0) }, "Reset") : null);
+}
+
+function moveBox() {
+  return h("label", { class: "check", title: "Where the index is likely to be: about 2 chances in 3 that it stays inside, from the options' own volatility" },
+    h("input", { type: "checkbox", checked: S.showMove, onchange: (e) => { S.showMove = e.target.checked; persist(); render(); } }), " Expected move");
+}
+
+/** What profit is shown in: ₹, % of the Est. margin, or % of the premium. The last needs a premium worth dividing by:
+ *  a calendar opened for ₹19 would show thousands of percent. */
+function units() {
+  const r = S.result, list = /** @type {[string, string, number][]} */ ([["rs", "₹", 0]]);
+  if (r && r.margin > 0) list.push(["margin", "% of margin", r.margin]);
+  if (r && Math.abs(r.net) >= 0.01 * (r.margin || 1)) list.push(["premium", r.credit ? "% of credit" : "% of premium paid", Math.abs(r.net)]);
+  return list;
+}
+const unitNow = () => units().find((u) => u[0] === S.unit) || units()[0];
+function unitButtons() {
+  const now = unitNow()[0];
+  return h("span", { class: "sim-steps", role: "group", "aria-label": "Show profit as" }, ...units().map(([k, label]) =>
+    h("button", { type: "button", "aria-pressed": String(k === now), onclick: () => { S.unit = k; persist(); render(); } }, label)));
+}
+const percent = (v, base) => { const p = v / base * 100, a = Math.abs(p).toFixed(Math.abs(p) < 99.95 ? 1 : 0); return (p < 0 && Number(a) ? "−" : "") + a + "%"; };
+/** Rupees in the chosen unit, with its sign. */
+const inUnit = (v) => { const base = unitNow()[2]; return base ? percent(v, base) : rupees(v); };
+
+/** P&L at index levels (down) on the days to expiry (across). */
+function profitTable() {
+  const t = S.result.day_table;
+  if (!t) return h("p", { class: "hint" }, S.busy ? "Working out the table…" : "The table needs an open position that has not expired.");
+  const cols = t.columns, rows = t.rows, spot = S.result.spot, base = unitNow()[2];
+  const net = (row, j) => row.pnl[j] - (S.tableCharges ? row.charges[j] : 0);
+  const all = rows.flatMap((row) => cols.map((_, j) => net(row, j)));
+  const top = Math.max(...all, 1), low = Math.max(...all.map((v) => -v), 1);
+  const show = (v) => base ? percent(v, base) : (v < 0 && Math.round(v) ? "−" : "") + nf0.format(Math.abs(v));
+  const last = cols.length - 1, when = (j) => j === 0 ? "now" : `${dayMonth(cols[j].at)}, ${j === last ? "expiry" : clockOf(cols[j].at)}`;
+  const read = h("div", { class: "sim-read", "aria-live": "polite" });
+  let marked = /** @type {any} */ (null);
+  const pick = (i, j, td) => {
+    const row = rows[i], v = net(row, j);
+    S.pin = { spot: row.spot, at: cols[j].at };
+    if (marked) marked.classList.remove("read");
+    marked = td; td.classList.add("read");
+    read.replaceChildren(h("span", {}, `${S.underlying} at ${nf0.format(row.spot)}, ${when(j)}`), h("b", { class: cls(v) }, rupees(v)),
+      h("span", { class: "src" }, `${percent(v, S.result.margin || 1)} of margin · ${S.tableCharges ? "after" : "before"} about ${rupees(row.charges[j])} charges`));
+  };
+  const inside = (i, j) => rows[i] && rows[i].spot >= cols[j].low && rows[i].spot <= cols[j].high;
+  const body = rows.map((row, i) => {
+    const now = row.spot === spot, away = (row.spot / spot - 1) * 100;
+    return h("tr", { class: now ? "now" : "" }, h("th", { scope: "row" }, nf0.format(row.spot), h("small", {}, now ? " now" : ` ${away > 0 ? "+" : "−"}${Math.abs(away).toFixed(1)}%`)),
+      ...cols.map((_, j) => {
+        const v = net(row, j), depth = Math.round(6 + 44 * Math.min(1, Math.abs(v) / (v >= 0 ? top : low)));
+        const edge = S.showMove && inside(i, j) ? (inside(i - 1, j) ? "" : " move-top") + (inside(i + 1, j) ? "" : " move-end") : "";
+        const td = h("td", { class: edge.trim(), style: `background-color:color-mix(in srgb, var(${v >= 0 ? "--good" : "--bad"}) ${depth}%, var(--surface))` }, show(v));
+        td.addEventListener("click", () => pick(i, j, td));
+        if (S.pin && S.pin.spot === row.spot && S.pin.at === cols[j].at) pick(i, j, td);
+        return td;
+      }));
+  });
+  if (!marked) read.append(h("span", { class: "src" }, "Press a cell to read it in rupees."));
+  const holds = S.result.legs.some((x) => x.src === "model");
+  return h("div", {},
+    h("div", { class: "sim-ctrl" }, ivStep(), moveBox(),
+      h("label", { class: "check", title: "Brokerage, STT, exchange fees, stamp duty and GST of getting in and out, at today's rates" },
+        h("input", { type: "checkbox", checked: S.tableCharges, onchange: (e) => { S.tableCharges = e.target.checked; persist(); render(); } }), " After charges"),
+      h("span", { class: "grow" }), unitButtons()),
+    h("div", { class: "sim-days", tabindex: "0", role: "region", "aria-label": "Profit or loss by index level and day" }, h("table", {},
+      h("thead", {}, h("tr", {}, h("th", { scope: "col" }, S.underlying), ...cols.map((c, j) => h("th", { scope: "col" }, dayMonth(c.at), h("small", {}, j === 0 ? "Now" : j === last ? "Expiry" : clockOf(c.at) === "15:29" ? "Close" : clockOf(c.at)))))),
+      h("tbody", {}, ...body))),
+    read,
+    h("p", { class: "sim-note" }, (S.showMove ? "Blue lines: the expected move, about 2 chances in 3 that the index is between them on that day. " : "")
+      + `Every cell keeps volatility where it is now${S.ivChange ? ` ${S.ivChange > 0 ? "+" : "−"}${Math.abs(S.ivChange)} points` : ""}; it will move, so try Change IV. `
+      + "No spread or slippage is counted." + (holds ? " Some legs have model prices." : ""),
+      S.hideChain ? null : h("button", { type: "button", class: "link", onclick: () => { S.hideChain = true; render(); } }, "Hide the option chain for more room")));
 }
 
 /** Line chart helper: x/y scales over the given ranges inside a padded box. */
@@ -601,30 +723,39 @@ function ticks(lo, hi, n) {
 }
 
 /** The payoff between index levels ``range`` (zoomed in or the whole of it). */
-function payoffChart(range) {
-  const r = S.result, W = 720, H = 300;
-  const [lo, hi] = range, all = r.payoff;
+function payoffChart(range, W) {
+  const r = S.result, chips = strikeChips(range, W), below = chips.height, H = 300 + below;
+  const [lo, hi] = range, [, , base] = unitNow(), scale = base ? 100 / base : 1;
+  const all = r.payoff.map((p) => ({ spot: p.spot, expiry: p.expiry * scale, target: p.target * scale }));
+  const say = (v) => base ? percent(v, 100) : rupees(v);
   // The points inside, and one either side so the lines reach the edges.
   const pts = all.filter((p, i) => (p.spot >= lo && p.spot <= hi) || (p.spot < lo && all[i + 1] && all[i + 1].spot > lo) || (p.spot > hi && all[i - 1] && all[i - 1].spot < hi));
   const inside = pts.filter((p) => p.spot >= lo && p.spot <= hi);
   const ys = (inside.length ? inside : pts).flatMap((p) => [p.expiry, p.target]);
-  const f = frame(W, H, [lo, hi], ys);
-  const svg = s("svg", { class: "sim-chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Payoff chart" });
+  const f = frame(W, H, [lo, hi], ys, { b: 24 + below });
+  const svg = s("svg", { class: "sim-chart", viewBox: `0 0 ${W} ${H}`, style: `height:${H}px`, role: "group", "aria-label": "Payoff chart" });
   const zero = Math.max(f.pad.t, Math.min(H - f.pad.b, f.Y(0)));
   // Profit and loss areas under the expiry line, clipped above and below zero.
   const path = pts.map((p, i) => `${i ? "L" : "M"}${f.X(p.spot).toFixed(1)},${f.Y(p.expiry).toFixed(1)}`).join("");
   const area = `${path}L${f.X(f.x1)},${zero}L${f.X(f.x0)},${zero}Z`;
-  const above = s("clipPath", { id: "sim-above" }), below = s("clipPath", { id: "sim-below" });
+  const above = s("clipPath", { id: "sim-above" }), under = s("clipPath", { id: "sim-below" });
   above.append(s("rect", { x: 0, y: 0, width: W, height: Math.max(zero, 0) }));
-  below.append(s("rect", { x: 0, y: zero, width: W, height: Math.max(H - zero, 0) }));
+  under.append(s("rect", { x: 0, y: zero, width: W, height: Math.max(H - zero, 0) }));
   const plot = s("clipPath", { id: "sim-plot" });
   plot.append(s("rect", { x: f.pad.l, y: 0, width: W - f.pad.l - f.pad.r, height: H }));
-  const defs = s("defs"); defs.append(above, below, plot); svg.append(defs);
+  const defs = s("defs"); defs.append(above, under, plot); svg.append(defs);
   for (const v of ticks(f.y0, f.y1, 5)) {
     svg.append(s("line", { x1: f.pad.l, x2: W - f.pad.r, y1: f.Y(v), y2: f.Y(v), stroke: "var(--line)" }),
-      s("text", { x: f.pad.l - 6, y: f.Y(v) + 3, "text-anchor": "end" }, nf0.format(v)));
+      s("text", { x: f.pad.l - 6, y: f.Y(v) + 3, "text-anchor": "end" }, base ? `${v}%` : nf0.format(v)));
   }
-  for (const v of ticks(f.x0, f.x1, 7)) svg.append(s("text", { x: f.X(v), y: H - 6, "text-anchor": "middle" }, nf0.format(v)));
+  for (const v of ticks(f.x0, f.x1, Math.max(3, Math.min(9, Math.floor(W / 90))))) svg.append(s("text", { x: f.X(v), y: H - below - 6, "text-anchor": "middle" }, nf0.format(v)));
+  const one = S.showMove && r.sigma.find((b) => b.k === 1), foot = H - f.pad.b;
+  if (one) {
+    // Where the index may be by then: the usual bell curve of its volatility, on its own scale behind the lines.
+    const sd = Math.log(one.level / r.spot), dots = [];
+    for (let k = 0; k <= 80; k++) { const x = lo + (hi - lo) * k / 80, z = Math.log(x / r.spot) / sd; dots.push(`${f.X(x).toFixed(1)},${(foot - (foot - f.pad.t) * 0.42 * Math.exp(-z * z / 2)).toFixed(1)}`); }
+    svg.append(s("path", { class: "bell", d: `M${f.X(lo)},${foot}L${dots.join("L")}L${f.X(hi)},${foot}Z` }));
+  }
   const oi = S.showOi && S.chain ? S.chain.rows.filter((x) => (x.CE.oi || x.PE.oi) && x.strike >= lo && x.strike <= hi) : [];
   if (oi.length) {
     // Open interest behind the lines, on its own scale: the biggest bar is a third of the chart's height.
@@ -652,6 +783,11 @@ function payoffChart(range) {
     s("path", { d: pts.map((p, i) => `${i ? "L" : "M"}${f.X(p.spot).toFixed(1)},${f.Y(p.target).toFixed(1)}`).join(""), fill: "none",
       stroke: "var(--sim-target)", "stroke-width": 1.6, "stroke-dasharray": "6 4" }));
   svg.append(lines);
+  if (one && r.spot >= lo && r.spot <= hi) {
+    const by = r.near_expiry && r.near_expiry > r.target_at.slice(0, 10) ? r.near_expiry : r.target_at, text = `Expected move ±${nf0.format(one.level - r.spot)} by ${dayMonth(by)}`;
+    const half = text.length * 3, x = Math.max(f.pad.l + half, Math.min(W - f.pad.r - half, f.X(r.spot)));
+    svg.append(s("text", { class: "halo", x, y: foot - 8, "text-anchor": "middle" }, text));
+  }
   if (r.spot >= lo && r.spot <= hi) {
     const spotX = f.X(r.spot);
     svg.append(s("line", { x1: spotX, x2: spotX, y1: f.pad.t, y2: H - f.pad.b, stroke: "var(--s2)", "stroke-width": 1 }),
@@ -667,9 +803,129 @@ function payoffChart(range) {
     let best = near[0]; for (const p of near) if (Math.abs(p.spot - at) < Math.abs(best.spot - at)) best = p;
     const move = (best.spot - r.spot) / r.spot * 100;
     return { x: f.X(best.spot), lines: [`Index at ${nf0.format(best.spot)} (${move >= 0 ? "+" : ""}${move.toFixed(2)}%)`,
-      `Expiry ${dayMonth(r.near_expiry || S.chain.expiry)}: ${rupees(best.expiry)}`, `Target ${dayMonth(r.target_at)}: ${rupees(best.target)}`] };
+      `Expiry ${dayMonth(r.near_expiry || S.chain.expiry)}: ${say(best.expiry)}`, `Target ${dayMonth(r.target_at)}: ${say(best.target)}`] };
   });
+  chips.draw(svg, f, H - below);
   return { svg, f, W };
+}
+
+// -- strikes under the payoff: drag one to move that position -----------------------------------------------------------
+
+/** The strike being dragged: { ids, from, shift, seen, rows, legs } (``legs`` = the positions as last priced). */
+let held = /** @type {any} */ (null);
+
+function strikeHelp() {
+  const legs = S.legs.filter((g) => g.on && g.kind !== "FUT");
+  if (!legs.length) return null;
+  const fixed = legs.some((g) => !canMove(g));
+  return h("div", { class: "sim-strikehelp" }, h("span", {}, "Drag a strike to move it, or select it and use the ← → keys. Buys are above the line, sells below."),
+    h("label", { class: "check", title: fixed ? "Positions with closed lots stay where they are" : "Every strike moves by the same number of points" },
+      h("input", { type: "checkbox", checked: S.linkStrikes, onchange: (e) => { S.linkStrikes = e.target.checked; persist(); render(); } }), " Move all together"));
+}
+
+const CHIP_H = 26, CHIP_GAP = 5;
+
+/** The strikes of the open positions, laid out in rows so none covers another. ``draw`` adds them under the chart. */
+function strikeChips(range, W) {
+  const legs = S.legs.filter((g) => g.on && g.kind !== "FUT");
+  if (!legs.length) return { height: 0, draw() { /* nothing to show */ } };
+  const [lo, hi] = range, L = 56, R = 12, X = (v) => L + (v - lo) / ((hi - lo) || 1) * (W - L - R);
+  const several = new Set(legs.map((g) => g.expiry)).size > 1;
+  const chips = legs.map((g) => {
+    const strike = g.strike + (held && held.ids.includes(g.id) ? held.shift : 0);
+    const text = `${nf0.format(strike)} ${g.kind}${g.lots > 1 ? ` ×${g.lots}` : ""}${several ? ` ${dayMonth(g.expiry)}` : ""}`;
+    return { g, strike, text, width: text.length * 6.7 + 16, x: X(strike), x0: 0, row: 0 };
+  }).filter((c) => c.strike >= lo && c.strike <= hi);
+  const rows = { B: 1, S: 1 };
+  for (const side of /** @type {("B"|"S")[]} */ (["B", "S"])) {
+    const ends = /** @type {number[]} */ ([]);
+    for (const c of chips.filter((x) => x.g.side === side).sort((a, b) => a.x - b.x)) {
+      c.x0 = Math.max(2, Math.min(W - c.width - 2, c.x - c.width / 2));
+      let row = ends.findIndex((e) => e + 4 <= c.x0);
+      if (row < 0) row = ends.length;
+      ends[row] = c.x0 + c.width; c.row = row;
+    }
+    rows[side] = Math.max(1, ends.length);
+  }
+  if (held) { for (const k of ["B", "S"]) rows[k] = held.rows[k] = Math.max(rows[k], held.rows[k] || 1); }   // no jumping while dragging
+  const line = 8 + rows.B * (CHIP_H + CHIP_GAP);
+  const height = line + rows.S * (CHIP_H + CHIP_GAP) + 8;
+  const draw = (svg, f, top) => {
+    const step = S.chain?.step || 50, y = top + line, one = X(lo + step) - X(lo);
+    const every = one >= 5 ? 1 : Math.ceil(5 / one);
+    svg.append(s("line", { x1: L, x2: W - R, y1: y, y2: y, stroke: "var(--line-strong)" }));
+    let marks = "";
+    for (let v = Math.ceil(lo / (step * every)) * step * every; v <= hi; v += step * every) marks += `M${X(v).toFixed(1)},${y - 3}v6`;
+    svg.append(s("path", { d: marks, stroke: "var(--line-strong)" }));
+    const chipTop = (c) => c.g.side === "B" ? y - 5 - (c.row + 1) * (CHIP_H + CHIP_GAP) + CHIP_GAP : y + 5 + c.row * (CHIP_H + CHIP_GAP);
+    for (const c of chips) svg.append(s("line", { x1: c.x, x2: c.x, y1: y, y2: c.g.side === "B" ? chipTop(c) + CHIP_H : chipTop(c), stroke: "var(--muted)" }));
+    for (const c of chips) {
+      const buy = c.g.side === "B", cy = chipTop(c);
+      const free = canMove(c.g), moving = held && held.ids.includes(c.g.id);
+      if (moving) svg.append(s("line", { x1: c.x, x2: c.x, y1: f.pad.t, y2: y, stroke: "var(--accent)", "stroke-dasharray": "3 3" }));
+      const chip = s("g", { class: `chip ${buy ? "buy" : "sell"}${free ? "" : " fixed"}${moving ? " moving" : ""}`, "data-leg": c.g.id, tabindex: free ? 0 : null, role: free ? "slider" : "img",
+        "aria-label": `${buy ? "Buy" : "Sell"} ${c.g.kind} strike`, "aria-valuenow": c.strike, "aria-valuetext": c.text });
+      chip.append(s("title", {}, free ? "Drag to another strike" : "Some lots are closed: add a new position instead"),
+        s("rect", { x: c.x0, y: cy, width: c.width, height: CHIP_H, rx: 7 }), s("text", { x: c.x0 + c.width / 2, y: cy + 17, "text-anchor": "middle" }, c.text));
+      if (free) {
+        chip.addEventListener("pointerdown", (e) => dragStrike(/** @type {PointerEvent} */ (e), c.g, svg, X, range));
+        chip.addEventListener("keydown", (e) => {
+          const dir = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[/** @type {KeyboardEvent} */ (e).key];
+          if (!dir) return;
+          e.preventDefault();
+          moveStrikes(movesWith(c.g), dir * step).then(() => /** @type {any} */ (S.root?.querySelector(`[data-leg="${c.g.id}"]`))?.focus());
+        });
+      }
+      svg.append(chip);
+    }
+  };
+  return { height, draw };
+}
+
+/** Follow the pointer strike by strike. The chart is worked out again whenever it rests on a new strike; letting go
+ *  keeps the strike, Escape puts it back. Listens on the window because the chart is redrawn under the pointer. */
+function dragStrike(e, g, svg, X, range) {
+  if (e.button !== 0 || S.busy || held) return;
+  e.preventDefault(); e.stopPropagation();
+  if (S.run) S.run = false, clearInterval(S.timer);
+  const step = S.chain?.step || 50, box = svg.getBoundingClientRect(), per = (X(range[1]) - X(range[0])) / (range[1] - range[0]) * box.width / svg.viewBox.baseVal.width;
+  const ids = movesWith(g), strikes = S.legs.filter((x) => ids.includes(x.id)).map((x) => x.strike);
+  const least = Math.ceil((range[0] - Math.min(...strikes)) / step) * step, most = Math.floor((range[1] - Math.max(...strikes)) / step) * step;
+  const before = S.result, start = e.clientX;
+  const me = held = { ids, shift: 0, seen: new Map(), rows: {} };
+  let timer = 0, asked = 0;
+  const show = async () => {
+    const turn = ++asked;
+    try {
+      const legs = await movedLegs(S.legs, ids, me.shift, me.seen);
+      if (turn !== asked || held !== me) return;
+      const keep = S.legs;
+      let r;
+      S.legs = legs;
+      const request = analysis();
+      S.legs = keep;
+      r = await request;
+      if (turn !== asked || held !== me) return;
+      S.result = r; S.redraw?.();
+    } catch (err) { /* said when the strike is let go */ }
+  };
+  const follow = (ev) => {
+    if (ev.pointerId !== e.pointerId) return;
+    const shift = Math.max(Math.min(least, 0), Math.min(Math.max(most, 0), Math.round((ev.clientX - start) / per / step) * step));
+    if (shift === me.shift) return;
+    me.shift = shift; S.redraw?.();
+    clearTimeout(timer); timer = window.setTimeout(show, 90);
+  };
+  const end = (keep) => {
+    clearTimeout(timer);
+    for (const [name, fn] of on) window.removeEventListener(name, fn);
+    held = null; S.result = before;
+    if (keep && me.shift) moveStrikes(ids, me.shift, me.seen); else S.redraw?.();
+  };
+  const on = /** @type {[string, any][]} */ ([["pointermove", follow], ["pointerup", (ev) => ev.pointerId === e.pointerId && end(true)],
+    ["pointercancel", (ev) => ev.pointerId === e.pointerId && end(false)], ["keydown", (ev) => ev.key === "Escape" && end(false)]]);
+  for (const [name, fn] of on) window.addEventListener(name, fn);
+  S.redraw?.();
 }
 
 // -- zoom, pan and snapshot for the charts ----------------------------------------------------------------------------
@@ -683,15 +939,15 @@ function clampRange(r, full) {
   return [lo, lo + w];
 }
 
-/** A chart that zooms and pans along its x axis. ``full`` is the whole x range and ``build(range)`` draws the chart
- *  for a part of it, giving back { svg, f, W }. Ctrl + wheel (any wheel with Scroll zoom on) zooms round the pointer,
- *  dragging moves along, a double-click shows it all. The range is kept per chart while the page is open. */
-function zoomable(key, full, build, name) {
+/** A chart that zooms and pans along its x axis. ``full`` is the whole x range and ``build(range, width)`` draws the chart
+ *  for a part of it at the page's width, giving back { svg, f, W }. Ctrl + wheel (any wheel with Scroll zoom on) zooms round the pointer,
+ *  dragging moves along, a double-click shows it all. ``start`` is the range it opens on, the whole when not given. The range is kept per chart while the page is open. */
+function zoomable(key, full, build, name, start = /** @type {number[]|null} */ (null)) {
   const box = h("div", { class: "sim-zoom", title: "Drag to move along. Ctrl + scroll (or tick Scroll zoom) to zoom. Double-click to see it all." });
   let drawn = /** @type {any} */ (null);
   const span = full[1] - full[0] || 1;
-  const get = () => clampRange(S.zoom[key] || full, full);
-  const draw = () => { drawn = build(get()); box.replaceChildren(drawn.svg); };
+  const get = () => clampRange(S.zoom[key] || (S.zoom[key] === undefined && start) || full, full);
+  const draw = () => { drawn = build(get(), S.chartW); box.replaceChildren(drawn.svg); };
   const set = (r) => { const c = clampRange(r, full); S.zoom[key] = c[0] <= full[0] && c[1] >= full[1] ? null : c; draw(); };
   const plotWidth = () => { const b = box.getBoundingClientRect(); return b.width * (drawn.W - drawn.f.pad.l - drawn.f.pad.r) / drawn.W; };
   const dataX = (clientX) => {
@@ -721,6 +977,12 @@ function zoomable(key, full, build, name) {
   box.addEventListener("pointerleave", stop);
   box.addEventListener("dblclick", () => set(full));
   draw();
+  S.redraw = draw;
+  // Drawn at the width it has on the page, so the text keeps its size on a phone and the pointer lands where it points.
+  new ResizeObserver(([entry]) => {
+    const w = Math.round(entry.contentRect.width);
+    if (w > 100 && Math.abs(w - drawn.W) > 1) { S.chartW = w; draw(); }
+  }).observe(box);
   const centre = () => { const r = get(); return (r[0] + r[1]) / 2; };
   const bar = h("div", { class: "sim-zoombar" },
     h("button", { type: "button", title: "Zoom out", "aria-label": "Zoom out", onclick: () => zoomAt(centre(), 1.5) }, "−"),
@@ -791,8 +1053,8 @@ function stepButtons(key, reload) {
 }
 
 /** A line over time with the index on its own scale on the right (dotted), for P&L and the rolling straddle. */
-function timeChart(pts, value, range, label, tip, withZero = true) {
-  const W = 720, H = 300;
+function timeChart(pts, value, range, W, label, tip, withZero = true) {
+  const H = 300;
   const [lo, hi] = range;
   const first = Math.max(0, Math.floor(lo)), last = Math.min(pts.length - 1, Math.ceil(hi));
   const seen = pts.slice(first, last + 1);
@@ -807,7 +1069,7 @@ function timeChart(pts, value, range, label, tip, withZero = true) {
   for (const v of ticks(f.y0, f.y1, 5)) svg.append(s("line", { x1: f.pad.l, x2: W - f.pad.r, y1: f.Y(v), y2: f.Y(v), stroke: "var(--line)" }),
     s("text", { x: f.pad.l - 6, y: f.Y(v) + 3, "text-anchor": "end" }, nf0.format(v)));
   for (const v of ticks(S0, S1, 5)) svg.append(s("text", { x: W - f.pad.r + 6, y: Y2(v) + 3, class: "spot-axis" }, nf0.format(v)));
-  const every = Math.max(1, Math.ceil(seen.length / 6));
+  const every = Math.max(1, Math.ceil(seen.length / Math.max(2, Math.min(9, Math.floor(W / 115)))));
   seen.forEach((p, k) => { if (k % every === 0) svg.append(s("text", { x: f.X(first + k), y: H - 6, "text-anchor": "middle" }, `${dayMonth(p.at)} ${clockOf(p.at)}`)); });
   const g = s("g", { "clip-path": "url(#sim-plot)" });
   const line = (fn, Y) => seen.map((p, k) => `${k ? "L" : "M"}${f.X(first + k).toFixed(1)},${Y(fn(p)).toFixed(1)}`).join("");
@@ -835,7 +1097,7 @@ function mtmChart() {
       h("span", { class: "grow" }),
       h("span", {}, "Max P&L: ", h("b", { class: "up" }, rupees(best)), h("small", { class: "src" }, ` ${clockOf(at(best).at)}`)),
       h("span", {}, "Min P&L: ", h("b", { class: "down" }, rupees(worst)), h("small", { class: "src" }, ` ${clockOf(at(worst).at)}`))),
-    zoomable("mtmStep", [0, pts.length - 1], (range) => timeChart(pts, (p) => p.pnl, range, "P&L over time against the index",
+    zoomable("mtmStep", [0, pts.length - 1], (range, W) => timeChart(pts, (p) => p.pnl, range, W, "P&L over time against the index",
       (p) => [`${dayMonth(p.at)} ${clockOf(p.at)}`, `P&L ${rupees(p.pnl)}`, `${S.underlying} ${nf2.format(p.spot)}`]), "pnl"),
     h("p", { class: "sim-note" }, `From the first entry to now, a point every ${S.mtm.every || S.mtmStep} min. Closed lots count at their exit price.`));
 }
@@ -852,7 +1114,7 @@ function straddleChart() {
       h("span", { class: "grow" }),
       h("span", {}, "Open: ", h("b", {}, nf2.format(first))), h("span", {}, "Now: ", h("b", { class: cls(first - now) }, nf2.format(now))),
       h("span", {}, "High: ", h("b", {}, nf2.format(hi))), h("span", {}, "Low: ", h("b", {}, nf2.format(lo)))),
-    zoomable("straddleStep", [0, pts.length - 1], (range) => timeChart(pts, (p) => p.straddle, range, "Rolling straddle",
+    zoomable("straddleStep", [0, pts.length - 1], (range, W) => timeChart(pts, (p) => p.straddle, range, W, "Rolling straddle",
       (p) => [`${dayMonth(p.at)} ${clockOf(p.at)}`, `${nf0.format(p.strike)} CE ${nf2.format(p.ce)} + PE ${nf2.format(p.pe)}`, `Straddle ${nf2.format(p.straddle)}${p.model ? " (model)" : ""}`,
         `${S.underlying} ${nf2.format(p.spot)}`], false), "straddle"),
     h("p", { class: "sim-note" }, "Call + put at the strike nearest the index each minute, so the strike moves with the index. A falling line is decay "
@@ -954,7 +1216,17 @@ function greeksTable() {
       return h("tr", {}, h("td", {}, `${g.side} ${g.kind === "FUT" ? "FUT" : nf0.format(g.strike) + " " + g.kind} ${shortDate(g.expiry)}`), h("td", {}, l.iv ?? "—"),
         h("td", {}, x.delta ?? "—"), h("td", {}, x.gamma ?? "—"), h("td", {}, x.theta ?? "—"), h("td", {}, x.vega ?? "—"));
     }), h("tr", {}, h("td", {}, h("b", {}, "Total")), h("td", {}, ""), ...["delta", "gamma", "theta", "vega"].map((k) => h("td", {}, h("b", {}, String(r.greeks.total[k]))))))),
+    greeksInWords(r.greeks.total),
     h("p", { class: "sim-note" }, "Greeks are for the open lots × lot size × multiplier, at each leg's own volatility."));
+}
+
+/** What the totals mean in rupees. The big move leaves out its direction: the average of one up and one down. */
+function greeksInWords(t) {
+  const far = S.result.spot * 0.01, near = S.result.spot * 0.004, round = (v) => Math.max(10, Math.round(v / 10) * 10);
+  const a = round(near), b = round(far);
+  const rows = [[`${S.underlying} rises ${a} points`, t.delta * a], [`${S.underlying} jumps ${b} points either way at once`, t.gamma * b * b / 2],
+    ["One day passes", t.theta], ["Volatility rises 1 point", t.vega]];
+  return h("dl", { class: "sim-words" }, ...rows.map(([what, v]) => h("div", {}, h("dt", {}, what), h("dd", { class: cls(v) }, "about " + (v > 0 ? "+" : "") + rupees(v)))));
 }
 
 function targetTable() {
