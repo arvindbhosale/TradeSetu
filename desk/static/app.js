@@ -424,7 +424,10 @@
   }
   // ``withOwn``: also list strategies that trade at their own price levels (mother candle): only the stock backtest
   // and stock algos run them. "futures": list the ones made for index futures (EMA swing) instead.
+  // Every list filled here is remembered with its own filter, so reloadStrategies() can refill it.
+  const strategyLists = new Map();
   function strategyOptions(select, keep = () => true, withOwn = false) {
+    strategyLists.set(select, [keep, withOwn]);
     const current = select.value, list = state.app.strategies.filter((s) => keep(s) && (s.futures_only ? withOwn === "futures" : withOwn === true || !s.own_levels));
     const group = (label, items) => (items.length ? h("optgroup", { label }, items.map((s) => h("option", { value: s.key, text: s.name }))) : null);
     const styles = [["Legend", "Market legends"], ["Trend", "Trend following"], ["Breakout", "Breakout"], ["Swing", "Swing trading"],
@@ -6936,7 +6939,15 @@
   async function reloadStrategies() {
     const data = await api("/strategies");
     state.app.strategies = data.strategies;
-    btStrategyOptions(); strategyOptions($("#form-algo").strategy, (s) => s.key !== "buy_hold", true); strategyOptions($("#form-fno").strategy, (s) => s.key !== "buy_hold", "futures");
+    const stock = $("#form-bt").strategy;                      // it also offers "My own rules"
+    [...strategyLists].forEach(([select, filters]) => {
+      if (!select.isConnected) { strategyLists.delete(select); return; }
+      const before = select.value;
+      if (select === stock) btStrategyOptions(); else strategyOptions(select, ...filters);
+      if (!before || select.value === before) return;
+      if ([...select.options].some((o) => o.value === "supertrend")) select.value = "supertrend";      // the chosen one was deleted
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     return data;
   }
 
