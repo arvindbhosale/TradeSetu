@@ -270,6 +270,9 @@ def _summary(ws: Worksheet, r: dict, head: str, checks: list[dict], months: list
          f"{r.get('benchmark_name')} {bench.get('cagr_pct')}%" if bench else "", True),
         ("Max drawdown (worst fall from a high)", _f(m.get("max_drawdown_pct")), PCT, f"on {m.get('max_drawdown_date', '–')}", False),
         ("Sharpe ratio", _f(m.get("sharpe")), RATIO, f"Sortino {_ratio(_f(m.get('sortino')))}", False),
+        ("Calmar ratio", _f(m.get("calmar")), RATIO, "CAGR ÷ max drawdown" + (
+            ". Too little data: a guide only" if (m.get("checks") or {}).get("few_trades")
+            or (m.get("checks") or {}).get("short_period") else ""), False),
         ("Volatility a year", _f(m.get("volatility_pct")), PCT, "", False),
         ("Win rate", _f(wins), PCT, f"{trades} closed trade{'' if trades == 1 else 's'}" if trades is not None else "", False),
         ("Profit factor", _f(m.get("profit_factor")), RATIO, "Total profit ÷ total loss", False),
@@ -326,7 +329,7 @@ def _summary(ws: Worksheet, r: dict, head: str, checks: list[dict], months: list
         cols.append((r.get("benchmark_name") or "Benchmark", bench))
     _head(ws, row, [""] + [c[0] for c in cols])
     for label, key, fmt in (("Total return", "total_return_pct", PCT), ("CAGR", "cagr_pct", PCT),
-                            ("Volatility", "volatility_pct", PCT), ("Sharpe ratio", "sharpe", RATIO),
+                            ("Volatility", "volatility_pct", PCT), ("Sharpe ratio", "sharpe", RATIO), ("Calmar ratio", "calmar", RATIO),
                             ("Max drawdown", "max_drawdown_pct", PCT), ("Final value", "final_value", RUPEE)):
         row += 1
         _put(ws, row, 1, label, bold=True).alignment = Alignment(indent=1)

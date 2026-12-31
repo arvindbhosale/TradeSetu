@@ -70,6 +70,7 @@ from . import (
 )
 from .algo import AlgoEngine, AlgoError, arm_phrase
 from .algopnl import AlgoPnl
+from .algoratios import AlgoRatios
 from .auth import (
     COOKIE,
     REMEMBER_COOKIE,
@@ -251,6 +252,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     algos.extra_ticks.append(fno_algos.tick)
     algo_pnl = AlgoPnl(desk.ledger.path.parent / "algo_pnl.db", now=desk._now)     # each algo trade's P&L by the minute
     fno_algos.pnl_log = algo_pnl
+    algo_ratios = AlgoRatios(algo_pnl, desk.ledger, settings, now=desk._now)      # their Sharpe and Calmar, beside the backtest's
     peaks.samplers += [fno_algos.track_stopped,
                        lambda mode, price_of: algo_pnl.sample_stocks(algos.list(), desk.ledger, mode, price_of)]
     chain_history = ChainHistory(desk.ledger.path.parent / "option_history.db",
@@ -271,6 +273,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     app_liq_map = LiquidationMap(get=offline_json)
     algos.extra_live.append(fno_algos.live_names)
     delta_algos = DeltaAlgos(settings, library, notifier=desk.notifier, path=desk.ledger.path.parent / "delta_algos.json")
+    delta_algos.pnl_log = algo_pnl
     algos.extra_ticks.append(delta_algos.tick)
     delta_feed = DeltaFeed(lambda: app.state.delta_public)       # Delta's real market, no key: charts, backtests
     algos.extra_ticks.append(desk.close_paper_mcx)
@@ -2571,7 +2574,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     @app.get("/api/delta-algos")
     def delta_algo_list():
         cfg = settings.get("delta_exchange")
-        return {"algos": delta_algos.list(), "inr_rate": delta_algos.rate(), "testnet": bool(cfg.get("testnet")),
+        return {"algos": algo_ratios.attach("delta", delta_algos.list()), "inr_rate": delta_algos.rate(), "testnet": bool(cfg.get("testnet")),
                 "has_keys": bool(cfg.get("api_key") and cfg.get("api_secret")),
                 "live_enabled": bool(settings.get("live_enabled"))}
 
@@ -2635,6 +2638,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             raise ValueError(f"Delta has only {len(bars)} {cfg['interval']} candles for {cfg['symbol']} in that period.")
         strategy = library.strategy(cfg["strategy"])
         held = strategy.signal(bars, cfg["params"])
+        cfg["risk_free_rate_pct"] = float(settings.get("risk_free_rate_pct"))
         out = deltabacktest.run(bars, held, cfg, product, delta_algos.rate(), start)
         shown = bars[bars.index >= start]
         return {**out, "config": cfg, "candles": len(shown),
@@ -2765,6 +2769,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     @app.delete("/api/delta-algos/{algo_id}")
     def delta_algo_delete(algo_id: str):
         delta_algos.delete(algo_id)
+        algo_pnl.forget(f"delta:{algo_id}")
         return {"ok": True}
 
     @app.get("/api/algos")
@@ -2776,7 +2781,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                     legs = desk.ledger.legs(f"algo:{row['name']}", modes=(row["mode"],))
                     row["pnl_line"] = algo_pnl.running(f"stock:{row['id']}", next(
                         (g["opened_at"] for g in legs if g["status"] == "Active"), None))
-        return {"algos": rows, "run_after_ist": "15:50"}
+        return {"algos": algo_ratios.attach("stock", rows), "run_after_ist": "15:50"}
 
     @app.get("/api/algo-pnl/{kind}/{algo_id}")
     def algo_pnl_line(kind: str, algo_id: str, trade: str | None = None):
@@ -2798,6 +2803,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         if algo["mode"] == "live":
             with contextlib.suppress(Exception):
                 desk.sync_live_fills()
+        algo_ratios.attach("stock" if source.startswith("algo:") else "fno", [algo])
         legs = desk.ledger.legs(source, lambda instrument: desk.last_price(instrument)[0])
         held = [g for g in legs if g["status"] == "Active"]
         priced = [g["unrealized"] for g in held if g["unrealized"] is not None]
@@ -2943,7 +2949,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             if row["book"]:
                 with contextlib.suppress(Exception):
                     row["pnl_line"] = algo_pnl.running(f"fno:{row['id']}", fno_algos.track_key(row["book"]))
-        return {"algos": rows, "kite_connected": kite.connected, "can_trade": kite.can_trade,
+        return {"algos": algo_ratios.attach("fno", rows), "kite_connected": kite.connected, "can_trade": kite.can_trade,
                 "naked_live": settings.get("fno_naked_live")}
 
     @app.post("/api/fno-algos")
@@ -3923,6 +3929,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                                 exit_z=_number(payload, "exit_z", 0.5), stop_z=_number(payload, "stop_z", 4.0),
                                 max_days=int(_number(payload, "max_days", 0)), capital=_number(payload, "capital", 1_000_000),
                                 cost_pct=_number(payload, "cost_pct", 0.05),
+                                risk_free_rate_pct=float(settings.get("risk_free_rate_pct")),
                                 names=(first.removesuffix(".NS"), second.removesuffix(".NS")), start=start)
         result["data_note"] = f"Daily prices from {source_a['name']}."
         return result

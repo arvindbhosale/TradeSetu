@@ -83,6 +83,7 @@ import numpy as np
 import pandas as pd
 
 from . import (
+    algoratios,
     breakeven,
     data,
     entryfilter,
@@ -575,7 +576,8 @@ class FnoAlgoEngine(LegAdjust):
             if self._expiry_over(config):
                 raise AlgoError(self._expiry_over_text(config))
             algo = {**_copy(_BLANK), **config, "id": uuid.uuid4().hex[:10],
-                    "created": self._now().strftime("%Y-%m-%d %H:%M:%S")}
+                    "created": self._now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "backtest": algoratios.snapshot(raw.get("backtest"))}
             self._log(algo, f"Created: {self._describe(algo)}, {algo['lots']} lot(s), {algo['mode']}.")
             window = self.window_warning(algo)
             if window:
@@ -639,6 +641,7 @@ class FnoAlgoEngine(LegAdjust):
                                         f"{_day(plan['date'])} at {plan['time']}. Choose a later one, or press Exit to "
                                         f"close it now.")
             was_enabled = algo["enabled"]
+            algoratios.mark_edit(algo, changed, self._now())
             algo.update(config)
             algo.update(armed=None, again=None)              # what was picked under the old settings
             core = [k for k in changed if k not in self.OPEN_EDITABLE]
@@ -2331,6 +2334,8 @@ class FnoAlgoEngine(LegAdjust):
         with self._lock:
             for algo in self._algos.values():
                 book = algo["book"]
+                if self.pnl_log and algo["mode"] == mode and (algo["enabled"] or book) and self._session_open(algo):
+                    self.pnl_log.ran(f"fno:{algo['id']}", mode, algo["lots"])
                 if not book or algo["enabled"] or algo["exit_requested"] or algo["mode"] != mode or not self._session_open(algo):
                     continue
                 prices = {g["instrument"]: price_of(g["instrument"]) for g in book["legs"] if g["open_qty"]}
@@ -3001,6 +3006,7 @@ class FnoAlgoEngine(LegAdjust):
         algo["trades"] += 1
         algo["history"] = (algo["history"] + [{"opened": book["opened"], "closed": self._now().strftime("%Y-%m-%d %H:%M"),
                                                "reason": book["reason"], "pnl": round(pnl, 2),
+                                               "margin": round(book.get("margin") or 0, 2), "lots": algo["lots"],
                                                "legs": [g["tradingsymbol"] for g in book["legs"]],
                                                "partials": book.get("partials") or [],
                                                "adds": book.get("adds") or [],
@@ -3162,4 +3168,5 @@ _BLANK = {
     "last_entry_day": None, "blocked_day": None, "last_signal": None, "ready": False,
     "realized": 0.0, "trades": 0, "history": [], "hold_until": None, "expiry": None, "expiry_ahead": 0, "bias": None,
     "interval": "1d", "entry_filter": None, "be_alert": True, "be_near": 0.0, "play": None, "armed": None, "again": None,
+    "backtest": None, "rules_changed": None,
 }

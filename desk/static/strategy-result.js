@@ -12,6 +12,7 @@ window.deskStrategyResult = (tools) => {
   const sum = (list) => list.reduce((a, b) => a + b, 0), mean = (list) => (list.length ? sum(list) / list.length : 0);
   const day = (stamp) => new Date(stamp.slice(0, 10) + "T00:00:00Z");
   const date = (stamp) => { const d = day(stamp); return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`; };
+  const ratio = (v) => (v == null ? "–" : v.toFixed(2));
   const colour = (v) => (v < 0 ? "var(--bad)" : "var(--good)");
   const shade = (v, big) => `color-mix(in srgb, ${colour(v)} ${Math.round(18 + 62 * Math.min(1, Math.abs(v) / (big || 1)))}%, var(--surface))`;
 
@@ -151,7 +152,7 @@ window.deskStrategyResult = (tools) => {
       stats.replaceChildren(...(n ? [stat("Average win", good.length ? signed(mean(good)) : "–", "pos"), stat("Average loss", bad.length ? signed(mean(bad)) : "–", "neg"), stat("Average per trade", signed(net / n), tone(net)),
         stat("Biggest win", signed(Math.max(...kept)), tone(Math.max(...kept))), stat("Biggest loss", signed(Math.min(...kept)), tone(Math.min(...kept))), stat("Deepest fall", rs(deep), "neg"),
         stat("Profit for each ₹1 lost", lost > 0 ? `₹${(sum(good) / lost).toFixed(2)}` : "–"), stat("Profit against deepest fall", deep < 0 && net > 0 ? `${(net / -deep).toFixed(2)} times` : "–"),
-        stat("Most wins in a row", wins), stat("Most losses in a row", losses), stat("Entered again", list.filter((t) => t.entry_after).length + sum(list.map((t) => t.reentries || 0)))] : [h("p", { class: "hint", text: "No trade matches these filters." })]));
+        stat("Most wins in a row", wins), stat("Most losses in a row", losses), stat("Sharpe (whole test)", ratio(r.metrics.sharpe)), stat(`Calmar (whole test${(r.metrics.checks || {}).few_trades || (r.metrics.checks || {}).short_period ? ", a guide only" : ""})`, ratio(r.metrics.calmar)), stat("Entered again", list.filter((t) => t.entry_after).length + sum(list.map((t) => t.reentries || 0)))] : [h("p", { class: "hint", text: "No trade matches these filters." })]));
       const grid = years.map((y) => ({ y, m: MONTHS.map((_, i) => { const x = list.filter((t) => t.exit_date.startsWith(`${y}-${String(i + 1).padStart(2, "0")}`)); return x.length ? sum(x.map((t) => t.kept)) : null; }) }));
       const big = Math.max(1, ...grid.flatMap((g) => g.m.map((v) => Math.abs(v || 0))));
       months.replaceChildren(h("table", { class: "sr-months" }, h("thead", {}, h("tr", {}, ["Year", ...MONTHS, "Total"].map((t) => h("th", { text: t })))),
@@ -207,6 +208,7 @@ window.deskStrategyResult = (tools) => {
       const chart = h("div", { class: "chart" }), legend = h("div", { class: "legend" }), closed = (x) => x.result.trades.filter((t) => !t.open);
       const FACTS = [["Profit after all costs", (x) => sum(closed(x).map((t) => t.pnl)), rs], ["Trades", (x) => closed(x).length, (v) => v], ["Winning trades", (x) => x.result.metrics.win_rate_pct, (v) => (v == null ? "–" : `${v}%`)],
         ["Average per trade", (x) => mean(closed(x).map((t) => t.pnl)), signed], ["Return on capital", (x) => x.result.metrics.total_return_pct, (v) => pct(v)], ["Max drawdown", (x) => x.result.metrics.max_drawdown_pct, (v) => pct(v, false)],
+        ["Sharpe", (x) => x.result.metrics.sharpe, ratio], ["Calmar", (x) => x.result.metrics.calmar, ratio],
         ["Average margin", (x) => mean(closed(x).map((t) => t.margin || 0)), rs], ["Costs", (x) => -sum(closed(x).map((t) => (t.charges || 0) + (t.slippage || 0))), rs], ["Period", (x) => `${x.result.period.start} to ${x.result.period.end}`, (v) => v]];
       const spans = new Set(chosen.map((x) => `${x.result.period.start} ${x.result.period.end}`));
       out.replaceChildren(...(spans.size > 1 ? [h("p", { class: "warnbox", text: "These ran over different periods, so their totals do not compare fairly." })] : []),

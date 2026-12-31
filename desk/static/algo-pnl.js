@@ -124,5 +124,47 @@ window.deskAlgoPnl = (tools) => {
         line.days.slice().reverse(), "")) : null);
   }
 
-  return { card, detail };
+  // Sharpe and Calmar of the algo's own daily results (desk/algoratios.py), beside its backtest's.
+  const ratio = (v) => (v == null ? "–" : v.toFixed(2)), share = (v) => (v == null ? "–" : `${v.toFixed(1)}%`);
+  const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const deeper = (r) => r.deeper_fall ? `Its worst fall (${share(r.max_drawdown_pct)}) is already deeper than any in its backtest (${share(r.backtest.max_drawdown_pct)}).` : null;
+
+  function ratioLine(r) {
+    if (!r) return "–";
+    const bt = r.backtest, test = bt ? ` (backtest ${ratio(bt.sharpe)} · ${ratio(bt.calmar)}${r.rules_changed ? ", settings changed since" : ""})` : "";
+    const own = r.ready ? `${ratio(r.sharpe)} · ${ratio(r.calmar)}` : `after ${r.min_days} trading days, ${r.days} so far`;
+    return h("span", {}, own + test, r.deeper_fall ? h("span", { class: "neg", text: " Worst fall deeper than the backtest's." }) : null);
+  }
+
+  function ratios(r) {
+    if (!r) return null;
+    const bt = r.backtest, soon = `after ${r.min_days} days`, said = (v, show) => (r.ready ? show(v) : soon);
+    const rows = [
+      ["Sharpe", said(r.sharpe, ratio), bt && ratio(bt.sharpe)], ["Calmar", said(r.calmar, ratio), bt && ratio(bt.calmar)],
+      ["Yearly return", said(r.cagr_pct, share), bt && share(bt.cagr_pct)], ["Worst fall from a high", share(r.max_drawdown_pct), bt && share(bt.max_drawdown_pct)],
+      ["Trades closed", String(r.trades), bt && String(bt.trades)], ["From", r.first || "not started", bt && bt.start], ["To", r.last || "–", bt && bt.end]];
+    const notes = [], note = (cls, text) => notes.push(h("li", { class: cls, text }));
+    if (!r.ready) note("", `Sharpe, Calmar and yearly return are shown after ${r.min_days} finished trading days (${r.days} so far). Fewer say nothing about the strategy.`);
+    if (!r.capital) note("warn", "No capital to measure against yet: it is taken from the margin of the first trade that closes after this update.");
+    if (deeper(r)) note("warn", `${deeper(r)} Stop and look at why before it trades on.`);
+    if (r.ready && r.sharpe_range) {
+      note(r.against === "worse" ? "warn" : "", `${r.days} finished days are few for a Sharpe: the strategy's real one is somewhere between ${r.sharpe_range[0]} and ${r.sharpe_range[1]} (19 times in 20).`
+        + ({ worse: ` The backtest's ${ratio(bt && bt.sharpe)} is above that range: it is doing worse than the backtest, by more than chance explains.`, same: ` The backtest's ${ratio(bt && bt.sharpe)} is inside that range, so the difference can be chance.`,
+          better: ` The backtest's ${ratio(bt && bt.sharpe)} is below that range: it is doing better than the backtest so far.` }[r.against] || ""));
+    }
+    if (r.ready && r.trades < r.min_trades) note("warn", `Only ${count(r.trades, "closed trade")}: under ${r.min_trades}, a few of them decide these figures.`);
+    if (bt && r.rules_changed) note("warn", `The settings were changed on ${r.rules_changed}, so the backtest is of other settings, and the algo's own figures mix both.`);
+    else if (r.rules_changed) note("warn", `The settings were changed on ${r.rules_changed}: these figures mix the results before and after.`);
+    if (bt && bt.short) note("warn", "The backtest had under 30 trades or covered under a year: its Sharpe and Calmar are a guide only.");
+    if (!bt) note("", "No backtest to compare with: algos made with Create algo on a backtest result keep its figures.");
+    if (r.unpriced) note("warn", `${count(r.unpriced, "day")} with a position held had no recorded price (the desk was off). Falls on ${r.unpriced === 1 ? "that day" : "those days"} are not seen.`);
+    if (r.from_later) note("", "Earlier days are left out: a position was held then without its price being recorded each day.");
+    return h("section", { class: "algo-ratios" }, h("h3", { text: bt ? "Results against the backtest" : "Sharpe and Calmar" }),
+      h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th"), h("th", { class: "num", text: "This algo" }), bt ? h("th", { class: "num", text: "Backtest" }) : null)),
+        h("tbody", {}, rows.map(([name, own, test]) => h("tr", {}, h("td", { text: name }), h("td", { class: "num", text: own }), bt ? h("td", { class: "num", text: test }) : null))))),
+      h("ul", { class: "checklist" }, notes),
+      h("p", { class: "hint", text: (r.capital ? `Measured on ₹${inr.format(Math.round(r.capital))} (${r.basis}). ` : "") + `Finished days only, after charges, with open positions at the day's last price. Sharpe is the return above ${r.safe_rate_pct}% a year for the ups and downs taken; Calmar is the yearly return ÷ the worst fall.` }));
+  }
+
+  return { card, detail, ratios, ratioLine };
 };

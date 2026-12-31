@@ -22,6 +22,8 @@ import math
 import numpy as np
 import pandas as pd
 
+from .backtest import MIN_TRADES, MIN_YEARS, BacktestParams, _curve_stats
+
 EXAMPLES = [
     ("HDFCBANK", "ICICIBANK", "Private banks"), ("KOTAKBANK", "AXISBANK", "Private banks"),
     ("TCS", "INFY", "IT services"), ("HCLTECH", "WIPRO", "IT services"),
@@ -38,6 +40,7 @@ def _check(name, value, low, high):
 
 def backtest(a: pd.DataFrame, b: pd.DataFrame, *, lookback: int = 60, entry_z: float = 2.0, exit_z: float = 0.5,
              stop_z: float = 4.0, max_days: int = 0, capital: float = 1_000_000.0, cost_pct: float = 0.05,
+             risk_free_rate_pct: float = 6.5,
              names: tuple[str, str] = ("A", "B"), start: str | None = None) -> dict:
     lookback = int(_check("Look-back days", lookback, 20, 250))
     entry_z = _check("Open when the gap is", entry_z, 0.5, 5)
@@ -128,8 +131,7 @@ def backtest(a: pd.DataFrame, b: pd.DataFrame, *, lookback: int = 60, entry_z: f
     curve = curve.iloc[start_at:]
     years = max((curve.index[-1] - curve.index[0]).days, 1) / 365.25
     total = curve.iloc[-1] / capital - 1
-    daily = curve.pct_change().dropna()
-    sharpe = float(daily.mean() / daily.std() * math.sqrt(252)) if daily.std() > 0 else None
+    stats = _curve_stats(curve, BacktestParams(capital=capital, risk_free_rate_pct=risk_free_rate_pct))
     wins = [t for t in trades if t["pnl"] > 0]
     ra, rb = np.log(frame["a"]).diff(), np.log(frame["b"]).diff()
     correlation = float(ra.corr(rb))
@@ -161,7 +163,8 @@ def backtest(a: pd.DataFrame, b: pd.DataFrame, *, lookback: int = 60, entry_z: f
         "metrics": {"total_return_pct": round(total * 100, 2),
                     "cagr_pct": round(((1 + total) ** (1 / years) - 1) * 100, 2) if total > -1 else -100.0,
                     "max_drawdown_pct": round(float((curve / peak - 1).min()) * 100, 2),
-                    "sharpe": None if sharpe is None else round(sharpe, 2), "trades": len(trades),
+                    "sharpe": stats["sharpe"], "calmar": stats["calmar"], "trades": len(trades),
+                    "few_trades": len(trades) < MIN_TRADES, "short_period": years < MIN_YEARS,
                     "win_rate_pct": round(len(wins) / len(trades) * 100, 1) if trades else None,
                     "avg_days": round(float(np.mean([t["days"] for t in trades])), 1) if trades else None,
                     "open_position": bool(position)},

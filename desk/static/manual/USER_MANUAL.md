@@ -6,6 +6,7 @@ The screenshots use sample data, not real prices.
 
 ## Contents
 
+- [What's new (30 December 2026)](#whats-new-30-december-2026)
 - [What's new (22 December 2026)](#whats-new-22-december-2026)
 - [What's new (17 December 2026)](#whats-new-17-december-2026)
 - [What's new (11 to 14 December 2026)](#whats-new-11-to-14-december-2026)
@@ -85,6 +86,11 @@ The screenshots use sample data, not real prices.
 14. [Words used in this manual](#14-words-used-in-this-manual)
 
 ---
+
+## What's new (30 December 2026)
+
+- **Calmar ratio** (yearly return ÷ worst fall) next to Sharpe on backtest results, in their Excel download, the optimiser, pair trading and crypto backtests, with a warning when the test is short or has few trades. See [Reading the result](#reading-the-result).
+- **Sharpe and Calmar of every running algo** beside its backtest's, after 60 trading days. See [Sharpe and Calmar of an algo](#sharpe-and-calmar-of-an-algo).
 
 ## What's new (28 December 2026)
 
@@ -1527,6 +1533,7 @@ Every algo made here is created stopped, and the mode is **Paper** unless you ch
 | **CAGR** | The return per year. |
 | **Max drawdown** | The worst fall from a peak. Could you sit through it? |
 | **Sharpe / Sortino** | Return for the risk taken. Above 1 is good; below 0 means a fixed deposit did better. |
+| **Calmar** | CAGR ÷ max drawdown. 2 means a year's return was twice the worst fall. It counts only the worst fall in the period you tested, so the tile says **A guide only** under 30 trades or under a year. |
 | **Win rate** | Share of trades that made money. |
 | **Profit factor** | Money won ÷ money lost. Above 1.5 is healthy. |
 | **Charges paid** | Brokerage, STT, stamp duty, exchange fees, GST and DP charges. |
@@ -2227,6 +2234,18 @@ Every stock and F&O algo that holds a position shows this chart on its card, wit
 - One point is recorded a minute while the market is open, also for a stopped algo that still holds its position. Nights and holidays are left out of the chart.
 - Nothing is recorded while the desk is off or the broker gives no prices: the line then has a break. A position opened before this chart was added starts from the first minute recorded.
 - Crypto algos and Overnight option buying do not have this chart.
+
+### Sharpe and Calmar of an algo
+
+Every stock, Options & Futures and crypto algo, paper and live, shows **Sharpe · Calmar** on its card. **Details** (for crypto algos the line **Sharpe and Calmar**) puts them beside the backtest the algo was made from, with the yearly return, the worst fall and the number of trades.
+
+- **They appear after 60 finished trading days.** Until then you see how many days are counted. The worst fall is shown from the start: if it is already deeper than any in the backtest, look at why before the algo trades on.
+- **60 days are still few.** The page gives the range the strategy's real Sharpe probably lies in. It says the algo is doing worse than its backtest only when the backtest's Sharpe is outside that range.
+- **The backtest's figures** come along when you press **Create algo** on a backtest result. Algos made before this update, by hand, from the optimiser or from AI Scan have none, and neither do bought calls and puts made together. After you change an algo's rules, the page says the backtest is of other settings.
+- **How they are worked out:** the result of each finished day after charges, open positions included, on the backtest's capital for the algo's present lots or budget. Without a backtest it is the budget, or for Options & Futures the largest margin of its trades. Paper and live days are kept apart, and days the algo was stopped are not counted (from this update on).
+- **Trades from before 28 December 2026** that were held overnight have no daily prices, so the count starts after them.
+
+No algo is started or stopped by these figures. They react slowly; your maximum loss and daily loss limit do that job.
 
 ### Close algo positions yourself
 
