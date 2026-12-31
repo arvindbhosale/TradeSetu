@@ -1566,10 +1566,10 @@ The **Trades** table lists every trade with its entry, exit, profit and the reas
 
 - **Summary**: every tile, the comparison with buy and hold and the benchmark, best and worst month, the steps or adds comparison when you used them, and the **Can you trust this result?** lines exactly as the page words them.
 - **Charts**: portfolio value against buy and hold and the benchmark, the fall from the high (drawdown), profit/loss each month, return each year and profit/loss of each trade. They are real Excel charts, drawn from the sheets below.
-- **Trades**: every trade, oldest first, with a running total, the exit reason, and the parts booked in steps or added. Profit is green, loss red; the filter and **Total (rows shown)** work as in the P&L exports.
+- **Trades**: every trade, oldest first, with its entry and exit (with the time on intraday candles, the start of the candle), a running total, the exit reason, and the parts booked in steps or added. Profit is green, loss red; the filter and **Total (rows shown)** work as in the P&L exports.
 - **Monthly** and **Yearly**: profit/loss and return each month, and a year-by-month grid of returns shaded red to green.
 - **Equity curve**: each day's value, buy and hold, the benchmark, the fall from the high and the day's change.
-- **Settings**: every input the backtest ran with, the price source and notes, so two files can be compared later.
+- **Settings**: every input this backtest used (inputs that do not apply to it are left out), the price source and notes, so two files can be compared later.
 
 On the phone app the file opens in your phone's browser, which saves it to Downloads; the link it uses works for five minutes. In the desktop app it goes to your Downloads folder.
 

@@ -62,8 +62,10 @@ EXIT_WORDS = {"signal": "Strategy's exit signal", "stop": "Stoploss", "stoploss"
 SETTING_WORDS = {
     "capital": ("Capital", "money"), "allocation_pct": ("Money used per trade", "pct"),
     "stop_loss_pct": ("Stoploss", "pct"), "target_pct": ("Target", "pct"), "trailing_stop_pct": ("Trailing stoploss", "pct"),
-    "slippage_bps": ("Slippage (basis points)", "num"), "slippage_pct": ("Slippage", "pct"),
-    "slippage_pts": ("Slippage, premium points each way", "num"),
+    "slippage_bps": ("Slippage (basis points)", "num"), "slippage_pct": ("Slippage each way (%)", "pct"),
+    "slippage_pts": ("Slippage, premium points each way", "num"), "slippage": ("Slippage, points each way", "num"),
+    "rr": ("Risk:reward (0 = not used)", "num"), "side": ("Options bought", "text"), "moneyness": ("Strikes in the money (minus = out of the money)", "num"),
+    "cost_pct": ("Cost of buying and selling (%)", "pct"), "cash_rate_pct": ("Interest on cash a year", "pct"),
     "risk_free_rate_pct": ("Safe rate (risk-free) a year", "pct"), "exchange": ("Exchange", "text"),
     "intraday": ("Intraday", "yes"), "positional": ("Positional", "yes"), "max_hold_days": ("Holding limit (days, 0 = none)", "num"),
     "late_candles": ("Buy late, up to this many candles after the signal", "num"),
@@ -85,6 +87,8 @@ SETTING_WORDS = {
     "exit_expiry": ("Exit on", "text"),
     "exit_weekday": ("Exit on weekday (0 Monday to 4 Friday)", "num"), "skew": ("Volatility skew", "num"),
 }
+
+TRADE_TYPE_KEYS = ("intraday", "positional", "trade_type")      # the "Trade type" row says it in one word
 
 
 # -- small helpers ---------------------------------------------------------------------------------------
@@ -179,7 +183,9 @@ def _interval(r: dict) -> str:
 
 
 def _trade_type(r: dict) -> str:
-    kind = r.get("trade_type") or r.get("mode") or ("intraday" if (r.get("params") or {}).get("intraday") else "")
+    params = r.get("params") or {}
+    kind = r.get("trade_type") or r.get("mode") or ("positional" if params.get("positional") else
+                                                    "intraday" if params.get("intraday") else "")
     return {"intraday": "Intraday", "positional": "Positional"}.get(str(kind), str(kind).title())
 
 
@@ -389,6 +395,10 @@ def _summary(ws: Worksheet, r: dict, head: str, checks: list[dict], months: list
 
 def _trade_cols(r: dict, trades: list[dict]) -> list[Col]:
     any_ = lambda key: any(t.get(key) not in (None, "", 0, False, []) for t in trades)  # noqa: E731
+
+    def when(*keys: str) -> str:                 # "time" shows the time of day; "date" drops it
+        return "time" if any(isinstance(t.get(k), datetime) for t in trades for k in keys) else "date"
+
     cols = [Col("n", "No.", "int", 6)]
     if r.get("simulated") or r.get("structure"):
         cols.append(Col("contract", "Contract", width=34))
@@ -396,10 +406,10 @@ def _trade_cols(r: dict, trades: list[dict]) -> list[Col]:
         words = {"LONG": "Buy", "SHORT": "Sell"} if r.get("mother") else {"LONG": "Long", "SHORT": "Short"}
         cols.append(Col("side", "Side", width=8, get=lambda t: words.get(str(t.get("side")), t.get("side")), tone="side"))
     if r.get("mother"):
-        cols += [Col("mother", "Mother candle", "date", 17),
+        cols += [Col("mother", "Mother candle", when("mother"), 18),
                  Col("mother_high", "Mother high ₹", "price", 13), Col("mother_low", "Mother low ₹", "price", 13)]
-    cols += [Col("entry", "Entry", "date", 17, get=lambda t: t.get("entry_date")),
-             Col("exit", "Exit", "date", 17, get=lambda t: t.get("exit_date") or None)]
+    cols += [Col("entry", "Entry", when("entry_date", "exit_date"), 18, get=lambda t: t.get("entry_date")),
+             Col("exit", "Exit", when("entry_date", "exit_date"), 18, get=lambda t: t.get("exit_date") or None)]
     if any_("reentry"):
         cols.append(Col("reentry", "Re-entry", width=9, get=lambda t: "Yes" if t.get("reentry") else ""))
     if any_("lots"):
@@ -475,13 +485,13 @@ def _trades(ws: Worksheet, r: dict, head: str) -> None:
                 t[key] = _day(t.get(key))
     cols = _trade_cols(r, trades)
     wins = sum(1 for t in trades if (_f(t.get("pnl")) or 0) > 0)
-    _sheet(ws, "Every trade", f"{head} · {len(trades)} trades, {wins} in profit · oldest first · after charges and slippage",
+    timed = [i for i, col in enumerate(cols, 1) if col.kind == "time"]
+    by_candle = " · times are the start of the candle" if timed and not r.get("simulated") else ""
+    _sheet(ws, "Every trade", f"{head} · {len(trades)} trades, {wins} in profit · oldest first · after charges and slippage{by_candle}",
            cols, trades, empty="The strategy made no trades in this period.")
-    for i, col in enumerate(cols, 1):            # dates with a time of day show it
-        if col.kind == "date":
-            for row in ws.iter_rows(min_row=HEADER_ROW + 1, max_row=HEADER_ROW + len(trades), min_col=i, max_col=i):
-                if isinstance(row[0].value, datetime):
-                    row[0].number_format = "dd-mmm-yyyy hh:mm"
+    for i in timed:
+        for row in range(HEADER_ROW + 1, HEADER_ROW + len(trades) + 1):
+            ws.cell(row, i).number_format = "dd-mmm-yyyy hh:mm"
 
 
 def _assets(ws: Worksheet, r: dict, head: str) -> None:
@@ -765,7 +775,9 @@ def _settings(ws: Worksheet, r: dict, head: str, notes: list[str]) -> None:
         rows.append({"item": "Lot size", "value": r["lot_size"]})
     if r.get("pricing"):
         _flatten("Option prices", r["pricing"], rows)
-    params = {k: v for k, v in (r.get("params") or {}).items() if v not in (None, {}, [])}
+    params = {k: v for k, v in (r.get("params") or {}).items() if v not in (None, {}, []) and k not in TRADE_TYPE_KEYS}
+    if _trade_type(r) == "Positional" and not r.get("simulated"):      # held overnight: no trade window, no square-off
+        params = {k: v for k, v in params.items() if k not in ("trade_start", "trade_end", "square_off")}
     if params.get("play"):                      # how the legs work together, in words
         rows.append({"item": "Legs together", "value": legplay.from_payload(params.pop("play"), "intraday").text()})
     _flatten("", params, rows)

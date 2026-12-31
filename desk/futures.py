@@ -403,7 +403,10 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
                    margin_per_lot=round(margin_pct / 100 * lot_size * float(closes[-1]), 0))
     label = {"long": "long", "short": "short", "both": "long & short"}[direction]
     return {"strategy": {"name": f"{strategy_name} → {underlying} futures, {label}"},
-            "params": {**params.__dict__, "direction": direction, "lots": lots, "lot_size": lot_size, "margin_pct": margin_pct,
+            "params": {"capital": capital, "risk_free_rate_pct": risk_free_rate_pct, "exchange": exchange,
+                       "intraday": params.intraday, "positional": params.positional,
+                       **({"trade_start": trade_start, "trade_end": trade_end, "square_off": square_off} if session else {}),
+                       "direction": direction, "lots": lots, "lot_size": lot_size, "margin_pct": margin_pct,
                        "stop_pct": stop_pct, "target_pct": target_pct, "stop_rs": stop_rs, "target_rs": target_rs,
                        "rr": rr or 0.0, "slippage_pct": slippage_pct, "carry_pct": carry_pct,
                        "steps": steps.as_dict() if steps.active else None,
@@ -412,4 +415,4 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
                        "bars": len(bars), "days": len(curve)},
             "metrics": metrics, "buy_hold": _curve_stats(hold, params), "trades": trades,
             "equity": _points(curve), "buy_hold_equity": _points(hold), "benchmark_equity": None, "benchmark": None,
-            "symbol": underlying, "skipped_entries": skipped, "futures": True}
+            "symbol": underlying, "skipped_entries": skipped, "futures": True, "trade_type": params.trade_type}

@@ -478,7 +478,13 @@ def run_options(underlying: str, bars: pd.DataFrame, positions: pd.Series, vix: 
         plural = "s" if abs(moneyness) > 1 else ""
         where = f"{abs(moneyness)} strike{plural} {'ITM' if moneyness > 0 else 'OTM'}"
     return {"strategy": {"name": f"{strategy_name} → {side} ({where})"},
-            "params": {**params.__dict__, "stop_rs": stop_rs, "target_rs": target_rs, "rr": rr or 0.0}, "simulated": True,
+            "params": {"capital": capital, "risk_free_rate_pct": params.risk_free_rate_pct, "exchange": exchange,
+                       "intraday": params.intraday, "positional": params.positional,
+                       **({"trade_start": entry_window[0], "trade_end": entry_window[1]} if window else {}),
+                       **({"square_off": square_off} if intraday and not positional else {}),
+                       "side": side, "moneyness": moneyness, "lots": lots, "stop_pct": stop_pct, "target_pct": target_pct,
+                       "stop_rs": stop_rs, "target_rs": target_rs, "rr": rr or 0.0, "slippage_pct": slippage_pct,
+                       "iv_scale": iv_scale}, "simulated": True,
             "trade_type": params.trade_type, "lot_size": lot_size,
             "period": {"start": curve.index[0].strftime("%Y-%m-%d"), "end": curve.index[-1].strftime("%Y-%m-%d"), "bars": len(bars), "days": len(curve)},
             "metrics": {**_metrics(curve, trades, params, total_charges, in_market), "steps_booked": steps_booked,
