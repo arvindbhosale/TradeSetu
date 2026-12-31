@@ -470,7 +470,8 @@ def run(bars: pd.DataFrame, vix: pd.Series, rules: Rules, *, lots: int = 1, lot_
     return {"strategy": {"name": f"{NAME} → NIFTY options"}, "symbol": UNDERLYING, "simulated": True, "prevday": {
                 "by_year": summary("year"), "by_setup": summary("setup"), "by_row": summary("days_left"),
                 "ambiguous": ambiguous, "rules": rules.view()},
-            "params": {**params.__dict__, "lots": lots, "lot_size": lot_size, "slippage": slippage, "iv_scale": iv_scale},
+            "params": {"capital": capital, "risk_free_rate_pct": params.risk_free_rate_pct, "square_off": square_off,
+                       "lots": lots, "lot_size": lot_size, "slippage": slippage, "iv_scale": iv_scale},
             "trade_type": "intraday", "lot_size": lot_size, "interval": "5m",
             "period": {"start": curve.index[0].strftime("%Y-%m-%d"), "end": curve.index[-1].strftime("%Y-%m-%d"),
                        "bars": int(sum(len(g) for _, g in days)), "days": len(curve)},

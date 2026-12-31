@@ -114,7 +114,8 @@ def run_portfolio(prices: dict[str, pd.Series], weights: dict[str, float], *, ca
         values.append(value)
     curve = pd.Series(values, index=frame.index)
     params = BacktestParams(capital=capital, risk_free_rate_pct=risk_free_rate_pct)
-    out = {"strategy": {"name": "Portfolio"}, "params": {**params.__dict__, "weights": weights, "rebalance": rebalance},
+    out = {"strategy": {"name": "Portfolio"}, "params": {"capital": capital, "risk_free_rate_pct": risk_free_rate_pct,
+           "cost_pct": cost_pct, "cash_rate_pct": cash_rate_pct, "weights": weights, "rebalance": rebalance},
            "period": {"start": frame.index[0].strftime("%Y-%m-%d"), "end": frame.index[-1].strftime("%Y-%m-%d"),
                       "bars": len(frame), "days": len(frame)},
            "metrics": {**_curve_stats(curve, params), "trades": rebalances, "open_trades": 0, "win_rate_pct": None,

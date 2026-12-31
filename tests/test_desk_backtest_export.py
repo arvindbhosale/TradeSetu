@@ -104,6 +104,53 @@ def test_option_strategy_workbook_names_the_legs():
     assert book["Equity curve"].cell(6, 4).value == -1.0 and book["Equity curve"].cell(6, 5).value == -1000
 
 
+def _settings(book) -> list[tuple]:
+    return [(row[0].value, row[1].value) for row in book["Settings"].iter_rows(min_row=5)]
+
+
+@pytest.mark.parametrize("positional,word", [(True, "Positional"), (False, "Intraday")])
+def test_futures_workbook_says_how_the_run_traded(positional, word):
+    from tests.test_desk_emaswing import backtest, candles
+    r = backtest(candles("2026-01-01", "2026-03-31"), positional=positional, slippage_pct=0.02)
+    r["interval"] = "15m"
+    assert r["trade_type"] == word.lower() and r["trades"]
+    book = _book(btexport.workbook(r))
+    for ws in book.worksheets:
+        assert f" · {word} · " in ws["A2"].value
+
+    rows = _settings(book)
+    settings = dict(rows)
+    assert len(rows) == len(settings)                               # nothing is listed twice
+    assert settings["Trade type"] == word and "Intraday" not in settings and "Positional" not in settings
+    assert [v for k, v in rows if "lippage" in k] == [0.02] and settings["Exchange"] == "NFO"
+    assert ("Sell everything at" in settings) is not positional      # the trade window only where it applies
+    assert "Money used per trade" not in settings
+
+    trades = book["Trades"]
+    head = [c.value for c in trades[4]]
+    for key, label in (("entry_date", "Entry"), ("exit_date", "Exit")):
+        cells = [trades.cell(5 + i, head.index(label) + 1) for i in range(len(r["trades"]))]
+        assert [c.value and c.value.strftime("%Y-%m-%d %H:%M") for c in cells] == [t[key] for t in r["trades"]]
+        assert cells[0].number_format == "dd-mmm-yyyy hh:mm"
+    assert "start of the candle" in trades["A2"].value
+
+
+@pytest.mark.parametrize("path,body,slippage", [
+    ("options", {"underlying": "NIFTY", "strategy": "supertrend", "side": "calls", "capital": 300000, "slippage_pct": 1.5}, [1.5]),
+    ("futures", {"underlying": "NIFTY", "strategy": "supertrend", "slippage_pct": 0.03}, [0.03]),
+    ("portfolio", {"portfolio": "all_weather_long"}, []),
+    ("strategy", {"symbol": "reliance", "strategy": "ema_cross"}, [5]),
+])
+def test_settings_list_the_slippage_the_run_used(client, path, body, slippage):  # noqa: F811
+    r = client.post(f"/api/backtest/{path}", json={"start": "2024-06-01", "end": "2026-11-01", **body}).json()
+    assert "metrics" in r, r.get("error")
+    book = _export(client, r)[1]
+    assert [v for k, v in _settings(book) if "lippage" in str(k)] == slippage
+    if path != "portfolio":                                          # day candles: dates, no made-up 00:00
+        cell = book["Trades"].cell(5, [c.value for c in book["Trades"][4]].index("Entry") + 1)
+        assert cell.number_format == "dd-mmm-yyyy"
+
+
 def test_export_without_a_result_says_so(client):  # noqa: F811
     response = client.post("/api/backtest/export.xlsx", json={"result": {"error": "x"}})
     assert response.status_code == 400 and "Run a backtest first" in response.json()["error"]
