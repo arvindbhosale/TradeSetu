@@ -77,6 +77,7 @@ from .broker import MIS_MARGIN_PCT, Desk, OrderRejected
 from .kite import KiteError
 from .settings import home
 from .strategies import (
+    FUTURES_ONLY,
     MAX_LATE_CANDLES,
     MAX_LATE_PCT,
     check_overnight,
@@ -251,6 +252,8 @@ class AlgoEngine:
             scalein.needs_stop(adds, bool(exits.stop_loss))
         except ValueError as exc:
             raise AlgoError(f"{str(exc).rstrip('.')}.") from None
+        if strategy.levels is not None:
+            raise AlgoError(f"{strategy.name} {FUTURES_ONLY}")
         if strategy.engine is not None and getattr(strategy, "spec", None):
             if exits.active or levels["trail_pct"] or steps.active or adds.active:
                 raise AlgoError(f"{strategy.name} has its own stoploss and target in its plan. Clear the stoploss, "

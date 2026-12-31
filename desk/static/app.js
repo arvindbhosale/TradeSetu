@@ -423,9 +423,9 @@
         strategy.note ? h("span", { class: "hint", text: " " + strategy.note }) : ""));
   }
   // ``withOwn``: also list strategies that trade at their own price levels (mother candle): only the stock backtest
-  // and stock algos run them.
+  // and stock algos run them. "futures": list the ones made for index futures (EMA swing) instead.
   function strategyOptions(select, keep = () => true, withOwn = false) {
-    const current = select.value, list = state.app.strategies.filter((s) => keep(s) && (withOwn || !s.own_levels));
+    const current = select.value, list = state.app.strategies.filter((s) => keep(s) && (s.futures_only ? withOwn === "futures" : withOwn === true || !s.own_levels));
     const group = (label, items) => (items.length ? h("optgroup", { label }, items.map((s) => h("option", { value: s.key, text: s.name }))) : null);
     const styles = [["Legend", "Market legends"], ["Trend", "Trend following"], ["Breakout", "Breakout"], ["Swing", "Swing trading"],
       ["Mean reversion", "Mean reversion (sideways markets)"], ["Scalping", "Scalping & intraday (1-15 min candles)"], ["Overnight", "Buy today, sell tomorrow"], ["Machine learning", "Machine learning"], ["Baseline", "Baseline"], ["Other", "Other"]];
@@ -854,11 +854,11 @@
     const select = form.trade_type, daily = form.interval.value === "1d";
     // Buy today, sell tomorrow holds to the next day by design: always a positional (delivery) trade.
     const strategy = form.strategy && (state.app.strategies || []).find((x) => x.key === form.strategy.value);
-    const night = Boolean(strategy && strategy.overnight);
+    const own = Boolean(strategy && strategy.futures_only), night = own || Boolean(strategy && strategy.overnight);
     if (!select.dataset.chosen) select.dataset.chosen = select.value;
     $("option[value=intraday]", select).disabled = daily || night;
     select.value = daily || night ? "positional" : select.dataset.chosen;
-    select.title = night ? "Buy today, sell tomorrow holds overnight: always positional. Choose a minute candle (5 minutes is usual)."
+    select.title = own ? "This strategy holds overnight: always positional." : night ? "Buy today, sell tomorrow holds overnight: always positional. Choose a minute candle (5 minutes is usual)."
       : daily ? "Day candles hold overnight: choose a minute or hourly candle for intraday." : "";
     $$(".tt-positional", form).forEach((el) => { el.hidden = select.value !== "positional"; });
     return select.value;
@@ -967,7 +967,8 @@
     $("#bt-deploy-msg").textContent = ""; showError("#bt-deploy-error", null);
     const daily = !body.interval || body.interval === "1d";
     const nightRun = kind === "futures" && body.strategy === "overnight";      // buy today, sell tomorrow on a future
-    if (kind === "futures" && !daily && !nightRun) {
+    const ownRun = kind === "futures" && futuresOnly(body.strategy);          // its own stoploss and target
+    if (kind === "futures" && !daily && !nightRun && !ownRun) {
       deployBlocked(`Futures algos read day candles. Run this backtest on 1-day candles to make an algo from it.`); return;
     }
     if (kind === "optimise" && !optimiserPick(result)) { deployBlocked("No setting was chosen, so there is nothing to make an algo from."); return; }
@@ -1026,7 +1027,8 @@
         + (daily ? "The algo sells at the exit time on expiry day at the latest."
           : `It is intraday, as this backtest: it buys from 09:15, sells everything at ${state.app.settings.square_off} (the square-off time in Settings) the same day, and after a stoploss or target buys again only the next day.`)
         + ` It closes everything at the maximum loss you set here (filled from the backtest's maximum loss in ₹ when you set one).` + expiryNote : "",
-      futures: "The algo holds the near-month future while this strategy says so, on day candles, with this stoploss and target in % of the price and the backtest's target in ₹. It closes everything at the maximum loss you set here (filled from the backtest's maximum loss in ₹ when you set one).",
+      futures: ownRun ? "The algo holds the near-month future on this strategy's own stoploss, target and trailing stoploss, on the same candles, overnight. It runs in paper mode only for now. It also closes at the maximum loss you set here (0 for none), which the backtest has only when you set one."
+        : "The algo holds the near-month future while this strategy says so, on day candles, with this stoploss and target in % of the price and the backtest's target in ₹. It closes everything at the maximum loss you set here (filled from the backtest's maximum loss in ₹ when you set one).",
     };
     if (kind === "stock" && result.mother) {
       const set = state.app.settings, closeEntry = Number((body.strategy_params || {}).entry) === 1;
@@ -1105,7 +1107,8 @@
         const p = body.strategy_params || {}, clock = (n) => `${String(Math.floor(n / 100)).padStart(2, "0")}:${String(n % 100).padStart(2, "0")}`;
         const night = body.strategy === "overnight"
           ? { schedule: "overnight", direction: Number(p.side) === -1 ? "short" : "long", entry_time: clock(Number(p.enter_at || 1515)), exit_time: clock(Number(p.exit_at || 930)), strategy: null, strategy_params: null }
-          : { schedule: "signal", direction: body.direction, strategy: body.strategy, strategy_params: body.strategy_params };
+          : { schedule: "signal", direction: body.direction, strategy: body.strategy, strategy_params: body.strategy_params,
+            ...(futuresOnly(body.strategy) ? { interval: body.interval, trade_type: "positional" } : {}) };
         if (night.schedule === "overnight" && Number(p.when || 0)) throw new Error("The F&O algo's enter today, exit tomorrow has no up-day / down-day filter yet. Set Enter to Every day in the backtest to make an algo from it.");
         await api("/fno-algos", { method: "POST", body: { name, kind: "futures", underlying: body.underlying,
           expiry_kind: "monthly", ...night, lots: body.lots,
@@ -2053,6 +2056,7 @@
       fire(form.interval); fire(form.schedule);
     }
     if (a.strategy) { form.strategy.value = a.strategy; fire(form.strategy); }
+    if (a.own_levels) { form.interval.value = a.interval; form.direction.value = a.direction; }
     Object.entries(a.params || {}).forEach(([k, v]) => { const input = form.elements["p_" + k]; if (input) input.value = v; });
     ["entry_time", "exit_time", "exit_days_before", "min_days", "k", "w", "lots", "max_loss", "target", "stop_pct", "target_pct", "mode", "limit_buffer_pct", "margin_pct", "max_spread_pct", "spread_cost_pct", "leg_scope"]
       .forEach((key) => { if (a[key] != null && form.elements[key]) form.elements[key].value = a[key]; });
@@ -3054,7 +3058,16 @@
   function fnoBody(form) {
     const num = (name) => Number(form[name].value || 0);
     const params = {};
-    $$("#fno-params input").forEach((input) => { params[input.name.slice(2)] = Number(input.value); });
+    $$("#fno-params [name^='p_']").forEach((input) => { params[input.name.slice(2)] = Number(input.value); });
+    const own = form.kind.value === "futures" && form.schedule.value === "signal" && futuresOnly(form.strategy.value);
+    return { ...fnoBodyFields(form, num, params), ...(own ? { interval: form.interval.value, trade_type: "positional", ...NO_EXTRAS, target: 0, lock: null } : {}) };
+  }
+
+  // A strategy with its own overnight stoploss and target (EMA swing): index futures only, no other exit rules.
+  const futuresOnly = (key) => Boolean((state.app.strategies.find((s) => s.key === key) || {}).futures_only);
+  const NO_EXTRAS = { stop_pct: 0, target_pct: 0, rr: 0, steps: null, adds: null };
+
+  function fnoBodyFields(form, num, params) {
     return { name: form.name.value, kind: form.kind.value, structure: form.structure.value, direction: form.direction.value,
       underlying: form.underlying.value, expiry_kind: form.kind.value === "futures" ? "monthly" : form.expiry_kind.value,
       schedule: form.kind.value === "futures" ? (form.schedule.value === "overnight" ? "overnight" : "signal") : form.schedule.value,
@@ -3080,15 +3093,14 @@
     const steps = mountSteps("fno-steps", "structure", form), adds = mountAdds("fno-adds", "structure", form, "fno-steps");
     structureOptions(form.structure, list);
     form.structure.value = "iron_condor";
-    strategyOptions(form.strategy, (x) => x.key !== "buy_hold" && !x.overnight); form.strategy.value = "supertrend";
+    strategyOptions(form.strategy, (x) => x.key !== "buy_hold" && !x.overnight, "futures"); form.strategy.value = "supertrend";
     intervalOptions(form.interval); watchTradeType(form);
     const legParts = { body: $("#fno-legs"), add: $("#fno-leg-add"), reset: $("#fno-leg-reset"), expand: $("#fno-leg-open"), spot: $("#fno-legs-spot") };
     fnoLegs = strategyUi.legCards({ form, list, ...legParts, changed: () => sync() });
     fnoPage = { exits, conds, play, refresh: () => {} };
     const params = () => {
       const strategy = state.app.strategies.find((x) => x.key === form.strategy.value);
-      $("#fno-params").replaceChildren(...(strategy && !$("#fno-params").hidden ? strategy.params : []).map((p) => h("label", {}, p.label,
-        h("input", { name: "p_" + p.name, type: "number", min: p.minimum, max: p.maximum, step: p.integer ? 1 : 0.1, value: p.default, required: true }))));
+      $("#fno-params").replaceChildren(...(strategy && !$("#fno-params").hidden ? paramFields(strategy) : []));
     };
     const sync = () => {
       const futures = form.kind.value === "futures", x = list.find((y) => y.key === form.structure.value);
@@ -3106,6 +3118,18 @@
           || (o.value === "overnight" && metal);
       });
       const schedule = form.schedule.value, night = schedule === "overnight";
+      // A strategy made for index futures (EMA swing) is offered only there, and sets its own stoploss and target.
+      [...form.strategy.options].forEach((o) => { o.disabled = futuresOnly(o.value) && (!futures || stock || metal); });
+      if (form.strategy.selectedOptions[0] && form.strategy.selectedOptions[0].disabled) form.strategy.value = "supertrend";
+      const own = futures && schedule === "signal" && futuresOnly(form.strategy.value);
+      if (own && form.dataset.own !== "1") {
+        if (form.interval.value === "1d") form.interval.value = "15m";
+        form.direction.value = "both"; form.mode.value = "paper"; form.max_loss.value = 0;      // the strategy's own stoploss decides
+      } else if (!own && form.dataset.own === "1") { form.interval.value = "1d"; if (!Number(form.max_loss.value)) form.max_loss.value = 5000; }
+      form.dataset.own = own ? "1" : "";
+      ["stop_pct", "target_pct", "target", "rr", "lock_at", "lock_keep", "lock_every", "lock_by", "lock_per", "entry_time"].forEach((name) => { const el = form.elements[name]; (el.closest(".sb-rule") || el.closest("label")).hidden = own; });
+      const guard = $("#fno-steps").closest(".sb-card"); if (guard) guard.hidden = own;      // the first call runs before the page is laid out
+      [...form.mode.options].find((o) => o.value === "live").disabled = own;
       $("#fno-exit-label").textContent = night ? "Exit next trading day at" : schedule === "positional" ? "Exit time (on the exit day)" : "Exit time";
       [...form.direction.options].forEach((o) => {
         o.textContent = { long: night ? "Buy today, sell tomorrow" : "Buy only", short: night ? "Sell today, buy tomorrow" : "Sell only", both: "Buy and sell" }[o.value];
@@ -3122,11 +3146,14 @@
       $$(".fno-futures", form).forEach((el) => { el.hidden = !futures; });
       syncPctOf(form, futures);
       $$(".fno-signal", form).forEach((el) => { el.hidden = schedule !== "signal"; });
-      $$(".fno-candles", form).forEach((el) => { el.hidden = futures || schedule !== "signal"; });
+      $$(".fno-candles", form).forEach((el) => { el.hidden = (futures && !own) || schedule !== "signal"; });
+      if (own) syncTradeType(form);
       const minutes = !futures && schedule === "signal" && form.interval.value !== "1d";
       const intraday = minutes && form.trade_type.value === "intraday";
-      $("#fno-candle-note").hidden = futures || schedule !== "signal";
-      $("#fno-candle-note").textContent = intraday
+      $("#fno-candle-note").hidden = (futures && !own) || schedule !== "signal";
+      $("#fno-candle-note").textContent = own
+        ? "It checks the strategy each time a candle closes, on the index's own candles (made for 15 minutes), and holds overnight. Stoploss and target are index levels fixed by the signal candle and watched on the live index price; the trailing stoploss is checked when a candle closes. Paper mode only for now. The maximum loss below works as well; set 0 to follow the strategy alone, as the backtest does."
+        : intraday
         ? `Intraday: it checks the strategy each time a candle closes (${state.app.intervals[form.interval.value].toLowerCase()} candles), buys between the entry time and the exit time, and sells everything at the exit time the same day (MIS). After a stoploss or target it waits for the next day.`
         : minutes
           ? `Positional: it checks the strategy each time a candle closes (${state.app.intervals[form.interval.value].toLowerCase()} candles), buys between the entry time and the exit time, and holds overnight (NRML) until the strategy says sell, the stoploss or the target. On expiry day it moves to the next expiry at the exit time. After a stoploss or target it waits for the next day.`
@@ -3142,12 +3169,14 @@
       form.k.min = x.min_k || 0; if (Number(form.k.value) < (x.min_k || 0)) form.k.value = x.min_k;
       $("#fno-desc").replaceChildren(futures && night
         ? h("span", { text: `Holds the near-month ${form.underlying.value} future overnight: ${form.direction.value === "short" ? "sells it today and buys it back" : "buys it today and sells it"} the next trading day.` })
+        : own
+        ? strategyBlurb(state.app.strategies.find((s) => s.key === form.strategy.value))
         : futures
         ? h("span", { text: "Holds the near-month future while the strategy (on the index's day candles, checked at the entry time) says buy, sell, or either; moves to the next month's contract at the exit time on expiry day." })
         : h("span", {}, x.about, edited && !x.custom ? ` Your strikes: ${legsWords(fnoLegs.read())}.` : "", " ", x.custom ? "" : marketBadges(x.markets)));
       params();
     };
-    form.kind.addEventListener("change", sync); form.schedule.addEventListener("change", sync); form.strategy.addEventListener("change", params);
+    form.kind.addEventListener("change", sync); form.schedule.addEventListener("change", sync); form.strategy.addEventListener("change", sync);
     form.pct_of.addEventListener("change", sync);
     form.exit_on.addEventListener("change", () => syncExitOn(form)); form.underlying.addEventListener("change", () => syncExitOn(form)); syncExitOn(form);
     form.interval.addEventListener("change", sync); form.trade_type.addEventListener("change", sync);
@@ -3284,9 +3313,10 @@
     host.replaceChildren(...notes, ...data.algos.map((a) => {
       const act = (label, action, cls) => h("button", { class: cls || null, type: "button", text: label, onclick: (e) => fnoAction(a, action, e.target) });
       const blocked = /^Blocked/.test(a.status), book = a.book;
-      const how = { overnight: `${a.kind === "futures" && a.direction === "short" ? "sell" : "enter"} today at ${a.entry_time}, exit next trading day at ${a.exit_time}`, intraday: `intraday ${a.entry_time}–${a.exit_time}`, positional: `positional from ${a.entry_time}, out ${a.exit_text}`, signal: `on ${a.strategy_name} (day candles), read at ${a.entry_time}` }[a.schedule];
+      const how = { overnight: `${a.kind === "futures" && a.direction === "short" ? "sell" : "enter"} today at ${a.entry_time}, exit next trading day at ${a.exit_time}`, intraday: `intraday ${a.entry_time}–${a.exit_time}`, positional: `positional from ${a.entry_time}, out ${a.exit_text}`, signal: a.own_levels ? `on ${a.strategy_name} (${(state.app.intervals[a.interval] || a.interval).toLowerCase()} candles), held overnight` : `on ${a.strategy_name} (day candles), read at ${a.entry_time}` }[a.schedule];
       const risk = [a.max_loss ? `maximum loss ${rupees(a.max_loss)}` : "no maximum loss", a.target ? `target ${rupees(a.target)}` : null,
         a.leg_exits_text ? `each ${a.leg_scope === "all" ? "" : a.leg_scope + " "}leg: ${a.leg_exits_text}` : null,
+        a.own_levels ? (a.book && a.book.levels ? `stoploss at index ${inr2.format(a.book.levels.stop)}, target at index ${inr2.format(a.book.levels.target)}` : "the strategy's own stoploss, target and trailing stoploss") : null,
         a.play_text || null, a.entry_filter_text || null].filter(Boolean).join(" · ");
       return h("div", { class: "algo" },
         h("div", { class: "head" },
@@ -5383,7 +5413,7 @@
   function startFuturesBacktest() {
     const form = $("#form-fbt");
     wireRR(form, ["stop_pct", "stop_rs"], ["target_pct", "target_rs"], { of: "the price", rs: "maximum loss" });
-    strategyOptions(form.strategy); intervalOptions(form.interval); form.strategy.value = "supertrend"; watchTradeType(form);
+    strategyOptions(form.strategy, () => true, "futures"); intervalOptions(form.interval); form.strategy.value = "supertrend"; watchTradeType(form);
     mountSteps("fbt-steps", "futures", form);
     mountAdds("fbt-adds", "futures", form, "fbt-steps");
     const today = state.app.today, from = new Date(today); from.setFullYear(from.getFullYear() - 3);
@@ -5392,6 +5422,13 @@
       const strategy = state.app.strategies.find((x) => x.key === form.strategy.value);
       const desc = $("#fbt-desc"); if (desc) desc.replaceChildren(strategyBlurb(strategy));
       $("#fbt-params").replaceChildren(...paramFields(strategy));
+      const own = Boolean(strategy.futures_only);              // its own stoploss and target: the other exit rules do not apply
+      if (own && form.dataset.own !== "1") { form.interval.value = "15m"; form.direction.value = "both"; }
+      form.dataset.own = own ? "1" : "";
+      syncTradeType(form);
+      ["stop_pct", "target_pct", "target_rs", "rr", "carry_pct"].forEach((name) => { form.elements[name].closest("label").hidden = own; });
+      $("#fbt-steps").hidden = $("#fbt-adds").hidden = own;
+      [...form.direction.options].find((o) => o.value === "both").textContent = own ? "Buy and sell" : "Buy and sell (always in the market)";
       form.direction.closest("label").hidden = Boolean(strategy.overnight);        // its own Trade choice says the side
     };
     form.strategy.addEventListener("change", params); params();
@@ -5408,7 +5445,7 @@
         strategy_params: strategyParams, direction: form.direction.value, lots: Number(form.lots.value), margin_pct: Number(form.margin_pct.value),
         stop_pct: Number(form.stop_pct.value || 0), target_pct: Number(form.target_pct.value || 0), slippage_pct: Number(form.slippage_pct.value),
         stop_rs: Number(form.stop_rs.value || 0), target_rs: Number(form.target_rs.value || 0), ...rrFields(form, ["target_pct", "target_rs"]), carry_pct: Number(form.carry_pct.value), capital: Number(form.capital.value), steps: $("#fbt-steps").read(),
-        adds: $("#fbt-adds").read(), trade_type: form.trade_type.value };
+        adds: $("#fbt-adds").read(), trade_type: form.trade_type.value, ...(futuresOnly(form.strategy.value) ? { ...NO_EXTRAS, target_rs: 0 } : {}) };
       try { const r = await api("/backtest/futures", { method: "POST", body }); $("#bt-futures").append($("#bt-result")); renderBacktest(r); offerDeploy("futures", body, r); }
       catch (err) { showError("#fbt-error", err); }
       busy(button, false);
@@ -6899,7 +6936,7 @@
   async function reloadStrategies() {
     const data = await api("/strategies");
     state.app.strategies = data.strategies;
-    btStrategyOptions(); strategyOptions($("#form-algo").strategy, (s) => s.key !== "buy_hold", true); strategyOptions($("#form-fno").strategy, (s) => s.key !== "buy_hold");
+    btStrategyOptions(); strategyOptions($("#form-algo").strategy, (s) => s.key !== "buy_hold", true); strategyOptions($("#form-fno").strategy, (s) => s.key !== "buy_hold", "futures");
     return data;
   }
 

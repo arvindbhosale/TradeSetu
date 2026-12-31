@@ -43,6 +43,7 @@ import pandas as pd
 from . import algoratios, data, market
 from .delta import RESOLUTIONS, DeltaClient, DeltaError, _num, round_tick
 from .settings import home
+from .strategies import FUTURES_ONLY
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +156,8 @@ class DeltaAlgos:
             raise DeltaAlgoError("Unknown strategy.") from None
         if strategy.key == "buy_hold":
             raise DeltaAlgoError("Buy and hold never changes position; there is nothing to automate.")
+        if strategy.levels is not None:
+            raise DeltaAlgoError(f"{strategy.name} {FUTURES_ONLY}")
         if strategy.engine is not None:
             raise DeltaAlgoError(f"{strategy.name} trades at its own price levels and runs in stock algos only.")
         try:

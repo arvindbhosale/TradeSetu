@@ -78,12 +78,16 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
                 continuous: bool = True, carry_pct: float = 7.0, holidays=frozenset(), exchange: str = "NFO",
                 strategy_name: str = "", risk_free_rate_pct: float = 6.5, steps: Steps = NO_STEPS,
                 adds: Adds = NO_ADDS, stop_rs: float = 0.0, target_rs: float = 0.0, positional: bool = False,
-                rr: float = 0.0) -> dict:
+                rr: float = 0.0, levels: pd.DataFrame | None = None) -> dict:
     """``stop_rs`` / ``target_rs``: close the position when its profit or loss in rupees (with the charges paid so
     far, roll costs included, and any profit step booked) reaches this, as an F&O algo's maximum loss and target do.
     It is a price level for the lots held, checked inside the candle like the % stoploss and target.
 
-    ``rr``: risk:reward, the target worked out from the stoploss (``risk.reward_targets``), as the F&O algo does."""
+    ``rr``: risk:reward, the target worked out from the stoploss (``risk.reward_targets``), as the F&O algo does.
+
+    ``levels``: a strategy that fixes its own stoploss and target price at the signal candle (``emaswing.walk``), in
+    place of ``signal``. It is entered only at the open after a signal candle, never later into a trade already running,
+    and not when that open is already at or past the stoploss or the target."""
     if direction not in DIRECTIONS:
         raise ValueError(f"direction must be one of {', '.join(DIRECTIONS)}")
     if lots < 1 or lot_size < 1:
@@ -110,7 +114,10 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
     params.validate()
     stamps = bars.index
     opens, highs, lows, closes = (bars[c].to_numpy(float) for c in ("Open", "High", "Low", "Close"))
-    two_sided = bool(signal.attrs.get("two_sided"))
+    if levels is not None:
+        levels = levels.reindex(stamps)
+        signal = levels["side"]
+    two_sided = levels is not None or bool(signal.attrs.get("two_sided"))
     raw = signal.reindex(stamps).fillna(0).astype(int).to_numpy()
     # Nothing is shorted before the strategy has said anything (its indicators are still warming up).
     started = np.maximum.accumulate(raw > 0)
@@ -137,6 +144,10 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
                 roll_days.add((later[0], (following - expiry).days if following else 30))
     roll_at = dict(roll_days)
 
+    if levels is not None:
+        fresh, own_stops, own_goals, own_exits = (levels[c].to_numpy() for c in ("signal", "stop", "target", "exit"))
+    own_stop = own_goal = None               # the open trade's stoploss and target price, set by the strategy
+    gapped = 0                               # signals not taken: the next open was already past one of them
     cash, pos, entry, entry_i, entry_cost = capital, 0, 0.0, 0, 0.0
     rolls_in_trade, trades, total_charges, in_market, skipped, rolls = 0, [], 0.0, 0, 0, 0
     equity = np.empty(len(bars))
@@ -243,7 +254,8 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
     def base_stop():
         """The first entry's stoploss: the % one or the rupee one, whichever the price reaches first."""
         found = [(level, why) for level, why in ((first * (1 - pos * stop_pct / 100) if stop_pct else None, "stoploss"),
-                                                 (rupee_level(-stop_rs) if stop_rs else None, "maximum loss in ₹"))
+                                                 (rupee_level(-stop_rs) if stop_rs else None, "maximum loss in ₹"),
+                                                 (own_stop, "stoploss"))
                  if level is not None]
         if not found:
             return None, "stoploss"
@@ -251,7 +263,8 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
 
     def base_goal():
         found = [(level, why) for level, why in ((first * (1 + pos * target_pct / 100) if target_pct else None, "target"),
-                                                 (rupee_level(target_rs) if target_rs else None, "target in ₹"))
+                                                 (rupee_level(target_rs) if target_rs else None, "target in ₹"),
+                                                 (own_goal, "target"))
                  if level is not None]
         if not found:
             return None, "target"
@@ -310,7 +323,15 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
         if target != pos:
             if pos:
                 price = opens[i] * (1 - slip if pos > 0 else 1 + slip)
-                close_trade(i, price, "square-off" if session and moment >= t_close else "signal")
+                own = own_exits[i - 1] if levels is not None else ""
+                close_trade(i, price, "square-off" if session and moment >= t_close else own or "signal")
+            if target and levels is not None:
+                past = (opens[i] - own_stops[i - 1]) * target <= 0 or (own_goals[i - 1] - opens[i]) * target <= 0
+                if not fresh[i - 1] or past:
+                    gapped += bool(fresh[i - 1])
+                    target = 0
+                else:
+                    own_stop, own_goal = float(own_stops[i - 1]), float(own_goals[i - 1])
             if target:
                 price = opens[i] * (1 + slip if target > 0 else 1 - slip)
                 equity_now = cash
@@ -327,7 +348,7 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
         # 3. stoploss, profit steps and target inside the candle
         if pos and adds.active and adds.down:
             average_down(i)
-        if pos and (stop_pct or target_pct or stop_rs or target_rs or steps.active or adds.active):
+        if pos and (levels is not None or stop_pct or target_pct or stop_rs or target_rs or steps.active or adds.active):
             stop, kind = locked_stop(*base_stop())
             goal, reached = base_goal()
             if pos > 0:
@@ -376,7 +397,7 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
         curve, hold = curve.groupby(day).last(), hold.groupby(day).last()
         in_market = int(round(in_market / len(bars) * len(curve)))
     metrics = _metrics(curve, trades, params, total_charges, in_market)
-    metrics.update(rolls=rolls, skipped_entries=skipped, long_trades=sum(t["side"] == "LONG" for t in trades),
+    metrics.update(rolls=rolls, skipped_entries=skipped, gapped_entries=gapped, long_trades=sum(t["side"] == "LONG" for t in trades),
                    short_trades=sum(t["side"] == "SHORT" for t in trades), steps_booked=steps_booked,
                    adds_made=adds_made, adds_skipped=adds_skipped,
                    margin_per_lot=round(margin_pct / 100 * lot_size * float(closes[-1]), 0))

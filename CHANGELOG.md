@@ -8,6 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 ### Added
+- **EMA swing with trailing stoploss** (`desk/emaswing.py`, strategy `ema_swing`): an index futures strategy on 15-minute candles with its own stoploss, target and trailing stoploss. In the futures backtest (`run_futures(levels=...)`) and as a positional index futures algo in paper mode, which rolls to the next month with the same levels.
 - **Profit table in the Option Simulator** (`day_table` on `POST /api/sim/analyse`): P&L at index levels on every day to the first expiry, with the expected move on each day, a volatility change, charges in and out, and ₹, % of margin or % of credit.
 - **Strikes under the Option Simulator's payoff can be dragged** (or moved with the arrow keys), one at a time or all together, each priced at its entry minute. The payoff shades the expected move, and the Greeks are also said in plain words.
 - **Calmar ratio on backtests, and Sharpe and Calmar of paper and live algos** (`desk/algoratios.py`): Calmar next to Sharpe on backtest results (stock, options, futures, portfolio, pairs, crypto), in the Excel export and the optimiser, with a warning for under 30 trades or under a year. Stock, F&O and crypto algos show both from their own daily results after 60 finished days, beside the backtest they were created from (`backtest` on create), with the range chance allows. `algo_pnl.db` keeps the days each algo ran (table `ran`). Pair trading's Sharpe is now above the risk-free rate, like the others.

@@ -113,6 +113,7 @@ def test_futures_entries_need_margin_and_intraday_squares_off():
 
 def test_every_strategy_is_tagged_and_runs():
     from desk.backtest import BacktestParams, run_strategy
+    from desk.futures import run_futures
 
     daily = walk(900)
     idx = pd.DatetimeIndex([d + pd.Timedelta(minutes=9 * 60 + 15 + 5 * k) for d in pd.bdate_range("2026-11-02", periods=5) for k in range(75)])
@@ -124,6 +125,14 @@ def test_every_strategy_is_tagged_and_runs():
         assert info["style"] and set(info["markets"]) <= {"bull", "bear", "sideways"} and info["markets"], key
         legends += bool(info["legend"])
         bars = intraday if strategy.intraday_only else daily
+        if strategy.levels is not None:                # made for index futures: it runs there, and stocks refuse it
+            with pytest.raises(ValueError, match="only in the index futures backtest"):
+                run_strategy(bars, key, None, BacktestParams(intraday=True, positional=True))
+            levels = strategy.levels(bars, **strategy.resolve(None))
+            result = run_futures(bars, levels.side, underlying="NIFTY", lot_size=65, direction="both", intraday=True, positional=True,
+                                 continuous=False, levels=levels)
+            assert result["metrics"]["total_charges"] >= 0
+            continue
         result = run_strategy(bars, key, None, BacktestParams(intraday=strategy.intraday_only, positional=strategy.overnight))
         if strategy.engine is None:
             assert set(strategy.positions(bars).unique()) <= {0, 1}
