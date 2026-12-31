@@ -28,6 +28,10 @@ class Param:
     advanced: bool = False              # shown under Advanced
 
 
+FUTURES_ONLY = ("holds an index future overnight with its own stoploss and target, so it runs only in the index futures "
+                "backtest and in index futures algos.")
+
+
 @dataclass(frozen=True)
 class Strategy:
     key: str
@@ -52,6 +56,9 @@ class Strategy:
     spec: object = field(default=None, compare=False)    # rule strategies: the saved rules (desk/custom.py)
     overnight: bool = False             # holds from one session to the next by design: positional trades only
     shorts_take_params: bool = False    # ``shorts`` takes the strategy's parameters too
+    levels: object = None               # (bars, **params) -> DataFrame: a futures strategy that holds overnight with a
+                                        # stoploss and target price fixed at its signal candle (desk/emaswing.py). Only
+                                        # the index futures backtest and futures algos run it
 
     def entry_signal(self, bars: pd.DataFrame, params: dict | None = None) -> pd.Series | None:
         """Where the buy condition itself holds, or None when the strategy has no separate one (its position is
@@ -80,6 +87,8 @@ class Strategy:
         return out
 
     def positions(self, bars: pd.DataFrame, params: dict | None = None) -> pd.Series:
+        if self.levels is not None:
+            raise ValueError(f"{self.name} {FUTURES_ONLY}")
         if self.engine is not None:
             raise ValueError(f"{self.name} buys and sells at its own price levels inside the candle, so it runs in "
                              f"the stock backtest and in stock algos only")
@@ -122,6 +131,7 @@ class Strategy:
         return {"key": self.key, "name": self.name, "description": self.description,
                 "params": [{**p.__dict__, "choices": [list(c) for c in p.choices]} for p in self.params],
                 "intraday_only": self.intraday_only, "own_levels": self.engine is not None,
+                "futures_only": self.levels is not None,
                 "shorts": self.shorts is not None, "overnight": self.overnight,
                 "source": self.source, "custom": self.key.startswith("custom:"), "style": self.style or "Other",
                 "markets": list(self.markets), "legend": self.legend, "note": self.note}
@@ -506,10 +516,30 @@ def _mother_engine(*args, **kwargs):
     return run(*args, **kwargs)
 
 
+def _futures_engine(*args, **kwargs):
+    raise ValueError(f"This strategy {FUTURES_ONLY}")
+
+
+def check_levels(strategy, interval: str, positional: bool, index: bool, extras: bool) -> None:
+    """Raise ValueError when a strategy with its own overnight stoploss and target (``levels``) is run where it cannot
+    work. ``extras``: another stoploss, target, profit step or add is set beside its own."""
+    if getattr(strategy, "levels", None) is None:
+        return
+    if not index:
+        raise ValueError(f"{strategy.name} runs on index futures only")
+    if interval == "1d":
+        raise ValueError(f"{strategy.name} needs intraday candles. It is made for 15-minute candles")
+    if not positional:
+        raise ValueError(f"{strategy.name} holds overnight: choose the Positional trade type")
+    if extras:
+        raise ValueError(f"{strategy.name} has its own stoploss and target. Clear the % stoploss, the targets, the "
+                         f"risk:reward, the profit steps and the adds. A maximum loss in ₹ can stay")
+
+
 def _register_more() -> None:
     from dataclasses import replace
 
-    from . import legends as lg
+    from . import emaswing, legends as lg
 
     P = Param
     more = (
@@ -629,6 +659,21 @@ def _register_more() -> None:
                   P("min_inside", "Inside candles needed", 1, 1, 10, advanced=True),
                   P("atr_period", "Average candle over (candles)", 14, 5, 100, advanced=True)),
                  _no_positions, engine=_mother_engine, history_days=50),
+        Strategy(emaswing.KEY, emaswing.NAME,
+                 "Index futures on 15-minute candles, held overnight. Buy when EMA 8 is above 9, 9 above 20 and 20 above 21, "
+                 "the close is above EMA 200 and RSI is above 60, on the first candle where all of that is true. Sell short "
+                 "on the exact opposite. Stoploss at the Bollinger band of the signal candle, target 6 times the risk, and "
+                 "out when a candle closes with EMA 8 on the other side of EMA 20.",
+                 (P("rr", "Target, × the risk", 6.0, 0.5, 50.0, integer=False),
+                  P("rsi_buy", "Buy when RSI is above", 60, 50, 90), P("rsi_sell", "Sell short when RSI is below", 40, 10, 50),
+                  P("trail", "Trailing stoploss (EMA 8 crosses EMA 20)", 1, 0, 1, choices=((1, "On"), (0, "Off"))),
+                  P("ema1", "EMA 1", 8, 2, 100, advanced=True), P("ema2", "EMA 2", 9, 3, 150, advanced=True),
+                  P("ema3", "EMA 3", 20, 4, 200, advanced=True), P("ema4", "EMA 4", 21, 5, 250, advanced=True),
+                  P("trend", "Trend EMA", 200, 20, 400, advanced=True), P("rsi_len", "RSI length", 14, 2, 100, advanced=True),
+                  P("band_len", "Stoploss band length", 21, 5, 200, advanced=True),
+                  P("band_dev", "Stoploss band deviation", 1.0, 0.2, 5.0, integer=False, advanced=True)),
+                 _no_positions, engine=_futures_engine, levels=emaswing.walk, intraday_only=True,
+                 history_days=emaswing.HISTORY_DAYS),
     )
     meta = {
         # key: (style, markets, legend, note)
@@ -651,6 +696,8 @@ def _register_more() -> None:
         "orb": ("Scalping", ("bull",), "Toby Crabel", "Days that trend from the open. Range days: false breaks."),
         "pullback_50": ("Swing", ("bull",), "", "Healthy bull markets with pullbacks."),
         "inside_bar": ("Swing", ("bull", "sideways"), "", "After pauses inside a trend or range."),
+        "ema_swing": ("Swing", ("bull", "bear"), "", "Long trends either way pay for many small losses: about 6 in 10 trades "
+                      "lose. Sideways markets: repeated small losses."),
         "mother_candle": ("Breakout", ("bull", "bear"), "", "Trends that pause and go on. Sideways markets: false "
                           "breakouts that reverse into the stoploss; the bigger-trend filter and a close past the level "
                           "cut some of them. A very large mother means a wide stoploss unless it moves to the middle."),

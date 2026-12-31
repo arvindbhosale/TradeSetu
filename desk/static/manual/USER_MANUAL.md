@@ -6,6 +6,7 @@ The screenshots use sample data, not real prices.
 
 ## Contents
 
+- [What's new (31 December 2026)](#whats-new-31-december-2026)
 - [What's new (30 December 2026)](#whats-new-30-december-2026)
 - [What's new (22 December 2026)](#whats-new-22-december-2026)
 - [What's new (17 December 2026)](#whats-new-17-december-2026)
@@ -66,6 +67,7 @@ The screenshots use sample data, not real prices.
    - [Previous Day Breakout](#previous-day-breakout-nifty-option-buying)
    - [EMA Retest](#ema-retest-nifty-or-banknifty-option-buying)
    - [Index futures backtest](#index-futures-backtest)
+   - [EMA swing with trailing stoploss](#ema-swing-with-trailing-stoploss-index-futures)
    - [Option strategies: straddles, condors, spreads, hedges](#option-strategies-straddles-condors-spreads-hedges)
    - [Portfolios: Ray Dalio's All Weather](#portfolios-ray-dalios-all-weather)
 7. [Scanner: breakouts with GTT orders](#7-scanner-breakouts-with-gtt-orders)
@@ -86,6 +88,10 @@ The screenshots use sample data, not real prices.
 14. [Words used in this manual](#14-words-used-in-this-manual)
 
 ---
+
+## What's new (31 December 2026)
+
+- **EMA swing with trailing stoploss**: a built-in strategy for index futures on 15-minute candles, with its own stoploss, target and trailing stoploss, held overnight. In Backtest and, in paper mode, as an algo. See [EMA swing with trailing stoploss](#ema-swing-with-trailing-stoploss-index-futures).
 
 ## What's new (30 December 2026)
 
@@ -1326,6 +1332,7 @@ Saved strategies appear under **My strategies** in the Backtest and Algos strate
 | VWAP trend (intraday) | Price above VWAP and fast EMA above slow | Either fails |
 | Opening range breakout (intraday) | Close above the high of the first 15 minutes | Close below its low |
 | ML: return forecast (Qlib-style) | A model forecasts a rise above the threshold over the next days | The forecast drops below it |
+| EMA swing with trailing stoploss (index futures only) | EMAs lined up, close above EMA 200, RSI above 60; sells short on the opposite | Its own stoploss, target or trailing stoploss. See [its page](#ema-swing-with-trailing-stoploss-index-futures) |
 | Buy and hold | First candle | Never (the baseline to beat) |
 
 Heikin-Ashi, Parabolic SAR, Awesome Oscillator and Dual Thrust follow the strategies in the `je-suis-tm/quant-trading` project; Bollinger + RSI and ADX trend follow `freqtrade/freqtrade-strategies`; the price-volume breakout follows Zerodha's algo video. All are written from the indicators' standard definitions.
@@ -1772,6 +1779,29 @@ The backtest trades the index itself (points before costs: does the rule have an
 - **Charges**: Zerodha futures schedule (0.03% or ₹20 brokerage, 0.05% STT on sells from 1 April 2026 (0.02% before), exchange fees, stamp duty, GST).
 - Returns are on your capital. Futures are leveraged: one NIFTY lot controls about ₹16 lakh, so a 1% move is about ₹16,000. Buy & hold is the index without leverage.
 - Monthly expiry is the last Thursday until August 2025 and the last Tuesday from September 2025 (NSE), moved earlier for holidays you have listed.
+
+### EMA swing with trailing stoploss (index futures)
+
+**Backtest → What to test → Index futures → Strategy that decides → EMA swing with trailing stoploss.** It picks 15-minute candles, positional, buy and sell for you. The strategy is offered only for index futures.
+
+- **Buy** at the open after the first candle where all of this is true: EMA 8 above EMA 9, 9 above 20, 20 above 21, the close above EMA 200, and RSI above 60. **Sell short** on the exact opposite, with RSI below 40.
+- **Stoploss**: the Bollinger band of the signal candle (EMA 21, one standard deviation). It is fixed at entry and closes the trade when the price touches it.
+- **Target**: 6 times the distance to the stoploss.
+- **Trailing stoploss**: when a candle closes with EMA 8 on the other side of EMA 20, the trade closes at the next open. It is not checked inside a candle.
+- One trade at a time. A new trade needs a new signal candle. If the next open is already past the stoploss or the target, the signal is skipped and counted.
+- **Settings**: target, the two RSI levels, trailing stoploss on or off. The EMA and band lengths are under **Advanced strategy settings**. The strategy has its own exits, so the stoploss %, target %, profit steps and adds of the form are hidden.
+
+**What the backtest uses.** The index's own candles, not the future's: the signals and levels are index prices. The cost of moving to the next month's contract is not included. From 3 August to 4 December 2026 NSE stopped normal trading at 15:15, so the 15:15 candle of those days is left out.
+
+**What to expect.** On NIFTY from April 2017 to December 2026, one lot, after today's charges, about 6 in 10 trades lost and a few long trends made the profit. The result depends on the price you get: ₹10.3 lakh with 0.004% slippage a trade side, ₹5.7 lakh with 0.02%. In 2026 alone it made about ₹26,000 with 0.004% and lost about ₹45,000 with 0.02%. Test it with a slippage you believe before you rely on it.
+
+**As an algo**: **Create algo** under the result, or **Algos → Options & Futures → Trade: Futures → On a signal**.
+
+- Paper mode only for now.
+- It reads the index's candles each time one closes, and watches the stoploss and target on the live index price. The card shows both levels.
+- It holds overnight. At the exit time on expiry day it moves to the next month's contract and keeps the same stoploss and target.
+- **Maximum loss** works as well and starts at 0 (none), so the algo follows the strategy alone, as the backtest does.
+- **Settings → Trade window** (09:30-15:00 unless changed) also holds its entries. A signal outside the window is missed, not delayed. To follow the backtest, widen the window to 09:15-15:30.
 
 ### Option strategies: straddles, condors, spreads, hedges
 
@@ -2327,6 +2357,7 @@ The stock algo list also has **Exit**: sell what the algo holds now and stop it.
 | **Option strategy, positional** | On the weekdays you tick | At the **Entry time** (any time to 15:29; it may be later than the exit time, since the exit is on a later day) | On the **Exit on** day at the exit time: the legs' own expiry, another expiry, or a weekday (see [Exit day of a positional strategy](#exit-day-of-a-positional-strategy)), NRML; earlier on a stoploss or target. Example: enter Tuesday 15:16, Exit on Friday, Exit time 15:15. Settings → Trade window (09:30-15:00 unless changed) also holds entries: a 15:16 entry needs it widened or off |
 | **Option strategy, on a signal** | Directional structures only | When a strategy on the index's candles turns on (bearish structures: turns off) | When the signal changes, or at expiry (then it re-enters in the next expiry). On minute candles, **Trade type** decides: *Intraday* sells at the exit time (MIS); *Positional* holds overnight (NRML) |
 | **Index futures** | Long, short, or long and short | On the signal from the index's day candles, read at the entry time | When the signal changes; rolls to the next month at the exit time on expiry day |
+| **Index futures, EMA swing** (paper only) | Long, short, or long and short | At a 15-minute candle close, on the strategy's signal | On the strategy's own stoploss, target or trailing stoploss; rolls to the next month at the exit time on expiry day |
 
 #### Exit day of a positional strategy
 

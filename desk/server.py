@@ -4426,7 +4426,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         import pandas as pd
 
         from . import futures as fut, options as opt
-        from .strategies import check_overnight
+        from .strategies import check_levels, check_overnight
         payload = body_of(payload)
         underlying = " ".join(str(payload.get("underlying", "NIFTY")).split()).upper()
         stock = underlying not in opt.SPOT
@@ -4439,6 +4439,13 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             raise ValueError(f"interval must be one of {', '.join(data.INTERVALS)}")
         strategy = library.strategy(str(payload.get("strategy", "")))
         check_overnight(strategy, payload.get("strategy_params"), trade_type_of(payload, interval) == "positional")
+        own = strategy.levels is not None         # its own stoploss and target, worked out on the index's candles
+        check_levels(strategy, interval, trade_type_of(payload, interval) == "positional", not stock,
+                     any(payload.get(k) for k in ("stop_pct", "target_pct", "target_rs", "rr"))
+                     or scaleout.from_payload(payload.get("steps"), "futures", 50).active
+                     or scalein.from_payload(payload.get("adds"), "futures", 1).active)
+        # Its averages settle on candles before the start date; no trade is taken there.
+        load_from = (pd_ts(start) - pd.Timedelta(days=60)).strftime("%Y-%m-%d") if own else start
         exchange = exchange_of(underlying)
         if stock:
             front = None
@@ -4449,30 +4456,31 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         spot_name = opt.SPOT.get(underlying) or f"NSE:{underlying}"
         yahoo_name = opt.YAHOO_SPOT.get(underlying) or (f"{underlying}.NS" if stock else None)
         bars, source, continuous = None, "", False
-        if kite.connected and front:
+        if kite.connected and front and not own:
             instrument = f"{front['exchange']}:{front['tradingsymbol']}"
             with contextlib.suppress(KiteError, data.NoData):
                 if interval == "1d":
                     bars = _kite_range_raw(kite, instrument, "1d", start, end, continuous=True)
                     source, continuous = "Kite continuous futures (day candles)", True
                 else:
-                    own = _kite_range_raw(kite, instrument, interval, start, end)
-                    if not own.empty and own.index[0] <= pd_ts(start) + pd.Timedelta(days=5):
-                        bars, source = own, f"Kite, the {front['tradingsymbol']} contract's own candles"
+                    contract = _kite_range_raw(kite, instrument, interval, start, end)
+                    if not contract.empty and contract.index[0] <= pd_ts(start) + pd.Timedelta(days=5):
+                        bars, source = contract, f"Kite, the {front['tradingsymbol']} contract's own candles"
         if (bars is None or bars.empty) and kite.connected:
             with contextlib.suppress(KiteError, data.NoData):
-                bars = _kite_range_raw(kite, spot_name, interval, start, end)
-                source = ("Kite index candles as a proxy (Kite keeps intraday candles only for the live contract; "
+                bars = _kite_range_raw(kite, spot_name, interval, load_from, end)
+                source = "Kite index candles (the basis is ignored)" if own else ("Kite index candles as a proxy (Kite keeps intraday candles only for the live contract; "
                           "the basis is ignored)" if interval != "1d" else "Kite index candles as a proxy (basis and rolls ignored)")
         if (bars is None or bars.empty) and yahoo_name:
-            bars = data.bars_for(yahoo_name, interval, start, end, fetch=fetch)
+            bars = data.bars_for(yahoo_name, interval, load_from, end, fetch=fetch)
             source = "Yahoo index candles as a proxy (basis and rolls ignored). Log in to Kite for real futures prices"
         if bars is None or bars.empty:
             raise ValueError("No candles for this index. Log in to Kite (it has every index and its futures).")
         if stock:
             source = source.replace("index candles", "stock candles")
-        bars = bars[(bars.index >= pd_ts(start) - pd.Timedelta(days=1)) & (bars.index <= pd_ts(end))]
-        signal = strategy.signal(bars, strategy.resolve(payload.get("strategy_params")))
+        levels = strategy.levels(bars, **strategy.resolve(payload.get("strategy_params"))) if own else None
+        bars = bars[(bars.index >= pd_ts(start) - pd.Timedelta(days=0 if own else 1)) & (bars.index <= pd_ts(end))]
+        signal = levels["side"] if own else strategy.signal(bars, strategy.resolve(payload.get("strategy_params")))
         cfg = settings.all()
         listed_lot = (front or {}).get("lot_size") or next(
             (r["lot_size"] for r in derivatives.margin_underlyings() if r["name"] == underlying and r["lot_size"]), None)
@@ -4488,12 +4496,19 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             stop_rs=_number(payload, "stop_rs", 0), target_rs=_number(payload, "target_rs", 0),
             intraday=interval != "1d", trade_start=cfg["trade_start"], trade_end=cfg["trade_end"], square_off=cfg["square_off"],
             positional=trade_type_of(payload, interval) == "positional", continuous=continuous, carry_pct=_number(payload, "carry_pct", 7.0), holidays=frozenset(market.HOLIDAYS),
-            exchange=exchange, strategy_name=strategy.name, rr=_number(payload, "rr", 0)),
+            exchange=exchange, strategy_name=strategy.name, rr=_number(payload, "rr", 0), levels=levels),
             scaleout.from_payload(payload.get("steps"), "futures", lots),
             scalein.from_payload(payload.get("adds"), "futures", lots))
         m = result["metrics"]
         notes = [f"Prices: {source}."]
-        if interval != "1d" and trade_type_of(payload, interval) == "positional":
+        if own:
+            notes.append("Entered at the open of the candle after the signal and held overnight until the stoploss, the "
+                         "target or the trailing stoploss. Stoploss and target are checked on these candles; when one "
+                         "candle reaches both, the stoploss counts. The cost of moving to the next month's contract is not "
+                         "included."
+                         + (f" {m['gapped_entries']} signals were not taken: the next open was already past the stoploss "
+                            f"or the target." if m["gapped_entries"] else ""))
+        elif interval != "1d" and trade_type_of(payload, interval) == "positional":
             notes.append("Positional: held overnight until the signal turns, a stoploss or a target; rolls are not "
                          "modelled on intraday candles. F&O futures algos read day candles.")
         if continuous:

@@ -16,7 +16,9 @@ An F&O algo trades one index (NIFTY, BANKNIFTY, SENSEX...). It is one of two kin
 - ``positional`` and positional signal algos are left alone by the daily loss limit (it closes intraday algos of the
   account that hit it). "Exit days before expiry" counts trading days, as the backtest does.
 - **Index futures.** A strategy on the index's day candles decides long, short, or long-and-short; the algo holds
-  the near-month future accordingly.
+  the near-month future accordingly. A strategy with its own stoploss and target price (``Strategy.levels``: EMA
+  swing) is read on intraday candles and held overnight; its stoploss and target are watched on the index's live
+  price, its trailing stoploss at each candle's close. Paper only for now.
 
 Paper and live take one path. Every leg is a LIMIT order through ``Desk.auto_place``, with every check a manual
 order gets (kill switch, trade window, order value, orders per day, lot size, freeze quantity, expiry). The only
@@ -105,6 +107,7 @@ from .margin import MarginUnavailable, basket as zerodha_basket, why_not as marg
 from .options import EXPIRY_CLOSE, SPOT, STRIKE_STEP, YAHOO_SPOT
 from .settings import home
 from .spanmargin import default_margin_pct
+from .strategies import FUTURES_ONLY, check_levels
 
 logger = logging.getLogger(__name__)
 
@@ -549,20 +552,33 @@ class FnoAlgoEngine(LegAdjust):
             interval = str(raw.get("interval") or "1d")
             if interval not in data.INTERVALS:
                 raise AlgoError(f"Candle size must be one of {', '.join(data.INTERVALS)}.")
-            if interval != "1d" and (metal or kind == "futures"):
+            own = strategy.levels is not None                # its own stoploss and target, on the index's price
+            if own:
+                if kind != "futures":
+                    raise AlgoError(f"{strategy.name} {FUTURES_ONLY}")
+                try:
+                    check_levels(strategy, interval, str(raw.get("trade_type") or "positional").lower() == "positional",
+                                 not (metal or stock), bool(out.get("stop_pct") or out.get("target_pct") or out["target"]
+                                                            or out.get("rr") or out.get("steps") or out.get("adds")))
+                except ValueError as exc:
+                    raise AlgoError(f"{exc}.") from None
+                if mode == "live":
+                    raise AlgoError(f"{strategy.name} runs in paper mode only for now. Choose Paper.")
+                out["entry_time"] = "09:15"                  # a signal can come on any candle of the day
+            if interval != "1d" and not own and (metal or kind == "futures"):
                 raise AlgoError("Futures and MCX metal algos read day candles. Intraday candles are for index "
                                 "option algos.")
             if strategy.intraday_only and interval == "1d":
                 raise AlgoError(f"{strategy.name} needs intraday candles. Choose a candle size under 1 day.")
-            trade_type = str(raw.get("trade_type") or ("positional" if interval == "1d" else "intraday")).lower()
+            trade_type = str(raw.get("trade_type") or ("positional" if interval == "1d" or own else "intraday")).lower()
             if trade_type not in ("intraday", "positional"):
                 raise AlgoError("Trade type must be intraday or positional.")
             if trade_type == "intraday" and interval == "1d":
                 raise AlgoError("An intraday trade needs minute or hourly candles. Day candles are positional.")
-            out.update(strategy=strategy.key, strategy_name=strategy.name, interval=interval, trade_type=trade_type,
+            out.update(strategy=strategy.key, strategy_name=strategy.name, interval=interval, trade_type=trade_type, own_levels=own,
                        params=strategy.resolve(raw.get("strategy_params")))
         else:
-            out.update(strategy=None, strategy_name=None, params={}, interval="1d",
+            out.update(strategy=None, strategy_name=None, params={}, interval="1d", own_levels=False,
                        trade_type="intraday" if out["schedule"] == "intraday" else "positional")
         return out
 
@@ -591,7 +607,7 @@ class FnoAlgoEngine(LegAdjust):
                      "max_spread_pct", "spread_cost_pct", "leg_exits", "leg_scope", "lock", "entry_filter",
                      "steps", "adds", "exit_weekday", "exit_expiry", "exit_days_before", "play")
     _EXIT_DAY = ("exit_weekday", "exit_expiry", "exit_days_before", "exit_time")
-    _DERIVED = ("exchange", "structure_name", "naked", "leg_sl_pct", "strategy_name", "legs_text", "leg_gaps")
+    _DERIVED = ("exchange", "structure_name", "naked", "leg_sl_pct", "strategy_name", "legs_text", "leg_gaps", "own_levels")
 
     def update(self, algo_id: str, raw: dict) -> dict:
         """Change an algo that is not trading live. The name is fixed (the P&L ledger files every fill under it).
@@ -1588,6 +1604,10 @@ class FnoAlgoEngine(LegAdjust):
         cfg = self.desk.settings.all()
         if self._metal(algo) or not cfg.get("enforce_trade_window"):
             return None
+        if algo.get("own_levels"):
+            return (f"Note: Settings → Trade window ({cfg['trade_start']}-{cfg['trade_end']}) is enforced, so signals "
+                    f"outside it are missed, while the backtest takes every one. Turn it off, or widen it to "
+                    f"09:15-15:29, to match the backtest.")
         times = [algo["entry_time"]] if overnight(algo) or algo.get("schedule") == "positional" else []
         times += [g["entry_time"] for g in algo.get("legs") or [] if g.get("entry_time")]
         outside = sorted({t for t in times if not cfg["trade_start"] <= t < cfg["trade_end"]})
@@ -1602,6 +1622,8 @@ class FnoAlgoEngine(LegAdjust):
         positional algo whose exit time is not after its entry time (it leaves on a later day), the close."""
         if overnight(algo):
             return OVERNIGHT_LAST_ENTRY
+        if algo.get("own_levels"):                       # its signal can come on any candle of the day
+            return "15:29"
         if algo.get("schedule") == "positional" and algo["exit_time"] <= algo["entry_time"]:
             return MCX_LAST if algo.get("underlying") in mcx.METALS else "15:29"
         return algo["exit_time"]
@@ -1707,7 +1729,68 @@ class FnoAlgoEngine(LegAdjust):
         signal = self._signal(algo)
         if signal is None or not algo["ready"]:
             return 0
+        if signal and algo.get("own_levels"):
+            return self._own_entry(algo, signal)
         return signal
+
+    # -- a strategy with its own stoploss and target price (``Strategy.levels``, desk/emaswing.py) -------------------
+
+    def _own_entry(self, algo: dict, side: int) -> int:
+        """``side`` when its trade may be opened now: once, while the candle that gave the signal is the newest finished
+        one, as the backtest enters at the next candle's open; or again after moving to the next month's contract. Not
+        when the index is already at or past the stoploss or the target."""
+        last = algo["last_signal"]
+        if algo.get("rolling") != last["since"] and (not last["fresh"] or algo.get("taken") == last["since"]):
+            return 0
+        name = spot_name(algo["underlying"])
+        spot = self._prices([name]).get(name)
+        if not spot:
+            raise AlgoError(f"No live price for {algo['underlying']}. Log in to Kite: F&O algos take index prices from "
+                            f"Kite, in paper mode too")
+        if (spot - last["stop"]) * side <= 0 or (last["target"] - spot) * side <= 0:
+            algo.update(taken=last["since"], rolling=None)
+            self._log(algo, f"Signal not taken: {algo['underlying']} {spot:,.2f} is already past the stoploss "
+                            f"{last['stop']:,.2f} or the target {last['target']:,.2f}.")
+            return 0
+        return side
+
+    def _own_exit(self, algo: dict, prices: dict) -> tuple[str, str] | None:
+        """The strategy's stoploss or target when the index has reached it: the reason and "stop" or "target"."""
+        own, side, name = algo["book"]["levels"], algo["book"]["direction"], spot_name(algo["underlying"])
+        spot = prices.get(name)
+        if not spot:
+            raise AlgoError(f"No live price for {algo['underlying']}; the strategy's stoploss cannot be watched. "
+                            f"{self._price_error or 'Trying again'}")
+        if (spot - own["stop"]) * side <= 0:
+            return f"stoploss: {algo['underlying']} {spot:,.2f} against {own['stop']:,.2f}", "stop"
+        if (own["target"] - spot) * side <= 0:
+            return f"target: {algo['underlying']} {spot:,.2f} against {own['target']:,.2f}", "target"
+        return None
+
+    def _read_levels(self, algo: dict, strategy, bars: pd.DataFrame, today: str, bar: str) -> int:
+        """The strategy's own trade after the newest finished candle: its side, stoploss, target and signal candle."""
+        try:
+            found = strategy.levels(bars, **strategy.resolve(algo["params"]))
+        except ValueError as exc:
+            raise AlgoError(f"Strategy error: {exc}") from None
+        row, close = found.iloc[-1], round(float(bars["Close"].iloc[-1]), 2)
+        side = int(row["side"])
+        want = side if algo["direction"] == "both" or side == (1 if algo["direction"] == "long" else -1) else 0
+        ended = [x for x in found["exit"].iloc[-10:] if x]
+        algo["last_signal"] = {
+            "day": today, "bar": bar, "want": want, "close": close, "fresh": bool(want and row["signal"]),
+            "since": bars.index[int(row["since"])].strftime("%Y-%m-%d %H:%M") if want else None,
+            "stop": round(float(row["stop"]), 2) if want else None,
+            "target": round(float(row["target"]), 2) if want else None, "exit": ended[-1] if ended else None}
+        algo["ready"] = True                             # it never joins a trade midway: see _own_entry
+        if want:
+            word = {1: "buy", -1: "sell"}[want]
+            said = (f"{word} signal, stoploss {row['stop']:,.2f}, target {row['target']:,.2f}" if row["signal"] else
+                    f"{word} trade of {algo['last_signal']['since']} still on")
+        else:
+            said = "no trade"
+        self._log(algo, f"{bar} close {close:,.2f}: {said}.")
+        return want
 
     def _dte_ok(self, algo: dict, now) -> bool:
         """Whether today is one of the algo's chosen days to expiry, counted in trading sessions to the nearest listed
@@ -1790,6 +1873,8 @@ class FnoAlgoEngine(LegAdjust):
 
     def _read_signal(self, algo: dict, bars: pd.DataFrame, today: str, bar: str) -> int:
         strategy = self.library.strategy(algo["strategy"])
+        if strategy.levels is not None:
+            return self._read_levels(algo, strategy, bars, today, bar)
         try:
             raw = strategy.signal(bars, algo["params"])
             two_sided = bool(raw.attrs.get("two_sided"))
@@ -1904,6 +1989,10 @@ class FnoAlgoEngine(LegAdjust):
                         "exits": plan["exits"], "margin": plan["margin"], "legs": plan["legs"], "reason": None, "peak": 0.0,
                         "lots_open": algo["lots"], "steps_done": 0, "partials": [], "adds_done": 0, "adds": [],
                         "floor": None, **({"flip": True} if flip else {}), **({"again": again} if again else {})}
+        if algo.get("own_levels"):
+            signal = algo["last_signal"]
+            algo["book"]["levels"] = {k: signal[k] for k in ("stop", "target", "since")}
+            algo.update(taken=signal["since"], rolling=None)
         legs = ", ".join(f"{'+' if g['action'] > 0 else '−'}{g['quantity']} {g['tradingsymbol']} @ "
                          f"{(g['ask'] if g['action'] > 0 else g['bid']) or g['ltp']:,.2f}" for g in plan["legs"]
                          if not g.get("wait")) or "no leg yet"
@@ -2164,6 +2253,7 @@ class FnoAlgoEngine(LegAdjust):
         open_legs = [g for g in book["legs"] if g["open_qty"]]
         underlying = self._breakeven_price_name(algo)
         prices = self._marks([g["instrument"] for g in open_legs] + ([underlying] if underlying else [])
+                             + ([spot_name(algo["underlying"])] if book.get("levels") else [])
                              + self._shadow_names(book))
         for g in open_legs:
             if prices.get(g["instrument"]):
@@ -2203,9 +2293,16 @@ class FnoAlgoEngine(LegAdjust):
         pct = self._pct_exit(algo, prices)
         if pct:
             return self._begin_close(algo, pct, block=True, hit="stop" if pct.startswith("stoploss") else "target")
+        if book.get("levels"):
+            reached = self._own_exit(algo, prices)
+            if reached:
+                # The next signal may be traded the same day, as in the backtest.
+                return self._begin_close(algo, reached[0], block=False, ready=True, hit=reached[1])
         due = sorted({g["expiry"] for g in open_legs if self._exit_due(algo, g["expiry"])})
         if due:
             roll = algo["schedule"] == "signal"
+            if book.get("levels"):
+                algo["rolling"] = book["levels"]["since"]        # the same trade goes on in the next contract
             why = f"expiry {due[0]}" + (": rolls to the next expiry" if roll else "")
             # A positional index structure opens again on a later day (the next chosen weekday), as the backtest does;
             # a signal algo rolls at once, and an MCX one closed at the delivery cut-off may open the next contract.
@@ -2213,6 +2310,10 @@ class FnoAlgoEngine(LegAdjust):
             return self._begin_close(algo, why, block=block, ready=roll)
         if algo["schedule"] == "signal":
             want = self._signal(algo)
+            if book.get("levels") and (want != book["direction"]
+                                       or algo["last_signal"].get("since") != book["levels"]["since"]):
+                why = algo["last_signal"].get("exit") or "signal changed"
+                return self._begin_close(algo, f"{why} on the {algo['last_signal']['bar']} candle", block=False, ready=True)
             if want != book["direction"]:
                 return self._begin_close(algo, "signal changed", block=False, ready=True)
         for g in book["legs"]:
@@ -3168,5 +3269,5 @@ _BLANK = {
     "last_entry_day": None, "blocked_day": None, "last_signal": None, "ready": False,
     "realized": 0.0, "trades": 0, "history": [], "hold_until": None, "expiry": None, "expiry_ahead": 0, "bias": None,
     "interval": "1d", "entry_filter": None, "be_alert": True, "be_near": 0.0, "play": None, "armed": None, "again": None,
-    "backtest": None, "rules_changed": None,
+    "backtest": None, "rules_changed": None, "taken": None, "rolling": None,
 }
