@@ -87,6 +87,11 @@ The screenshots use sample data, not real prices.
 
 ---
 
+## What's new (31 December 2026)
+
+- **Option Simulator: Profit table.** Your position's profit or loss at each index level on every day up to expiry, in one table, after charges, in ₹ or as a % of margin or credit. See [Option Simulator](#option-simulator-practise-option-trades-on-past-days).
+- **Option Simulator: drag the strikes.** Every strike sits under the payoff chart: drag it, or use the ← → keys, and the payoff is worked out again. **Move all together** shifts the whole position. The shaded curve shows the expected move.
+
 ## What's new (30 December 2026)
 
 - **Calmar ratio** (yearly return ÷ worst fall) next to Sharpe on backtest results, in their Excel download, the optimiser, pair trading and crypto backtests, with a warning when the test is short or has few trades. See [Reading the result](#reading-the-result).
@@ -1946,8 +1951,12 @@ Left menu → **Option Simulator**. It shows the option chain of an index (NIFTY
 3. In the chain, pick an expiry at the top (NW = nearest weekly, CM = this month, NM = next month, with days to expiry), choose ATM from Spot, Futures or Synthetic futures, and press **B** (buy) or **S** (sell) next to a call or put. Each press adds a lot at that minute's price. **+ Futures** adds a futures leg.
 4. **Positions**: tick a leg off to leave it out, swap Buy/Sell, change lots, expiry or entry price. **Lots exit** closes some lots at the price now and keeps that profit or loss as booked. A leg added at a later time shows in grey when you move the clock back before it.
 5. **Payoff**: the solid line is profit and loss at the nearest expiry, the dashed line on the **Target on** date and time. **−** / **+** zoom, drag moves along, Ctrl + scroll (or tick *Scroll zoom*) zooms at the pointer, double-click or *Reset zoom* shows it all, *Snapshot* saves the chart as a picture. **P&L over time** shows the P&L and the index (dotted, right scale) every 1–15 minutes; **Rolling straddle** the at-the-money call + put through the day. **Backtest** and **Create algo** under the positions open Backtest → Option strategy or a new F&O algo with these legs (strikes counted from ATM). **Change IV** adds or takes volatility points, **Change spot** shows the P&L at another index level. The dotted lines are 1 and 2 standard deviations of the expected move. Above the chart: estimated margin, P&L, maximum profit and loss, risk : reward, chance of profit, net credit or debit, breakevens.
-6. **P&L over time** draws the position's P&L from the first entry to now. **OI by strike** shows call and put open interest (needs the 1-minute history). **Greeks** and **Target P&L** are below the positions.
-7. **Save** keeps the positions, time and notes; **Saved** opens them again.
+   - **Drag a strike** under the chart to move that position: buys are above the line, sells below. The payoff follows, and letting go keeps the strike, priced at the minute it was entered. Escape puts it back. With the keyboard, select a strike and press ← or →. **Move all together** moves every strike by the same points. A position with closed lots stays where it is.
+   - **Expected move** shades where the index is likely to be by expiry (about 2 chances in 3 inside the ± shown), from the options' own volatility. **₹ / % of margin / % of credit** changes what profit is shown in.
+   - The chart opens on the index levels that matter; *Reset zoom* shows the whole range.
+6. **Profit table** shows the profit or loss at each index level (down) on each day up to the first expiry (across), with the opening and 12:30 on the last days. Press a cell to read it. The blue lines are the expected move on each day. **After charges** takes off brokerage, taxes and exchange fees of getting in and out at today's rates. Every cell keeps volatility where it is now, which real markets do not do: press **Change IV** to see the same table with higher or lower volatility before you trust it. Spread and slippage are not counted.
+7. **P&L over time** draws the position's P&L from the first entry to now. **OI by strike** shows call and put open interest (needs the 1-minute history). **Greeks** (also in plain words and rupees) and **Target P&L** are below the positions.
+8. **Save** keeps the positions, time and notes; **Saved** opens them again.
 
 **Ready-made strategies (strikes chosen for your risk : reward).** Open the **Ready-made strategies** tab, pick Neutral, Bullish or Bearish, the expiry, and type your **Risk : reward** (1 : 1 means the most you can make equals the most you can lose). Press a strategy, for example **Short Iron Condor**: the app chooses the call and put strikes at that minute's prices that come closest to your ratio, and opens the position. **Strikes that fit** lists other sets with about the same ratio. Change the ratio and press **Choose strikes** to pick again; **Undo** brings back the positions it replaced. Leave the ratio empty for the usual strikes.
 

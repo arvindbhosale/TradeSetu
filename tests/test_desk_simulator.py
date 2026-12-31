@@ -278,7 +278,9 @@ def test_api(tmp_path):
         chain = client.get("/api/sim/chain?underlying=NIFTY&at=2026-01-07T10:16&width=5").json()
         assert chain["spot"] == pytest.approx(26060.0)
         out = client.post("/api/sim/analyse", json={"underlying": "NIFTY", "at": "2026-01-07T10:16", "legs": legs(), "lot_size": 65}).json()
-        assert out["legs"][0]["src"] == "real"
+        assert out["legs"][0]["src"] == "real" and out["day_table"] is None
+        asked = client.post("/api/sim/analyse", json={"underlying": "NIFTY", "at": "2026-01-07T10:16", "legs": legs(), "lot_size": 65, "day_table": True}).json()
+        assert len(asked["day_table"]["rows"][0]["pnl"]) == len(asked["day_table"]["columns"])
         assert client.post("/api/sim/mtm", json={"underlying": "NIFTY", "at": "2026-01-07T11:00", "legs": legs()}).json()["points"]
         assert client.post("/api/sim/mtm", json={"underlying": "NIFTY", "at": "2026-01-07T11:00", "legs": legs(), "step": 15}).json()["every"] == 15
         assert client.get("/api/sim/straddle?underlying=NIFTY&at=2026-01-07T10:00&step=15").json()["points"]
@@ -502,3 +504,87 @@ def test_strategy_api(tmp_path):
         out = client.post("/api/sim/analyse", json={"underlying": "NIFTY", "at": AT, "legs": got["legs"], "risk_basis": got["basis"]}).json()
         assert out["rr_counted"]["rr"] == got["rr"]
         assert client.post("/api/sim/strategy", json={**ask, "rr": 99}).status_code == 400
+
+
+# ---------------------------------------------------------------- profit table (index levels x days)
+
+def condor(**kw):
+    rows = [("a", "B", 25600, "PE", 12.0), ("b", "S", 25800, "PE", 40.0), ("c", "S", 26200, "CE", 45.0), ("d", "B", 26400, "CE", 14.0)]
+    return [{"id": i, "side": side, "lots": 1, "kind": kind, "strike": k, "expiry": "2026-01-13", "entry": price,
+             "entry_at": "2026-01-07T09:30", "exits": [], "on": True, **kw} for i, side, k, kind, price in rows]
+
+
+def test_table_columns_run_from_now_to_the_expiry():
+    from desk.simulator import table_moments
+    at = [x.strftime("%d %H:%M") for x in table_moments(pd.Timestamp(AT), date(2026, 1, 13), frozenset({"2026-01-09"}))]
+    # 9 Jan is a holiday, 10 and 11 a weekend; the day before expiry and expiry day are also shown at the open.
+    assert at == ["07 10:16", "07 15:29", "08 15:29", "12 09:15", "12 15:29", "13 09:15", "13 12:30", "13 15:30"]
+    assert [x.strftime("%H:%M") for x in table_moments(pd.Timestamp("2026-01-13T13:00"), date(2026, 1, 13), frozenset())] == ["13:00", "15:30"]
+    far = table_moments(pd.Timestamp(AT), date(2026, 3, 31), frozenset())
+    assert len(far) == 16 and far == sorted(set(far)) and far[-1] == pd.Timestamp("2026-03-31 15:30")
+
+
+def test_table_levels_hold_the_index_and_the_strikes():
+    from desk.simulator import table_levels
+    got = table_levels(26012.4, 300, [25600, 26400], 50)
+    assert got == sorted(got, reverse=True) and 26012.4 in got and {25600.0, 26400.0} <= set(got) and len(got) <= 19
+    assert table_levels(26000.0, 300, [], 50).count(26000.0) == 1
+    assert len(table_levels(26000.0, 4000, [], 50)) <= 19
+
+
+def test_profit_table_agrees_with_the_payoff_and_the_pnl(flat_sim):
+    r = flat_sim.analyse("NIFTY", AT, condor(), lot_size=65, day_table=True)
+    t = r["day_table"]
+    here = next(x for x in t["rows"] if x["spot"] == r["spot"])
+    assert here["pnl"][0] == pytest.approx(r["pnl"], abs=0.5)                   # now, at the index's own level
+    expiry = {p["spot"]: p["expiry"] for p in r["payoff"]}
+    strikes = [x for x in t["rows"] if x["spot"] in (25600, 25800, 26200, 26400)]
+    assert len(strikes) == 4 and all(x["pnl"][-1] == pytest.approx(expiry[x["spot"]], abs=0.5) for x in strikes)
+    day = next(j for j, c in enumerate(t["columns"]) if c["at"] == "2026-01-09T15:29")
+    on = flat_sim.analyse("NIFTY", AT, condor(), lot_size=65, target_at="2026-01-09T15:29", spot_change=200)
+    assert next(x for x in t["rows"] if x["spot"] == 26200)["pnl"][day] == pytest.approx(on["projected"], abs=0.5)
+    # The expected move opens out from the index to the one standard deviation shown on the payoff.
+    one = {b["k"]: b["level"] for b in r["sigma"]}
+    assert t["columns"][0]["low"] == t["columns"][0]["high"] == r["spot"]
+    assert (t["columns"][-1]["low"], t["columns"][-1]["high"]) == (pytest.approx(one[-1], abs=1), pytest.approx(one[1], abs=1))
+    higher = flat_sim.analyse("NIFTY", AT, condor(), lot_size=65, day_table=True, iv_change=3)["day_table"]
+    same = next(x for x in higher["rows"] if x["spot"] == r["spot"])
+    assert same["pnl"][0] < here["pnl"][0] and same["pnl"][-1] == here["pnl"][-1]      # volatility hurts it, not at expiry
+
+
+def test_profit_table_charges(flat_sim):
+    from desk.simulator import order_fee
+    legs_ = condor()
+    t = flat_sim.analyse("NIFTY", AT, legs_, lot_size=65, day_table=True)["day_table"]
+    way_in = sum(order_fee("CE", "BUY" if g["side"] == "B" else "SELL", 65, g["entry"], "NFO") for g in legs_)
+    row = next(x for x in t["rows"] if x["spot"] == 26000)
+    assert row["charges"][-1] == pytest.approx(way_in, abs=0.02)                 # all expire worthless: only the way in
+    assert row["charges"][1] > way_in + 4 * 20                                   # closing sends four more orders
+    itm = next(x for x in t["rows"] if x["spot"] == 25400)                       # bought 25600 PE settles 200 in the money
+    assert itm["charges"][-1] == pytest.approx(way_in + 200 * 65 * 0.0015, abs=0.02)
+
+
+def test_profit_table_keeps_booked_lots_and_later_expiries(flat_sim):
+    out = [{"lots": 1, "price": 20.0, "at": "2026-01-07T10:00"}]
+    legs_ = condor(lots=2)
+    legs_[1]["exits"] = out
+    r = flat_sim.analyse("NIFTY", AT, legs_, lot_size=65, day_table=True)
+    here = next(x for x in r["day_table"]["rows"] if x["spot"] == r["spot"])
+    assert r["booked"] == pytest.approx(20 * 65) and here["pnl"][0] == pytest.approx(r["pnl"], abs=0.5)
+    calendar = [{**condor()[2], "strike": 26000, "entry": 120.0}, {**condor()[3], "strike": 26000, "entry": 250.0, "expiry": "2026-01-27"}]
+    r = flat_sim.analyse("NIFTY", AT, calendar, lot_size=65, day_table=True)
+    t = r["day_table"]
+    assert t["columns"][-1]["at"] == "2026-01-13T15:30"                          # up to the first expiry
+    expiry = {p["spot"]: p["expiry"] for p in r["payoff"]}
+    assert next(x for x in t["rows"] if x["spot"] == 26000)["pnl"][-1] == pytest.approx(expiry[26000.0], abs=0.5)
+
+
+def test_profit_table_only_when_asked_and_open(flat_sim):
+    assert flat_sim.analyse("NIFTY", AT, condor(), lot_size=65)["day_table"] is None
+    assert flat_sim.analyse("NIFTY", "2026-01-07T09:20", condor(), lot_size=65, day_table=True)["day_table"] is None   # not entered yet
+    fut = [{"id": "f", "side": "B", "lots": 1, "kind": "FUT", "strike": 0, "expiry": "2026-01-27", "entry": 26050.0, "entry_at": "2026-01-07T09:30", "exits": [], "on": True}]
+    r = flat_sim.analyse("NIFTY", AT, fut, lot_size=65, day_table=True)
+    rows = r["day_table"]["rows"]
+    assert rows[0]["pnl"][-1] > 0 > rows[-1]["pnl"][-1]
+    last = flat_sim.analyse("NIFTY", "2026-01-13T15:29", condor(), lot_size=65, day_table=True)["day_table"]
+    assert [c["at"] for c in last["columns"]] == ["2026-01-13T15:29", "2026-01-13T15:30"]

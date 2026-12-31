@@ -3608,7 +3608,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                                  payload.get("target_at") or None, _number(payload, "iv_change", 0),
                                  _number(payload, "spot_change", 0), int(_number(payload, "lot_size", 0)) or None,
                                  int(_number(payload, "multiplier", 1)), iv_crush=_number(payload, "iv_crush", 4),
-                                 risk_basis=payload.get("risk_basis"))
+                                 risk_basis=payload.get("risk_basis"), day_table=bool(payload.get("day_table")))
 
     @app.get("/api/sim/strategies")
     def sim_strategies():

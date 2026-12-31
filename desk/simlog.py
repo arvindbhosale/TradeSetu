@@ -23,9 +23,17 @@ from pathlib import Path
 
 import pandas as pd
 
-from .charges import DEFAULT_SCHEDULE, futures_charges, order_charges
 from .options import SPOT, bs_delta
-from .simulator import LAST_MIN, Simulator, _years, check_legs, parse_at
+from .simulator import (
+    LAST_MIN,
+    Simulator,
+    _years,
+    check_legs,
+    exchange_of,
+    exercise_fee,
+    order_fee,
+    parse_at,
+)
 from .spanmargin import position_margin
 
 TESTS_MAX = 50
@@ -33,18 +41,6 @@ TRADES_MAX = 1000                    # in one backtest
 FEW_TRADES = 30                      # below this the win rate says little
 STAMP = "%Y-%m-%dT%H:%M"
 MODEL = "model"
-
-
-def _exchange(underlying: str) -> str:
-    return "BFO" if underlying in ("SENSEX", "BANKEX") else "NFO"
-
-
-def _fee(kind: str, side: str, qty: int, price: float, exchange: str) -> float:
-    if price <= 0:
-        return 0.0
-    if kind == "FUT":
-        return futures_charges(side, qty, price, exchange).total
-    return order_charges(side, qty, price, "NRML", exchange).total
 
 
 def record(sim: Simulator, underlying: str, at, legs, lot_size=None, multiplier: int = 1) -> dict:
@@ -77,7 +73,7 @@ def record(sim: Simulator, underlying: str, at, legs, lot_size=None, multiplier:
             return "typed"
         return rows[i]["src"] if abs(rows[i]["ltp"] - price) <= max(0.051, 0.005 * price) else "typed"
 
-    exchange, rows = _exchange(underlying), []
+    exchange, rows = exchange_of(underlying), []
     for i, g in enumerate(legs):
         end = pd.Timestamp(g["expiry"]) + pd.Timedelta(minutes=LAST_MIN)
         if g["entry_at"] > end:
@@ -97,15 +93,15 @@ def record(sim: Simulator, underlying: str, at, legs, lot_size=None, multiplier:
                 price = sim.spot_at(underlying, end)[0] or price
             exits.append({"lots": left, "price": round(price, 2), "at": moment})
         pnl, side = 0.0, "BUY" if g["sign"] > 0 else "SELL"
-        fees = _fee(g["kind"], side, g["lots"] * unit, g["entry"], exchange)
+        fees = order_fee(g["kind"], side, g["lots"] * unit, g["entry"], exchange)
         fills = []
         for x in exits:
             settled, qty = x["at"] > end, x["lots"] * unit
             pnl += g["sign"] * (x["price"] - g["entry"]) * qty
             if not settled:
-                fees += _fee(g["kind"], "SELL" if g["sign"] > 0 else "BUY", qty, x["price"], exchange)
-            elif g["sign"] > 0 and g["kind"] != "FUT":     # exercised: no order, STT on the intrinsic value
-                fees += x["price"] * qty * DEFAULT_SCHEDULE.options_stt_sell_pct
+                fees += order_fee(g["kind"], "SELL" if g["sign"] > 0 else "BUY", qty, x["price"], exchange)
+            else:
+                fees += exercise_fee(g["kind"], g["sign"], qty, x["price"])
             stamp = min(x["at"], end)
             fills.append({"lots": x["lots"], "price": round(x["price"], 2), "at": stamp.strftime(STAMP),
                           "src": "expired" if settled else source(i, stamp, x["price"])})
