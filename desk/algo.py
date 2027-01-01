@@ -136,6 +136,8 @@ class AlgoEngine:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self.extra_ticks: list = []          # other engines driven by the same clock (the scanner)
+        self.gate = lambda: None                # Settings → Features: why nothing new may be opened now, or None
+        self.runs = lambda: True                 # False while Stock algos is Off: the clock goes on, the algos do not
         self.extra_live: list = []           # callables naming other engines' live algos (F&O), for the login alert
         self._kite_checked = datetime(2000, 1, 1, tzinfo=market.IST)
         with contextlib.suppress(OSError, json.JSONDecodeError):
@@ -375,6 +377,8 @@ class AlgoEngine:
     def set_enabled(self, algo_id: str, enabled: bool, phrase: str = "") -> dict:
         with self._lock:
             algo = self.get(algo_id)
+            if enabled and self.gate():
+                raise AlgoError(self.gate())
             if enabled and algo["mode"] == "live":
                 if " ".join(str(phrase).upper().split()) != arm_phrase(algo["name"]):
                     raise AlgoError(f'Type "{arm_phrase(algo["name"])}" to let this algo place live orders.')
@@ -453,7 +457,11 @@ class AlgoEngine:
             return json.loads(json.dumps(algo))
 
     def _held(self, algo: dict) -> bool:
-        return bool(algo.get("hold_until")) and self._now().strftime("%Y-%m-%d") <= algo["hold_until"]
+        return bool(self.gate()) or bool(algo.get("hold_until")) and self._now().strftime("%Y-%m-%d") <= algo["hold_until"]
+
+    def _held_words(self, algo: dict) -> str:
+        return self.gate() and "Stock algos is being switched off in Settings" or \
+            f"new buys are held until the end of {algo['hold_until']}"
 
     def _exit(self, algo: dict) -> dict:
         """One step of an exit request: sell inside market hours, stop once flat."""
@@ -769,7 +777,7 @@ class AlgoEngine:
                 return self._result(algo, "Blocked: kill switch is on", False, "BUY held back: the kill switch is on.")
             if side == "BUY" and self._held(algo):
                 return self._result(algo, "Running: new buys held", True,
-                                    f"BUY held back: new buys are held until the end of {algo['hold_until']}.")
+                                    f"BUY held back: {self._held_words(algo)}.")
             return self._send(algo, side, algo["queued"]["reason"])
 
         # 2. Read the latest finished daily candle.
@@ -839,8 +847,7 @@ class AlgoEngine:
         if side == "BUY" and self._held(algo):
             algo["queued"] = {"side": side, "reason": reason}
             return self._result(algo, "Running: new buys held", True,
-                                f"{last_bar}: BUY signal held back: new buys are held until the end of "
-                                f"{algo['hold_until']}.")
+                                f"{last_bar}: BUY signal held back: {self._held_words(algo)}.")
         if cfg["enforce_trade_window"]:
             allowed = window["entries"] if side == "BUY" else window["market"]
             if not allowed:
@@ -974,8 +981,7 @@ class AlgoEngine:
                                     f"{last_bar}: BUY signal not taken: the kill switch is on.")
             if self._held(algo):
                 return self._result(algo, "Running: new buys held", True,
-                                    f"{last_bar}: BUY signal not taken: new buys are held until the end of "
-                                    f"{algo['hold_until']}.")
+                                    f"{last_bar}: BUY signal not taken: {self._held_words(algo)}.")
             if not entries_open:
                 where = f"{cfg['trade_start']}-{cfg['trade_end']}" if not carry or cfg["enforce_trade_window"] else "market hours"
                 return self._result(algo, "Running: outside the entry window", True,
@@ -1089,7 +1095,7 @@ class AlgoEngine:
             return self._result(algo, "Blocked: kill switch is on", False, "Breakout buy not taken: the kill switch is on.")
         if self._held(algo):
             return self._result(algo, "Running: new buys held", True,
-                                f"Breakout buy not taken: new buys are held until the end of {algo['hold_until']}.")
+                                f"Breakout buy not taken: {self._held_words(algo)}.")
         state["used"] = plan["mother"]
         if not price:
             return self._result(algo, "Blocked: no price", False, "Breakout buy not taken: no live price.")
@@ -1185,7 +1191,7 @@ class AlgoEngine:
             return self._result(algo, "Blocked: kill switch is on", False, "Buy not taken: the kill switch is on.")
         if self._held(algo):
             return self._result(algo, "Running: new buys held", True,
-                                f"Buy not taken: new buys are held until the end of {algo['hold_until']}.")
+                                f"Buy not taken: {self._held_words(algo)}.")
         state["used"] = pending["signal"]
         if not price:
             return self._result(algo, "Blocked: no price", False, "Buy not taken: no live price.")
@@ -1658,7 +1664,7 @@ class AlgoEngine:
     def due(self) -> list[str]:
         """The enabled algos with something to do now."""
         now = self._now()
-        if not market.is_trading_day(now):
+        if not market.is_trading_day(now) or not self.runs():
             return []
         today, clock = now.strftime("%Y-%m-%d"), now.time()
         out = []

@@ -138,6 +138,12 @@ class Scanner:
         state["defaults"] = dict(DEFAULTS)
         return state
 
+    def open_trades(self) -> tuple[bool, list[dict]]:
+        """Whether the desk follows them, and the setups with a buy order waiting or shares held."""
+        with self._lock:
+            trades = [dict(t) for t in self._state["trades"].values() if t["state"] in OPEN_STATES]
+            return bool(self._state["live"]), trades
+
     def configure(self, universe=None, params=None) -> dict:
         with self._lock:
             if universe is not None:

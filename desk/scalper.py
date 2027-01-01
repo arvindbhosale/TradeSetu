@@ -64,7 +64,7 @@ DEFAULT_PREFS = {
     "exit_all_on_limit": True,       # close open trades when the daily loss limit is hit
     "max_lots_per_order": 2,
     "max_open_lots": 4,
-    "max_trades_per_day": 0,         # 0 = no limit here (Settings → orders a day still applies)
+    "max_trades_per_day": 0,         # 0 = no limit here (Settings → Trading rules → Orders a day still applies)
     "pause_after_losses": 3,         # losing trades in a row before a pause; 0 = never pause
     "pause_minutes": 10,
     "confirm_orders": True,          # the screen asks before each order
@@ -137,6 +137,7 @@ class Scalper:
         self._minute: dict[str, tuple[int, float]] = {}        # spot key -> (minute, last price) for 1-min closes
         self._last_spot: dict[str, float] = {}
         self._listener = None
+        self.gate = lambda: None                # Settings → Features: why nothing new may be opened now, or None
         self.state = self._load()
         if stream is not None:
             stream.on_tick(self._on_tick)
@@ -424,6 +425,8 @@ class Scalper:
     def _entry_blocks(self, mode: str, kind: str, lots: int, freeing: int = 0) -> list[str]:
         """Why a new trade would be refused now; ``freeing`` is lots a trade closed first gives back."""
         prefs, errors = self.state["prefs"], []
+        if self.gate():
+            return [self.gate()]
         if not self.armed(mode):
             errors.append(f"Arm Pro Scalper for {mode} trading first.")
         locked = self.state["locked"].get(mode)

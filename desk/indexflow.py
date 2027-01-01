@@ -394,6 +394,12 @@ class IndexFlow:
             self._pruned = now.strftime("%Y-%m-%d")
             self.prune(now.date())
 
+    def put_away(self) -> None:
+        """Switched off: follow nothing, and write the minute in hand."""
+        with self._lock:
+            self._keys = {}
+            self._flush()
+
     def _listen(self, day: date) -> None:
         if self.stream is None:
             return

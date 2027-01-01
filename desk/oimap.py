@@ -8,7 +8,7 @@ Data, best first:
 
 - **Kite candles with open interest** (``oi=1`` on Kite's historical API, the paid historical add-on). One request
   per contract: ATM ± 10 strikes is 42 requests, about 15 seconds at Kite's 3 a second, then only the new candles.
-- **Recorded snapshots** (``chainhistory.Recorder``, Settings → option chain recorder) when Kite has no candles.
+- **Recorded snapshots** (``chainhistory.Recorder``, Backtest → option price recorder) when Kite has no candles.
 - The newest column (``live``) is one quote call for every contract, refreshed at most every ``LIVE_SECONDS``.
 
 Strikes are picked around the price now (or the day's last price for a past day). Open interest is in shares

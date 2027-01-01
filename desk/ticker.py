@@ -37,10 +37,12 @@ LABELS = {
 
 
 class Ticker:
-    def __init__(self, indices, chosen: Callable[[], list[str]], now: Callable = market.now_ist):
+    def __init__(self, indices, chosen: Callable[[], list[str]], now: Callable = market.now_ist,
+                 board_on: Callable[[], bool] = lambda: True):
         self.indices = indices
         self._chosen = chosen
         self._now = now
+        self._board_on = board_on       # whether the desk keeps the index board's closes fresh
         self._lock = threading.Lock()
         self._quotes: dict[str, dict] = {}
         self._asked: tuple = ()
@@ -136,6 +138,8 @@ class Ticker:
         """The index board's last two daily closes, when Kite has nothing."""
         if index_id in EXTRA_BY_ID:
             return None, None
+        if not self._board_on():
+            return None, None                                  # Markets and Indices is Off: its closes would be old ones
         with contextlib.suppress(Exception):
             frame, _ = self.indices.level(index_id)
             if frame is not None and len(frame) > 1:

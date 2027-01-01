@@ -93,7 +93,7 @@ DEFAULTS: dict = {
     "journal_outside_trades": True,
     # Supervisor (desk/supervisor.py): off, watch (alerts only) or protect (may hold entries and close positions).
     "supervisor_mode": "off",
-    "supervisor_ai": False,          # also ask the AI service in Settings → AI, every supervisor_minutes
+    "supervisor_ai": False,          # also ask the AI service in Settings → AI service, every supervisor_minutes
     "supervisor_minutes": 15,
     "supervisor_live": False,        # protect mode acts on live algos too (otherwise suggestions only)
     "supervisor_loss_pct": 10.0,     # close a stock algo's position this far below its buy price (0: off)
@@ -129,6 +129,10 @@ DEFAULTS: dict = {
     # is deleted. Crypto cannot be switched off while a crypto algo runs or holds a position.
     "crypto_enabled": True,
     "currency_enabled": True,
+    # Settings → Features (desk/features.py): ids switched off, and ids that go off once their positions close.
+    # Charts, crypto and currencies keep the three settings above instead of an id in features_off.
+    "features_off": [],
+    "features_closing": [],
     # Where chart candles come from: "kite" (Kite's historical data only) or
     # "kite_then_yahoo" (Yahoo's delayed data when Kite cannot serve the chart).
     "chart_source": "kite",
@@ -359,6 +363,12 @@ def _validated(key: str, value, current):
             if not isinstance(entry, dict) or not (entry.get("command") or entry.get("url")):
                 raise ValueError(f'MCP server "{name}" needs a "command" or a "url"')
         return value
+    if key in ("features_off", "features_closing"):
+        from .features import NAMES
+
+        if not isinstance(value, list) or any(f not in NAMES for f in value):
+            raise ValueError(f"{key} must be a list of features")
+        return [f for f in NAMES if f in value]
     if key == "analysts":
         allowed = {"market", "social", "news", "fundamentals"}
         if not isinstance(value, list) or not value or not set(value) <= allowed:

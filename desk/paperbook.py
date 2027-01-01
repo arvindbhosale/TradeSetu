@@ -317,6 +317,24 @@ class PaperBook:
         self._ensure_worker()
         return {"filled": False, "order": order}
 
+    def waiting_items(self) -> dict:
+        """Symbols with an order waiting, with a position the desk watches, and with a position nobody has to watch."""
+        with self._lock:
+            s = self._state
+            guarded = {b["symbol"] for b in s["brackets"]} | {
+                name for name, p in s["positions"].items() if p["quantity"] < 0 or (p["quantity"] and self.margin_pct < 1)}
+            return {"orders": [o["symbol"] for o in s["orders"]], "guarded": sorted(guarded),
+                    "plain": sorted(n for n, p in s["positions"].items() if p["quantity"] and n not in guarded)}
+
+    def cancel_all(self) -> int:
+        """Cancel every waiting order. Stoplosses and targets stay."""
+        with self._lock:
+            count = len(self._state["orders"])
+            if count:
+                self._state["orders"].clear()
+                self._save()
+            return count
+
     def cancel(self, order_id: str) -> dict:
         with self._lock:
             orders = self._state["orders"]

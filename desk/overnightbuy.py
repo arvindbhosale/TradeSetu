@@ -233,6 +233,7 @@ class OvernightBuy:
         self._thread: threading.Thread | None = None
         self._listener = None
         self._retry: dict[str, datetime] = {}
+        self.gate = lambda: None                # Settings → Features: why nothing new may be opened now, or None
         self.state = {"settings": json.loads(json.dumps(DEFAULTS)), "day": {}, "positions": [], "closed": []}
         if self.path and self.path.exists():
             with contextlib.suppress(Exception):
@@ -265,6 +266,8 @@ class OvernightBuy:
     def set_settings(self, raw: dict) -> dict:
         if not isinstance(raw, dict):
             raise ValueError("Send the settings as an object.")
+        if raw.get("enabled") and self.gate():
+            raise ValueError(self.gate())
         with self._lock:
             out = self.settings()
             for key in ("enabled", "skip_vix_rise", "skip_before_expiry", "one_stop_a_day", "one_buy_a_day"):
@@ -1116,7 +1119,7 @@ class OvernightBuy:
                                                     or cfg["trade_end"] < self.state["settings"]["rules"]["last_entry"]):
                 warning = (f"Your trade window in Settings ({cfg['trade_start']}–{cfg['trade_end']}) refuses buys outside "
                            f"it, so a jump before {cfg['trade_start']} or after {cfg['trade_end']} is not bought. To follow "
-                           "the rules exactly, widen it (Settings → Trade window) to 09:15–15:30.")
+                           "the rules exactly, widen it (Settings → Trading rules) to 09:15–15:30.")
         mode = self.state["settings"].get("mode", "paper")
         day = json.loads(json.dumps(self.state["day"]))
         for side in (day.get("sides") or {}).values():

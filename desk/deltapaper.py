@@ -5,7 +5,7 @@ stoploss and target.
 Practice only. Nothing here places a real order. The book is ``paperbook.PaperBook``; this sets it up for Delta:
 
 - Prices are Delta's mark prices, in US dollars. Profit and loss are turned into rupees at the rupee rate in
-  Settings → Delta Exchange India, the same rate the crypto algos and the Crypto P&L page use.
+  Settings → Broker, the same rate the crypto algos and the Crypto P&L page use.
 - A quantity is in coins (BTC, ETH, ounces of gold) and must be a whole number of Delta contracts (BTCUSD is
   0.001 BTC a contract), so what works on paper can be sent live unchanged.
 - Margin is ``MARGIN_PCT`` of a position's value (10 times leverage). A position whose loss reaches its margin is

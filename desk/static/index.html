@@ -18,6 +18,7 @@
 <script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/strategy.css">
+<link rel="stylesheet" href="/static/settings.css">
 </head>
 <body>
 <div class="ticker" id="ticker" hidden role="region" aria-label="Index values">
@@ -665,7 +666,7 @@
   <div id="algo-crypto" hidden>
     <div class="panel">
       <h2 id="dalgo-form-title">New crypto algo (Delta Exchange India)</h2>
-      <p class="hint">Runs one strategy on one Delta perpetual future (BTCUSD, ETHUSD, gold as XAUTUSD or PAXGUSD, ...) around the clock, weekends too. Prices are in US dollars; your margin and P&amp;L are in rupees at Delta's rupee rate (Settings → Delta Exchange). It opens a trade only on a <strong>new</strong> signal, on a finished candle. Live, the Stoploss and Target are placed on Delta itself, so they work even when this app is closed. Start on Paper.</p>
+      <p class="hint">Runs one strategy on one Delta perpetual future (BTCUSD, ETHUSD, gold as XAUTUSD or PAXGUSD, ...) around the clock, weekends too. Prices are in US dollars; your margin and P&amp;L are in rupees at Delta's rupee rate (Settings → Broker). It opens a trade only on a <strong>new</strong> signal, on a finished candle. Live, the Stoploss and Target are placed on Delta itself, so they work even when this app is closed. Start on Paper.</p>
       <form id="form-dalgo">
         <div class="editing-banner" id="dalgo-editing" hidden><span></span><button type="button" id="dalgo-edit-cancel">Cancel edit</button></div>
         <div class="row">
@@ -720,7 +721,7 @@
           </select></label>
           <label>Close a stock algo's position this far below its buy price, % (0 = off) <input name="supervisor_loss_pct" type="number" min="0" max="50" step="0.5"></label>
         </div>
-        <label class="check"><input type="checkbox" name="supervisor_ai"> Also ask the AI (the service in Settings → AI) to review the algos in market hours</label>
+        <label class="check"><input type="checkbox" name="supervisor_ai"> Also ask the AI (the service in Settings → AI service) to review the algos in market hours</label>
         <div class="row">
           <label>AI review every (minutes) <input name="supervisor_minutes" type="number" min="5" max="120" step="1"></label>
           <label>Most AI actions a day <input name="supervisor_max_actions" type="number" min="0" max="20" step="1"></label>
@@ -1729,7 +1730,7 @@
     <div class="jobhead"><h2>Crypto P&amp;L (Delta Exchange India)</h2><span class="actions"><span class="hint" id="cpnl-rate"></span><button type="button" id="cpnl-refresh">Refresh</button></span></div>
     <div id="cpnl-error" class="error" hidden></div>
     <div class="tiles" id="cpnl-tiles"></div>
-    <p class="hint">Rupee amounts are Delta's dollar amounts at the rupee rate in Settings → Delta Exchange India. Booked P&amp;L is after Delta's fees and GST; funding payments show only in the Delta account below.</p>
+    <p class="hint">Rupee amounts are Delta's dollar amounts at the rupee rate in Settings → Broker. Booked P&amp;L is after Delta's fees and GST; funding payments show only in the Delta account below.</p>
   </div>
   <div class="panel">
     <h2>Delta account (live)</h2>
@@ -1877,161 +1878,127 @@
 </section>
 
 <section id="tab-settings" class="tab" hidden>
-  <div class="panel app-panel">
-    <h2>App</h2>
-    <div class="row">
-      <button type="button" id="install-app-2" hidden>Install as an app</button>
-      <a class="btnlink" href="/manual" target="_blank" rel="noopener">User manual</a>
-      <a class="btnlink" href="/notes" target="_blank" rel="noopener">Trading notes</a>
-      <a class="btnlink" href="/dl/trading-notes.pdf">Trading notes (PDF)</a>
-      <button type="button" id="theme-toggle-2">Switch theme</button>
-      <button type="button" id="logout-2" hidden>Sign out</button>
-    </div>
-    <p class="hint" id="install-hint">Install TradeSetu on this device to open it from the home screen or desktop in its own window. On iPhone and iPad: Safari → Share → Add to Home Screen. On Android and desktop Chrome or Edge: the Install button here or in the address bar.</p>
-  </div>
-  <div class="panel" id="markets-panel">
-    <h2>Markets you trade</h2>
-    <p class="hint">Switch off what you do not trade. Off hides it from the side menu and from every page; nothing is deleted, and switching it back on brings everything back. Saved at once.</p>
-    <div class="mk-row">
-      <label class="check"><input type="checkbox" id="mk-crypto"> <b>Crypto</b> <span class="mk-state" id="mk-crypto-text">On</span></label>
-      <p class="hint">Crypto options and Crypto P&amp;L pages, Crypto (Delta) algos, crypto backtest, crypto charts and paper trading, crypto liquidation map, crypto price alerts and the Delta Exchange settings.</p>
-    </div>
-    <div class="mk-row">
-      <label class="check"><input type="checkbox" id="mk-currency"> <b>Currencies</b> <span class="mk-state" id="mk-currency-text">On</span></label>
-      <p class="hint">The "Currencies &amp; gold" market on Charts (USD/INR, EUR/USD and other pairs, gold in US dollars) and its paper trading.</p>
-    </div>
-    <div id="mk-error" class="error" hidden></div>
-  </div>
-  <div class="panel" id="data-panel"><h2>Your data</h2></div>
-  <div class="panel" id="calls-panel">
-    <details id="calls-details"><summary><b>Broker calls today</b></summary>
-      <p class="hint">How many requests the desk sends to your broker, by kind and by part of the desk, and any "too many requests" refusals. Only counted: nothing is held back. Saved each minute in the desk's folder under broker-calls.</p>
-      <div class="scroll"><table id="calls-kinds"><thead><tr><th>Kind</th><th class="num">Today</th><th class="num">Last minute</th><th class="num">Busiest minute</th><th class="num">Busiest second</th><th class="num">Too many requests</th><th class="num">Failed</th><th class="num">Average time</th></tr></thead><tbody></tbody></table></div>
-      <h3>By part of the desk</h3>
-      <div class="scroll"><table id="calls-features"><thead><tr><th>Part of the desk</th><th class="num">Calls today</th><th>Kinds</th></tr></thead><tbody></tbody></table></div>
-      <div id="calls-refusals"></div>
-      <p class="hint" id="calls-note"></p>
-      <button type="button" id="calls-refresh">Refresh</button>
-      <div id="calls-error" class="error" hidden></div>
-    </details>
-  </div>
-  <form id="form-settings">
-    <div class="grid2">
-      <div class="panel">
-        <h2>AI model</h2>
-        <label>Quick setup <select name="llm_preset"><option value="">Choose a paid, free or custom AI service…</option></select></label>
-        <p class="hint" id="preset-hint">Any service with an OpenAI-compatible API works: pick “Any OpenAI-compatible service”, set its Endpoint URL, model name and key. Free tiers are rate-limited; one analysis makes dozens of calls.</p>
-        <label>Provider <select name="llm_provider"></select></label>
-        <label>API key <span class="hint" id="key-env"></span><input name="api_key" type="password" autocomplete="off" placeholder="unchanged"></label>
-        <label>Deep-thinking model (research and decisions) <input name="deep_think_llm" list="models-deep" placeholder="provider default" autocomplete="off"></label>
-        <datalist id="models-deep"></datalist>
-        <label>Quick-thinking model (analysts) <input name="quick_think_llm" list="models-quick" placeholder="provider default" autocomplete="off"></label>
-        <datalist id="models-quick"></datalist>
-        <p class="hint" id="model-hint"></p>
-        <label>Endpoint URL <input name="backend_url" placeholder="provider default" autocomplete="off"></label>
-        <div class="row"><button type="button" id="llm-test">Test AI connection</button><span class="hint">Save first, then test.</span></div>
-        <div id="llm-test-out"></div>
-        <fieldset><legend>Analysts</legend>
-          <label class="check"><input type="checkbox" name="analyst" value="market"> Market / technicals</label>
-          <label class="check"><input type="checkbox" name="analyst" value="social"> Sentiment</label>
-          <label class="check"><input type="checkbox" name="analyst" value="news"> News</label>
-          <label class="check"><input type="checkbox" name="analyst" value="fundamentals"> Fundamentals</label>
-        </fieldset>
-        <div class="row">
-          <label>Debate rounds <input name="max_debate_rounds" type="number" min="1" max="5"></label>
-          <label>Risk rounds <input name="max_risk_discuss_rounds" type="number" min="1" max="5"></label>
-          <label>Bare symbols are <select name="default_exchange"><option>NSE</option><option>BSE</option></select></label>
-        </div>
+  <div class="set" id="set-root">
+    <nav class="set-nav" aria-label="Settings sections">
+      <button type="button" data-go="features" data-what="Turn off what you do not use"><span>Features</span><small id="set-st-features"></small></button>
+      <button type="button" data-go="broker" data-what="Connection, keys and daily login"><span>Broker</span><small id="set-st-broker"></small></button>
+      <button type="button" data-go="risk" data-what="Order limits, stoploss and trade hours"><span>Trading rules</span><small id="set-st-risk"></small></button>
+      <button type="button" data-go="phone" data-what="Messages and control from your phone"><span>Alerts and Telegram</span><small id="set-st-phone"></small></button>
+      <button type="button" data-go="aiset" data-what="Provider, models and key"><span>AI service</span><small id="set-st-aiset"></small></button>
+      <button type="button" data-go="look" data-what="Theme, index strip and app"><span>Display</span><small id="set-st-look"></small></button>
+      <button type="button" data-go="safe" data-what="Two-step sign-in, passkeys and devices"><span>Sign-in and devices</span><small id="set-st-safe"></small></button>
+      <button type="button" data-go="data" data-what="Backup, restore and broker calls"><span>Your data</span><small id="set-st-data"></small></button>
+      <button type="button" data-go="hol" data-what="NSE and MCX closed days"><span>Holidays</span><small id="set-st-hol"></small></button>
+    </nav>
+    <div class="set-pane">
+      <button type="button" class="set-back" id="set-back">‹ All settings</button>
+      <div class="set-head"><div><h2 id="set-title" tabindex="-1">Features</h2><p class="hint" id="set-sub"></p></div><span class="set-saved" id="settings-msg" role="status"></span></div>
+      <div id="settings-error" class="error" role="alert" hidden></div>
+      <div class="set-sec" data-sec="features" hidden>
+        <div id="features-root"></div>
       </div>
-      <div class="panel">
-        <h2>Risk limits</h2>
-        <div class="row">
-          <label>Max order value (₹) <input name="max_order_value" type="number" min="0" step="1000"></label>
-          <label>Max orders a day <input name="max_orders_per_day" type="number" min="0" step="1"></label>
+      <form id="form-settings" novalidate>
+      <div class="set-sec" data-sec="broker" hidden>
+        <div class="panel set-card">
+          <h3>Your broker</h3>
+      <label>Broker <select name="broker"></select></label>
+      <p id="broker-notes" class="hint"></p>
+      <div id="broker-fields"></div>
+          <p class="hint">Zerodha Kite and Kotak Neo are fully supported. The others are marked experimental: they are built on the broker's published API but not yet tried with a live account. With any new broker, start in Paper mode and check your first orders in the broker's app.</p>
+          <div class="row"><button type="button" id="set-to-trade">Log in for today (Trade page)</button></div>
         </div>
-        <div class="row">
-          <label>Buy size, % of capital <input name="position_pct" type="number" min="0" max="100" step="0.5"></label>
-          <label>Max per stock, % <input name="max_position_pct" type="number" min="0" max="100" step="1"></label>
-          <label>Limit buffer % <input name="limit_buffer_pct" type="number" min="0" max="5" step="0.05"></label>
+        <div class="panel set-card" id="kc-panel">
+          <h3>Zerodha Kite Connect (your own API key)</h3>
+      <p class="hint">The simplest way to use Kite: TradeSetu talks to Kite directly with your own Kite Connect app. No Node.js, no extra server. Orders, GTTs and Zerodha's margin calculator work, and one Kite login lasts the whole day (until 6 AM the next morning), even if you close and reopen the app. The key and secret stay in TradeSetu's settings file on this computer and are never shown again in full.</p>
+      <ol class="hint">
+        <li>Open <a href="https://developers.kite.trade" target="_blank" rel="noopener noreferrer">developers.kite.trade</a>, sign in and create an app (or open yours).</li>
+        <li>Set its <strong>Redirect URL</strong> to <code id="kc-redirect"></code> and save.</li>
+        <li>Copy the app's <strong>API key</strong> and <strong>API secret</strong> into the boxes below and press Save.</li>
+        <li>On the Trade tab press Connect, then Log in to Kite. That is the one login for the day.</li>
+      </ol>
+      <p class="hint"><strong>Your IP address.</strong> Reading your account, prices and charts works from any internet connection. Placing, changing or cancelling orders (and GTTs) through the API works only from the static IP address registered on your Kite Connect app (SEBI rule, since 1 April 2026). A home connection usually changes its IP; ask your internet provider for a static IP and add it under IP Whitelist on the app, or place orders from a server that has one. Paper trading needs no IP.</p>
+      <label>API key <input name="kc_api_key" autocomplete="off" spellcheck="false"></label>
+      <label>API secret <span id="kc-secret-saved" class="hint"></span><input name="kc_api_secret" type="password" autocomplete="off" spellcheck="false"></label>
         </div>
-        <div class="row">
-          <label>Default product <select name="product"><option value="CNC">CNC · delivery</option><option value="MIS">MIS · intraday</option></select></label>
-          <label>Paper capital (₹) <input name="paper_capital" type="number" min="1000" step="1000"></label>
-        </div>
-        <fieldset><legend>Risk per trade</legend>
-          <div class="row">
-            <label>Capital for risk (₹, 0 = paper capital) <input name="risk_capital" type="number" min="0" step="1000"></label>
-            <label>Risk a trade, % <input name="risk_per_trade_pct" type="number" min="0.1" max="10" step="0.1"></label>
-            <label>Refuse above, % (0 = off) <input name="max_risk_pct" type="number" min="0" max="10" step="0.1"></label>
-          </div>
-          <label class="check"><input type="checkbox" name="require_stoploss"> Refuse a manual share buy without a stoploss</label>
-          <p class="hint">Work out quantity on the order ticket sizes a buy so that hitting its stoploss loses the risk % of this capital, charges included. A manual order whose stoploss would lose more than the refuse limit is not placed. A price that gaps through the stoploss loses more.</p>
-        </fieldset>
-        <label>Daily loss limit (₹, 0 = off) <input name="daily_loss_limit" type="number" min="0" step="500"></label>
-        <p class="hint">When today's loss on an account reaches this, the kill switch turns on by itself, intraday algos close their positions, and you get an alert. You switch it back off yourself.</p>
-        <label class="check"><input type="checkbox" name="journal_outside_trades"> Add trades placed outside TradeSetu (your broker's app, another device) to the live journal and P&amp;L</label>
-        <p class="hint">Read from your broker's trade book during the day. They show as "Outside TradeSetu" and never count towards the daily loss limit above. Older trades: load a tradebook file on the Journal &amp; alerts page.</p>
-        <fieldset><legend>Trade window (IST)</legend>
-          <div class="row">
-            <label>Start buying at <input name="trade_start" type="time" min="09:15" max="15:30" required></label>
-            <label>Stop buying at <input name="trade_end" type="time" min="09:15" max="15:30" required></label>
-            <label>Square off intraday at <input name="square_off" type="time" min="09:15" max="15:30" required></label>
-          </div>
-          <label class="check"><input type="checkbox" name="enforce_trade_window"> Take new buys only inside this window</label>
-        </fieldset>
-        <label class="check"><input type="checkbox" name="kill_switch"> Kill switch: block every new order</label>
-        <label class="check danger"><input type="checkbox" name="live_enabled"> Allow live orders with real money</label>
-        <label class="check danger"><input type="checkbox" name="fno_naked_live"> Allow live F&amp;O algos to sell options no bought option covers (naked shorts: unlimited loss)</label>
-        <fieldset><legend>MCX gold &amp; silver</legend>
-          <div class="row">
-            <label>New MCX positions from <input name="mcx_trade_start" type="time" min="09:00" max="23:55" required></label>
-            <label>until <input name="mcx_trade_end" type="time" min="09:00" max="23:55" required></label>
-            <label>Delivery cut-off, days before expiry <input name="mcx_exit_days" type="number" min="1" max="30" step="1" required></label>
-            <label>MCX futures margin % (estimate) <input name="mcx_margin_pct" type="number" min="3" max="100" step="0.5" required></label>
-          </div>
-          <p class="hint">Gold and silver contracts are physically delivered. Inside the cut-off the desk opens nothing and its algos close what they hold. Zerodha publishes its own square-off date for each expiry (Market Intel → "MCX precious metals expiry"); if it is earlier than the cut-off, raise the cut-off.</p>
-        </fieldset>
-        <label class="check"><input type="checkbox" name="charts_enabled"> Show the Charts tab</label>
-        <label class="check"><input type="checkbox" name="chart_yahoo"> If Kite cannot serve a chart, fall back to delayed Yahoo data</label>
-        <fieldset><legend>Index strip</legend>
-          <label class="check"><input type="checkbox" name="ticker_show"> Show the index strip at the top of every page</label>
-          <div class="tk-pick" id="tk-pick"></div>
-          <p class="hint">Live values come from your broker while the market is open. Without it the strip shows the last close and says Offline.</p>
-        </fieldset>
-        <p class="hint">Live orders also need a connected broker that can place orders, and a typed confirmation for each order.</p>
+        <details class="panel set-card set-more" id="mcp-panel"><summary>Connection through a Kite server (advanced)</summary>
+      <p class="hint">Used only when no Kite Connect key and secret are saved above. Standard <code>mcpServers</code> JSON. Zerodha's hosted server <code>mcp.kite.trade</code> gives portfolio and market data but does not place orders. To trade live, run <code>kite-mcp-server</code> with your own Kite Connect API key and point this at it.</p>
+      <label>Server name <input name="mcp_server" autocomplete="off"></label>
+      <textarea name="mcp" rows="9" spellcheck="false"></textarea>
+        </details>
+        <div class="panel set-card" id="delta-panel">
+          <h3>Delta Exchange India (crypto)</h3>
+      <p class="hint">For Algos → Crypto (Delta). Make the key on <a href="https://india.delta.exchange" target="_blank" rel="noopener noreferrer">india.delta.exchange</a> → Account → API Keys with <strong>Trading</strong> permission, and add the IP address of the computer or server this desk runs on to the key's whitelist (Delta refuses the key from any other address; the error says which address it saw). Keys from Delta Global do not work here; keys from Delta's demo account work only with Testnet ticked. The secret stays in the desk's settings file and is never shown again in full.</p>
+      <div class="row">
+        <label>API key <input name="dx_api_key" autocomplete="off" spellcheck="false"></label>
+        <label>API secret <span id="dx-secret-saved" class="hint"></span><input name="dx_api_secret" type="password" autocomplete="off" spellcheck="false"></label>
+        <label>Delta's rupee rate (₹ per US dollar) <input name="dx_inr_rate" type="number" min="50" max="200" step="0.01"></label>
       </div>
-    </div>
-    <div class="grid2">
-      <div class="panel">
-        <h2>Alerts to your phone (Telegram)</h2>
-        <p class="hint">1. In Telegram, message <code>@BotFather</code>, send <code>/newbot</code>, and copy the token it gives. 2. Open your new bot and press Start. 3. Message <code>@userinfobot</code> to get your chat id. 4. Fill both in, tick the box, Save, then Test.</p>
-        <label>Bot token <span class="hint" id="tg-saved"></span><input name="telegram_token" type="password" autocomplete="off" placeholder="unchanged"></label>
-        <label>Chat id <input name="telegram_chat_id" autocomplete="off" placeholder="123456789"></label>
-        <div class="row"><button type="button" id="tg-link">Link my Telegram</button><span class="hint">After saving the bot token: opens your bot; press Start there and the chat id fills in by itself.</span></div>
-        <div id="tg-link-out"></div>
-        <label class="check"><input type="checkbox" name="alerts_enabled"> Send alerts to Telegram</label>
-        <div class="row"><button type="button" id="alerts-test">Send a test alert</button><span class="hint">Save first.</span></div>
-        <div id="alerts-test-out"></div>
-        <fieldset><legend>Morning broker login reminder</legend>
-          <label class="check"><input type="checkbox" name="kite_reminder"> Remind me on Telegram to log in to my broker</label>
-          <label>At (IST) <input name="kite_reminder_time" type="time" min="06:00" max="15:00"></label>
-          <p class="hint">Sent on NSE trading days only (no weekends or exchange holidays), and only if the desk is not logged in to the broker yet that day. The message has a link that opens the broker's login for this desk (brokers that sign in by themselves, like Kotak Neo, get no reminder). Uses the bot and chat above, even with "Send alerts" off. The desk must be running at that time (on a server it always is; the desktop app must be open).</p>
+      <label class="check"><input type="checkbox" name="dx_testnet"> Testnet (Delta's demo account, play money)</label>
+      <p class="hint">Delta India keeps your rupee deposit as US dollars and shows it in rupees at its own rate: copy that rate from Delta's deposit or wallet screen so the rupee amounts here match Delta's.</p>
+        </div>
+        <div class="set-save"><button class="primary" type="submit">Save</button><span class="hint">Keys are kept on this desk and never shown again in full.</span></div>
+      </div>
+      <div class="set-sec" data-sec="risk" hidden>
+        <div class="panel set-card">
+          <h3>Real money</h3>
+          <label class="set-row danger"><span>Allow live orders<small>Each live order still asks you to confirm</small></span><input type="checkbox" role="switch" class="sw" name="live_enabled"></label>
+          <label class="set-row"><span>Block every new order<small>The kill switch, for paper and live</small></span><input type="checkbox" role="switch" class="sw" name="kill_switch"></label>
+          <label class="set-row danger"><span>Allow selling options without a hedge<small>For live F&amp;O algos. The loss can be unlimited</small></span><input type="checkbox" role="switch" class="sw" name="fno_naked_live"></label>
+        </div>
+        <div class="panel set-card">
+          <h3>Limits</h3>
+          <label class="set-row"><span>Biggest order (₹)</span><input name="max_order_value" type="number" min="0" step="1000"></label>
+          <label class="set-row"><span>Orders a day</span><input name="max_orders_per_day" type="number" min="0" step="1"></label>
+          <label class="set-row"><span>Stop for the day at a loss of (₹)<small>0 is off. At this loss the kill switch turns on, intraday algos close their positions and you get an alert. You switch it back off yourself</small></span><input name="daily_loss_limit" type="number" min="0" step="500"></label>
+          <label class="set-row"><span>Most in one share (% of capital)</span><input name="max_position_pct" type="number" min="0" max="100" step="1"></label>
+        </div>
+        <div class="panel set-card">
+          <h3>Risk on each trade</h3>
+          <label class="set-row"><span>Risk a trade (%)<small>The order ticket sizes a buy so that its stoploss loses this much, charges included</small></span><input name="risk_per_trade_pct" type="number" min="0.1" max="10" step="0.1"></label>
+          <label class="set-row"><span>Refuse an order risking more than (%)<small>0 is off. A price that gaps through the stoploss loses more</small></span><input name="max_risk_pct" type="number" min="0" max="10" step="0.1"></label>
+          <label class="set-row"><span>Capital these are a share of (₹)<small>0 uses the paper capital</small></span><input name="risk_capital" type="number" min="0" step="1000"></label>
+          <label class="set-row"><span>Refuse a share buy without a stoploss</span><input type="checkbox" role="switch" class="sw" name="require_stoploss"></label>
+        </div>
+        <div class="panel set-card">
+          <h3>Trade hours (IST)</h3>
+          <label class="set-row"><span>Buy only inside these hours</span><input type="checkbox" role="switch" class="sw" name="enforce_trade_window"></label>
+          <label class="set-row"><span>Start buying</span><input name="trade_start" type="time" min="09:15" max="15:30" required></label>
+          <label class="set-row"><span>Stop buying</span><input name="trade_end" type="time" min="09:15" max="15:30" required></label>
+          <label class="set-row"><span>Close intraday positions</span><input name="square_off" type="time" min="09:15" max="15:30" required></label>
+        </div>
+        <details class="panel set-card set-more"><summary>Buy size, capital and order type</summary>
+          <label class="set-row"><span>Buy size (% of capital)</span><input name="position_pct" type="number" min="0" max="100" step="0.5"></label>
+          <label class="set-row"><span>Paper capital (₹)</span><input name="paper_capital" type="number" min="1000" step="1000"></label>
+          <label class="set-row"><span>Usual order type</span><select name="product"><option value="CNC">CNC · delivery</option><option value="MIS">MIS · intraday</option></select></label>
+          <label class="set-row"><span>Limit price distance (%)<small>How far past the last price an order may fill</small></span><input name="limit_buffer_pct" type="number" min="0" max="5" step="0.05"></label>
+          <label class="set-row"><span>A share name alone means</span><select name="default_exchange"><option>NSE</option><option>BSE</option></select></label>
+          <label class="set-row"><span>Count trades made outside TradeSetu<small>From your broker's trade book, in the live journal and P&amp;L. They never count towards the loss limit</small></span><input type="checkbox" role="switch" class="sw" name="journal_outside_trades"></label>
+        </details>
+        <details class="panel set-card set-more" id="mcx-rules"><summary>Gold and silver rules (MCX)</summary>
+          <label class="set-row"><span>New positions from</span><input name="mcx_trade_start" type="time" min="09:00" max="23:55" required></label>
+          <label class="set-row"><span>Until</span><input name="mcx_trade_end" type="time" min="09:00" max="23:55" required></label>
+          <label class="set-row"><span>Stop this many days before expiry<small>Contracts are physically delivered. From this day the desk opens nothing and its algos close what they hold. If Zerodha's own square-off date is earlier, raise this</small></span><input name="mcx_exit_days" type="number" min="1" max="30" step="1" required></label>
+          <label class="set-row"><span>Futures margin (%, estimate)</span><input name="mcx_margin_pct" type="number" min="3" max="100" step="0.5" required></label>
+        </details>
+      </div>
+      <div class="set-sec" data-sec="phone" hidden>
+        <div class="panel set-card">
+          <h3>Your Telegram</h3>
+          <details class="set-help"><summary>How to make a bot (2 minutes)</summary><p class="hint">1. In Telegram, message <code>@BotFather</code>, send <code>/newbot</code>, and copy the token it gives. 2. Paste it below. 3. Press Link my Telegram, then Start in the chat that opens: the chat id fills in by itself.</p></details>
+          <label class="set-row"><span>Bot token <span class="hint" id="tg-saved"></span></span><input name="telegram_token" type="password" autocomplete="off" placeholder="unchanged"></label>
+          <label class="set-row"><span>Chat id</span><input name="telegram_chat_id" autocomplete="off" placeholder="123456789"></label>
+          <div class="row"><button type="button" id="tg-link">Link my Telegram</button><button type="button" id="alerts-test">Send a test alert</button></div>
+          <div id="tg-link-out"></div><div id="alerts-test-out"></div>
+          <label class="set-row"><span>Send alerts to Telegram<small>Orders filled or refused, an algo stopped or blocked, the daily loss limit, a broker sign-out while live algos wait, and security changes</small></span><input type="checkbox" role="switch" class="sw" name="alerts_enabled"></label>
+        </div>
+        <div class="panel set-card">
+          <h3>Morning broker login reminder</h3>
+          <label class="set-row"><span>Remind me to log in to my broker<small>On trading days, only if you have not logged in yet. Sent even with alerts off. The desk must be running at that time</small></span><input type="checkbox" role="switch" class="sw" name="kite_reminder"></label>
+          <label class="set-row"><span>Remind me at (IST)</span><input name="kite_reminder_time" type="time" min="06:00" max="15:00"></label>
           <p class="hint" id="kr-status"></p>
-        </fieldset>
-        <p class="hint">Sent for: orders filled or refused, an algo blocked or closed by a stop or target, the daily loss limit, Kite signing you out while live algos wait, and security changes.</p>
-      </div>
-      <div class="panel">
-        <h2>Exchange holidays</h2>
-        <p class="hint">One date per line, as YYYY-MM-DD. On these days the desk treats the market as closed: no orders, no algo runs. The desk also reads NSE's own list once a week and uses both, so you only need this list if NSE's cannot be loaded (the line below says).</p>
-        <textarea name="holidays" rows="8" spellcheck="false" placeholder="2026-12-25"></textarea>
-        <div class="row"><button type="button" id="holidays-fixed">Add the fixed-date holidays</button><span class="hint" id="holidays-note"></span></div>
-        <h3>MCX holidays</h3>
-        <p class="hint">MCX keeps its own list (mcxindia.com → Market Operations → Trading Holidays). One per line: <code>2026-12-25</code> closes the whole day; <code>2026-11-24 evening</code> means only the evening session (17:00 onwards) trades, as on many NSE holidays.</p>
-        <textarea name="mcx_holidays" rows="5" spellcheck="false" placeholder="2026-12-25"></textarea>
-      </div>
-    </div>
-    <div class="panel" id="tgc-panel">
-      <h2>Control from Telegram</h2>
+        </div>
+        <div class="panel set-card" id="tgc-panel">
+          <h3>Control from Telegram</h3>
       <p class="hint">Uses the bot and chat linked above. In the bot chat: 📋 Positions (each with a Close button, and Stoploss to cost where Pro Scalper or a chart order holds a stoploss), 📊 P&amp;L, 🛒 Presets and 🛑 Close all. Every order asks "Sure?" first and works once. Only your linked chat is answered. Holdings from earlier days are never touched.</p>
       <div class="row">
         <label class="check"><input type="checkbox" id="tgc-enabled"> Control my trades from Telegram</label>
@@ -2068,61 +2035,111 @@
         <button type="button" id="tgc-hello">Send the menu to my Telegram</button>
       </div>
       <div id="tgc-out"></div>
-    </div>
-    <div class="panel" id="security-panel" hidden>
-      <h2>Two-factor sign-in</h2>
-      <div id="twofa"></div>
-    </div>
-    <div class="panel" id="devices-panel" hidden>
-      <h2>Signed-in devices</h2>
-      <p class="hint">Phones and computers where "Keep me signed in on this device" was ticked at sign-in. Each stays signed in for 30 days from then, only in that same browser. Remove one to sign it out now. Signing out on a device also removes it.</p>
-      <div id="devices"></div>
-    </div>
-    <div class="panel" id="passkey-panel" hidden>
-      <h2>Passkeys</h2>
-      <p class="hint">Sign in with your phone's or laptop's fingerprint, face or screen lock instead of the password and code. The device keeps the key; the desk stores only its public half, and a passkey works only on this desk's address, so it cannot be phished. Add one on each device you use. Needs HTTPS.</p>
-      <div id="passkeys"></div>
-    </div>
-    <div class="panel">
-      <h2>Broker</h2>
-      <p class="hint">Zerodha Kite and Kotak Neo are fully supported. The others talk to each broker's own API and are marked experimental: they are built on the broker's published API but not yet tried with a live account. With any new broker, start in Paper mode and check your first orders in the broker's app.</p>
-      <label>Broker <select name="broker"></select></label>
-      <p id="broker-notes" class="hint"></p>
-      <div id="broker-fields"></div>
-    </div>
-    <div class="panel" id="kc-panel">
-      <h2>Zerodha Kite Connect (your own API key)</h2>
-      <p class="hint">The simplest way to use Kite: TradeSetu talks to Kite directly with your own Kite Connect app. No Node.js, no extra server. Orders, GTTs and Zerodha's margin calculator work, and one Kite login lasts the whole day (until 6 AM the next morning), even if you close and reopen the app. The key and secret stay in TradeSetu's settings file on this computer and are never shown again in full.</p>
-      <ol class="hint">
-        <li>Open <a href="https://developers.kite.trade" target="_blank" rel="noopener noreferrer">developers.kite.trade</a>, sign in and create an app (or open yours).</li>
-        <li>Set its <strong>Redirect URL</strong> to <code id="kc-redirect"></code> and save.</li>
-        <li>Copy the app's <strong>API key</strong> and <strong>API secret</strong> into the boxes below and press Save settings.</li>
-        <li>On the Trade tab press Connect, then Log in to Kite. That is the one login for the day.</li>
-      </ol>
-      <p class="hint"><strong>Your IP address.</strong> Reading your account, prices and charts works from any internet connection. Placing, changing or cancelling orders (and GTTs) through the API works only from the static IP address registered on your Kite Connect app (SEBI rule, since 1 April 2026). A home connection usually changes its IP; ask your internet provider for a static IP and add it under IP Whitelist on the app, or place orders from a server that has one. Paper trading needs no IP.</p>
-      <label>API key <input name="kc_api_key" autocomplete="off" spellcheck="false"></label>
-      <label>API secret <span id="kc-secret-saved" class="hint"></span><input name="kc_api_secret" type="password" autocomplete="off" spellcheck="false"></label>
-    </div>
-    <div class="panel" id="delta-panel">
-      <h2>Delta Exchange India (crypto algos)</h2>
-      <p class="hint">For Algos → Crypto (Delta). Make the key on <a href="https://india.delta.exchange" target="_blank" rel="noopener noreferrer">india.delta.exchange</a> → Account → API Keys with <strong>Trading</strong> permission, and add the IP address of the computer or server this desk runs on to the key's whitelist (Delta refuses the key from any other address; the error says which address it saw). Keys from Delta Global do not work here; keys from Delta's demo account work only with Testnet ticked. The secret stays in the desk's settings file and is never shown again in full.</p>
-      <div class="row">
-        <label>API key <input name="dx_api_key" autocomplete="off" spellcheck="false"></label>
-        <label>API secret <span id="dx-secret-saved" class="hint"></span><input name="dx_api_secret" type="password" autocomplete="off" spellcheck="false"></label>
-        <label>Delta's rupee rate (₹ per US dollar) <input name="dx_inr_rate" type="number" min="50" max="200" step="0.01"></label>
+        </div>
       </div>
-      <label class="check"><input type="checkbox" name="dx_testnet"> Testnet (Delta's demo account, play money)</label>
-      <p class="hint">Delta India keeps your rupee deposit as US dollars and shows it in rupees at its own rate: copy that rate from Delta's deposit or wallet screen so the rupee amounts here match Delta's.</p>
+      <div class="set-sec" data-sec="aiset" hidden>
+        <div class="panel set-card">
+          <h3>Service</h3>
+          <label>Quick setup <select name="llm_preset"><option value="">Choose a paid, free or custom AI service…</option></select></label>
+          <p class="hint" id="preset-hint">Any service with an OpenAI-compatible API works: pick “Any OpenAI-compatible service”, then fill its address, model name and key. Free services are rate-limited; one analysis makes dozens of calls.</p>
+          <label>Provider <select name="llm_provider"></select></label>
+          <label>API key <span class="hint" id="key-env"></span><input name="api_key" type="password" autocomplete="off" placeholder="unchanged"></label>
+        </div>
+        <div class="panel set-card">
+          <h3>Models</h3>
+          <label>For research and decisions <input name="deep_think_llm" list="models-deep" placeholder="provider default" autocomplete="off"></label>
+          <datalist id="models-deep"></datalist>
+          <label>For quick reading <input name="quick_think_llm" list="models-quick" placeholder="provider default" autocomplete="off"></label>
+          <datalist id="models-quick"></datalist>
+          <p class="hint" id="model-hint"></p>
+        </div>
+        <details class="panel set-card set-more"><summary>Analysts, rounds and address</summary>
+          <fieldset><legend>Analysts</legend>
+            <label class="check"><input type="checkbox" name="analyst" value="market"> Market / technicals</label>
+            <label class="check"><input type="checkbox" name="analyst" value="social"> Sentiment</label>
+            <label class="check"><input type="checkbox" name="analyst" value="news"> News</label>
+            <label class="check"><input type="checkbox" name="analyst" value="fundamentals"> Fundamentals</label>
+          </fieldset>
+          <label class="set-row"><span>Debate rounds</span><input name="max_debate_rounds" type="number" min="1" max="5"></label>
+          <label class="set-row"><span>Risk rounds</span><input name="max_risk_discuss_rounds" type="number" min="1" max="5"></label>
+          <label class="set-row"><span>Service address (endpoint URL)</span><input name="backend_url" placeholder="provider default" autocomplete="off"></label>
+        </details>
+        <div class="set-save"><button class="primary" type="submit">Save</button><button type="button" id="llm-test">Test AI connection</button><span class="hint">Save first, then test.</span></div>
+        <div id="llm-test-out"></div>
+      </div>
+      <div class="set-sec" data-sec="look" hidden>
+        <div class="panel set-card">
+          <h3>Look</h3>
+          <div class="set-row"><span>Theme</span><button type="button" id="theme-toggle-2">Switch theme</button></div>
+          <div class="set-row"><span>TradeSetu on this device<small id="install-hint">Opens in its own window. iPhone and iPad: Safari → Share → Add to Home Screen. Android, Chrome and Edge: the Install button here or in the address bar.</small></span><button type="button" id="install-app-2" hidden>Install as an app</button></div>
+        </div>
+        <div class="panel set-card">
+          <h3>Index strip</h3>
+          <label class="set-row"><span>Show at the top of every page<small>Live values come from your broker while the market is open. Without it the strip shows the last close</small></span><input type="checkbox" role="switch" class="sw" name="ticker_show"></label>
+          <details class="set-help"><summary>Which indices</summary><div class="tk-pick" id="tk-pick"></div></details>
+        </div>
+        <div class="panel set-card">
+          <h3>Charts</h3>
+          <label class="set-row"><span>Use delayed Yahoo prices if the broker has none</span><input type="checkbox" role="switch" class="sw" name="chart_yahoo"></label>
+        </div>
+        <div class="panel set-card">
+          <h3>Help</h3>
+          <div class="row">
+            <a class="btnlink" href="/manual" target="_blank" rel="noopener">User manual</a>
+            <a class="btnlink" href="/notes" target="_blank" rel="noopener">Trading notes</a>
+            <a class="btnlink" href="/dl/trading-notes.pdf">Trading notes (PDF)</a>
+          </div>
+        </div>
+      </div>
+      <div class="set-sec" data-sec="hol" hidden>
+        <div class="panel set-card">
+          <h3>NSE and BSE</h3>
+          <p class="hint">On these days the desk treats the market as closed: no orders, no algo runs. The desk reads NSE's own list once a week and uses both, so you only need this list if NSE's cannot be loaded (the line below says). One date per line, as YYYY-MM-DD.</p>
+          <textarea name="holidays" rows="8" spellcheck="false" placeholder="2026-12-25" aria-label="NSE and BSE holidays"></textarea>
+          <div class="row"><button type="button" id="holidays-fixed">Add the fixed-date holidays</button><span class="hint" id="holidays-note"></span></div>
+        </div>
+        <div class="panel set-card">
+          <h3>MCX</h3>
+          <p class="hint">MCX keeps its own list (mcxindia.com → Market Operations → Trading Holidays). One per line: <code>2026-12-25</code> closes the whole day; <code>2026-11-24 evening</code> means only the evening session (17:00 onwards) trades, as on many NSE holidays.</p>
+          <textarea name="mcx_holidays" rows="5" spellcheck="false" placeholder="2026-12-25" aria-label="MCX holidays"></textarea>
+        </div>
+      </div>
+      </form>
+      <div class="set-sec" data-sec="safe" hidden>
+      <div class="panel set-card" id="security-panel" hidden>
+        <h3>Two-step sign-in</h3>
+        <div id="twofa"></div>
+      </div>
+      <div class="panel set-card" id="passkey-panel" hidden>
+        <h3>Passkeys</h3>
+        <p class="hint">Sign in with your phone's or laptop's fingerprint, face or screen lock instead of the password and code. The device keeps the key, and it works only on this desk's address. Add one on each device you use. Needs HTTPS.</p>
+        <div id="passkeys"></div>
+      </div>
+      <div class="panel set-card" id="devices-panel" hidden>
+        <h3>Signed-in devices</h3>
+        <p class="hint">Phones and computers where "Keep me signed in on this device" was ticked at sign-in. Each stays signed in for 30 days from then. Remove one to sign it out now.</p>
+        <div id="devices"></div>
+      </div>
+      <div class="panel set-card"><div class="set-row"><span>This device<small id="set-who">This desk runs on this computer and has no sign-in of its own.</small></span><button type="button" id="logout-2" hidden>Sign out</button></div></div>
+      </div>
+      <div class="set-sec" data-sec="data" hidden>
+      <div class="panel set-card" id="data-panel"><h3>Backup</h3></div>
+      <div class="panel set-card" id="calls-panel">
+        <details id="calls-details"><summary>Broker calls today</summary>
+      <p class="hint">How many requests the desk sends to your broker, by kind and by part of the desk, and any "too many requests" refusals. Only counted: nothing is held back. Saved each minute in the desk's folder under broker-calls.</p>
+      <div class="scroll"><table id="calls-kinds"><thead><tr><th>Kind</th><th class="num">Today</th><th class="num">Last minute</th><th class="num">Busiest minute</th><th class="num">Busiest second</th><th class="num">Too many requests</th><th class="num">Failed</th><th class="num">Average time</th></tr></thead><tbody></tbody></table></div>
+      <h3>By part of the desk</h3>
+      <div class="scroll"><table id="calls-features"><thead><tr><th>Part of the desk</th><th class="num">Calls today</th><th>Kinds</th></tr></thead><tbody></tbody></table></div>
+      <div id="calls-refusals"></div>
+      <p class="hint" id="calls-note"></p>
+      <button type="button" id="calls-refresh">Refresh</button>
+      <div id="calls-error" class="error" hidden></div>
+        </details>
+      </div>
+      </div>
     </div>
-    <div class="panel" id="mcp-panel">
-      <h2>Broker connection (MCP)</h2>
-      <p class="hint">Used only when no Kite Connect key and secret are saved above. Standard <code>mcpServers</code> JSON. Zerodha's hosted server <code>mcp.kite.trade</code> gives portfolio and market data but does not place orders. To trade live, run <code>kite-mcp-server</code> with your own Kite Connect API key and point this at it.</p>
-      <label>Server name <input name="mcp_server" autocomplete="off"></label>
-      <textarea name="mcp" rows="9" spellcheck="false"></textarea>
-    </div>
-    <div class="row"><button class="primary" type="submit">Save settings</button><span id="settings-msg" class="hint"></span></div>
-    <div id="settings-error" class="error" hidden></div>
-  </form>
+  </div>
+  <dialog id="feature-dialog" aria-labelledby="ft-dlg-title"></dialog>
 </section>
 </main>
 </div>

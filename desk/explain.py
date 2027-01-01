@@ -239,5 +239,5 @@ def explain(kind: str, data: dict, language: str = "en", ask=None, llm_problem=N
         if reply:
             return {"text": reply, "source": "ai", "language": language, "facts": f}
     elif problem:
-        note = "AI is not set up (Settings → AI); showing the standard explanation."
+        note = "AI is not set up (Settings → AI service); showing the standard explanation."
     return {"text": fallback, "source": "standard", "language": language, "facts": f, "note": note}

@@ -275,6 +275,12 @@ class OrderFlow:
             self._pruned = now.strftime("%Y-%m-%d")
             self.prune(now.date())
 
+    def put_away(self) -> None:
+        """Switched off: follow nothing, and write what was recorded."""
+        with self._lock:
+            self._recording = {}
+        self.save()
+
     def _listen(self) -> None:
         if self.stream is None:
             return
