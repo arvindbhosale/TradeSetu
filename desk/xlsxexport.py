@@ -537,9 +537,73 @@ def scan_workbook(r: dict, app_name: str = "TradeSetu") -> bytes:
     return out.getvalue()
 
 
+OPTIMIZER_BEST = [
+    Col("name", "Variation", width=13), Col("verdict", "Result", width=10, get=lambda r: "Passed" if r["passed"] else "Failed"),
+    Col("settings", "Settings", width=70, get=lambda r: ", ".join(r["text"])),
+    Col("chosen_ret", "Return, choosing part", "pct", 12, get=_get("chosen", "ret"), tone="pnl"),
+    Col("locked_ret", "Return, locked part", "pct", 12, get=_get("locked", "ret"), tone="pnl"),
+    Col("locked_trades", "Trades, locked part", "int", 10, get=_get("locked", "trades")),
+    Col("locked_fall", "Deepest fall, locked part", "pct", 12, get=_get("locked", "fall")),
+    Col("locked_win", "Winning trades, locked part", "pct", 12, get=_get("locked", "win")),
+    Col("steady", "Settings next to it that made money", width=16, get=lambda r: f"{r['steady']['good']} of {r['steady']['of']}"),
+    Col("others", "Made money on", width=40, get=lambda r: ", ".join(f"{o['name']} {o['ret']:+.1f}%" for o in r["others"]) or "–"),
+    Col("why", "Why", width=60)]
+OPTIMIZER_ROWS = [
+    Col("n", "No.", "int", 7), Col("settings", "Settings", width=80, get=lambda r: ", ".join(r["text"])),
+    Col("ret", "Return after charges", "pct", 11, tone="pnl"), Col("before", "Return before charges", "pct", 11, tone="pnl"),
+    Col("trades", "Trades", "int", 8), Col("win", "Winning trades", "pct", 9), Col("pf", "Profit factor", "ratio", 8),
+    Col("fall", "Deepest fall", "pct", 9), Col("sharpe", "Sharpe ratio", "ratio", 8, tone="pnl"), Col("charges", "Charges", "money", 12)]
+
+
+def optimizer_workbook(r: dict, app_name: str = "Bharat Desk") -> bytes:
+    """The strategy optimizer as a workbook: the best few, what the run did, what helped, and every variation."""
+    f, p = r["funnel"], r["period"]
+    where = r["instrument"].removesuffix(".NS") + (" future" if r["kind"] == "futures" else "")
+    head = f"{app_name} · {r['strategy']} on {where} · {p['from']} to {p['to']} · made {_stamp()} IST"
+    result = (f"{r['passed']} of {f['tested']:,} variations held up" if r["passed"] else "Nothing held up")
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Best variations"
+    _sheet(ws, f"Strategy optimizer: {result}", head, OPTIMIZER_BEST, r["finals"], totals=False,
+           empty="No variation was good enough to open the locked months.")
+    facts = [("Result", result), ("Strategy", r["words"]), ("Tested on", f"{where}, {r['trade_type']}"),
+             ("Variations", f"{f['tested']:,} tested of {r['possible']:,} possible" + (" (stopped early)" if r["stopped_early"] else "")),
+             ("Changed", "; ".join(f"{a['label']}: {', '.join(a['values'])}" for a in r["changed"]) or "–"),
+             ("Filters tried", ", ".join(r["filters"]) or "None"),
+             ("Choosing part", f"{p['from']} to the day before {p['cut']}: every variation was tested here"),
+             ("Locked part", f"{p['cut']} to {p['to']}: opened once, by the best {f['opened']} only" if f["opened"]
+              else f"{p['cut']} to {p['to']}: not opened, nothing was good enough"),
+             (f"Made {r['min_trades']} or more trades", f"{f['enough']:,}"), ("Made money after charges", f"{f['profitable']:,}"),
+             ("Settings next to them also made money", f"{f['steady']:,} (checked for the best ones)"),
+             ("Passed on the locked part", f"{f['passed']}"),
+             ("Chance the best pick is luck", f"{r['luck']['score_pct']:g}%" if r["luck"] else "Too little to say"),
+             ("Locked months opened before", f"{len(r['opened_before'])} times" if r["opened_before"] else "Never, on this instrument"),
+             ("Costs", f"Brokerage, taxes and exchange charges on every trade, and slippage of {r['slippage']}"),
+             ("Capital", f"₹{r['capital']:,.0f}" + (f", {r['lots']} lot(s)" if r["lots"] else ""))]
+    if r["nothing"]:
+        facts += [("Why", x) for x in r["nothing"]["reasons"]] + [("You could try", x) for x in r["nothing"]["ideas"]]
+    about = wb.create_sheet("Read me")
+    _sheet(about, "How to read this", head, [Col("item", "Item", width=38), Col("value", "Details", width=110)],
+           [{"item": k, "value": v} for k, v in facts], totals=False)
+    for row in about.iter_rows(min_row=HEADER_ROW + 1):
+        row[1].alignment = Alignment(wrap_text=True, vertical="top", indent=1)
+        row[0].alignment = Alignment(vertical="top", indent=1)
+        row[0].font = Font(bold=True)
+    _sheet(wb.create_sheet("What helped"), "What helped and what hurt",
+           "Average change in return, in points of %, on the evenly spread tests of the choosing part.",
+           [Col("label", "Change", width=50), Col("points", "Points", "ratio", 10, tone="pnl"), Col("tests", "Tests", "int", 8)],
+           r["effects"], totals=False, empty="Too few tests to say.")
+    _sheet(wb.create_sheet("All variations"), "Every variation tested, best first", f"{head} · choosing part only",
+           OPTIMIZER_ROWS, [{"n": i, **row} for i, row in enumerate(r["rows"], 1)], totals=False)
+    wb.properties.creator, wb.properties.title = app_name, "Strategy optimizer"
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
 def _verdicts() -> dict:
     from .aiscan import VERDICTS
     return VERDICTS
 
 
-__all__ = ["KINDS", "TITLES", "workbook", "scan_workbook", "source_label"]
+__all__ = ["KINDS", "TITLES", "workbook", "optimizer_workbook", "scan_workbook", "source_label"]

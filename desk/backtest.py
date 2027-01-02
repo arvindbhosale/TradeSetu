@@ -52,6 +52,7 @@ history to test). Results are an upper bound on what the strategy earned.
 
 from __future__ import annotations
 
+import contextvars
 import math
 from dataclasses import dataclass
 
@@ -229,7 +230,7 @@ def run_strategy(bars: pd.DataFrame, strategy, strategy_params: dict | None = No
                 opened.setdefault(int(day_number[k]), k)
         window_from = np.array([opened.get(int(d), len(bars)) for d in day_number])
     opens, highs, lows, closes = (bars[c].to_numpy(float) for c in ("Open", "High", "Low", "Close"))
-    dates = bars.index
+    dates = list(bars.index)       # plain timestamps: reading a DatetimeIndex one by one took half the run
     slip = params.slippage_bps / 10_000
     rules = params.rules()
     trail_frac = params.trailing_stop_pct / 100
@@ -386,7 +387,7 @@ def run_strategy(bars: pd.DataFrame, strategy, strategy_params: dict | None = No
         held_before = qty > 0
         may_enter = True
         if same_day_only:
-            new_day = i == 0 or days[i] != days[i - 1]
+            new_day = i == 0 or sessions[i] != sessions[i - 1]
             if new_day:
                 blocked, rearm = False, None
                 if held_before:                      # never carried overnight: sold at the last close
@@ -497,12 +498,12 @@ def run_strategy(bars: pd.DataFrame, strategy, strategy_params: dict | None = No
             trade["adds"], trade["average_price"] = list(added), round(average, 2)
         trades.append(trade)
 
-    curve = pd.Series(equity, index=dates)
+    curve = pd.Series(equity, index=bars.index)
     hold = params.capital * bars["Close"] / bars["Close"].iloc[0]
     if params.intraday:        # statistics and the chart are read day by day
         curve, hold = curve.groupby(days).last(), hold.groupby(days).last()
         in_market = int(round(in_market / len(bars) * len(curve)))
-        dates = curve.index
+    dates = curve.index
     out = {
         "strategy": {"key": strategy.key, "name": strategy.name, "params": resolved},
         "params": params.as_dict(),
@@ -611,6 +612,8 @@ def _metrics(curve, trades, params, total_charges, in_market) -> dict:
         "total_charges": round(float(total_charges), 2),
     })
     years = max((curve.index[-1] - curve.index[0]).days, 1) / 365.25
+    if SKIP_CHECKS.get():
+        return stats
     stats["checks"] = checks([float(t["pnl"]) for t in closed], params.capital, float(curve.iloc[-1]), years,
                              params.risk_free_rate_pct)
     return stats
@@ -619,6 +622,7 @@ def _metrics(curve, trades, params, total_charges, in_market) -> dict:
 MIN_TRADES = 30          # fewer closed trades than this and the result says little about the strategy
 MIN_YEARS = 0.95         # a shorter test (a year less its last few days) is stretched to a year by CAGR and Calmar
 MONTE_CARLO_RUNS = 1000
+SKIP_CHECKS = contextvars.ContextVar("skip_checks", default=False)    # a search over thousands of runs leaves them out
 
 
 def checks(pnls: list[float], capital: float, final: float, years: float, safe_rate_pct: float,

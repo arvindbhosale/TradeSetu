@@ -18,6 +18,7 @@
 <script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/strategy.css">
+<link rel="stylesheet" href="/static/optimizer.css">
 <link rel="stylesheet" href="/static/settings.css">
 </head>
 <body>
@@ -826,6 +827,7 @@
       <label>What to test <select id="bt-what">
         <optgroup label="Backtest">
           <option value="strategy">Stocks: buy and sell shares</option>
+          <option value="optimizer">Strategy optimizer: test 1,000 variations of one strategy</option>
           <option value="aiscan">AI scan: find a winning strategy across an index</option>
           <option value="structures">Option strategy: straddle, strangle, iron condor…</option>
           <option value="options">Buy index options: calls or puts</option>
@@ -884,6 +886,7 @@
       <div class="panel"><h3>Each stock</h3><p class="hint">A strategy chosen for one stock usually does worse on unseen data than one strategy that works on many. Compare the two unseen columns.</p><div class="scroll" id="scan-stocks"></div></div>
     </div>
   </div>
+  <div id="bt-optimizer" hidden></div>
   <div id="bt-optimise" hidden>
     <div class="panel">
       <h2>Optimise a strategy, walk-forward</h2>
@@ -2197,6 +2200,7 @@
 <script src="/static/strategy.js"></script>
 <script src="/static/strategy-result.js"></script>
 <script src="/static/algo-pnl.js"></script>
+<script src="/static/optimizer.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
