@@ -5,6 +5,7 @@ import json
 import time
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import openpyxl
@@ -140,7 +141,8 @@ def test_stop_keeps_the_results_and_off_ends_the_run():
 
 def test_it_waits_while_a_live_algo_needs_the_computer(monkeypatch):
     waits = []
-    monkeypatch.setattr(stratopt.time, "sleep", waits.append)
+    # Only this module's clock: patching time.sleep itself also reaches threads other tests left running.
+    monkeypatch.setattr(stratopt, "time", SimpleNamespace(sleep=waits.append, monotonic=time.monotonic))
     said = []
     search(candles(1, 0.03, 120), tests=5, blocked=lambda: len(waits) < 3, log=said.append)
     assert len(waits) == 3 and any(m.startswith("Paused: the market is open") for m in said)
