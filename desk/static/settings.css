@@ -1,0 +1,73 @@
+/* The Settings page (static/settings.js): a list of sections, one open at a time. Tokens come from app.css. */
+.set { --set-hint: #5b6577; display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 24px; align-items: start; max-width: 1180px; margin: 0 auto; }
+:root[data-theme="dark"] .set { --set-hint: #9aa6bb; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .set { --set-hint: #9aa6bb; } }
+.set .hint, .set small { color: var(--set-hint); }
+.set-nav { position: sticky; top: 76px; display: flex; flex-direction: column; gap: 2px; }
+.set-nav button { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; min-height: 48px; padding: 7px 12px; border: 0; border-radius: 10px; background: none; text-align: left; font-size: 14px; font-weight: 600; }
+.set-nav button small { font-size: 12.5px; font-weight: 400; overflow-wrap: anywhere; }
+.set-nav button small:empty { display: none; }
+.set-nav button:hover { background: var(--surface); }
+.set-nav button[aria-current] { background: var(--accent-soft); color: var(--accent); }
+.set-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 12px; }
+.set-head h2 { font-size: 21px; margin: 0; outline: none; } .set-head .hint { margin: 2px 0 0; font-size: 14px; }
+.set-saved { flex: none; color: var(--good); font-size: 13.5px; font-weight: 600; padding-top: 5px; }
+.set-back { display: none; }
+.set label > .hint { margin: 0; } .set-card > details:only-child { border: 0; padding: 0; }
+#settings-error { margin: 0 0 12px; }
+.set-card { padding: 16px 20px; }
+.set-card > h3 { font-size: 15px; margin: 0 0 6px; }
+.set-card > .hint { font-size: 13px; }
+.set-more > summary { font-size: 15px; } .set-more[open] > summary { margin-bottom: 8px; }
+.set-help { border: 0; padding: 4px 0 8px; } .set-help summary { font-weight: 500; color: var(--accent); }
+
+.set-row, label.set-row { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 18px; min-height: 52px; padding: 8px 0; border-top: 1px solid var(--line); color: var(--text); font-size: 14.5px; font-weight: 400; }
+h3 + .set-row, h3 + label.set-row, summary + .set-row, summary + label.set-row { border-top: 0; }
+.set-row > span { flex: 1; min-width: 0; } .set-row small { display: block; font-size: 12.5px; line-height: 1.45; margin-top: 1px; }
+.set-row > input:not(.sw), .set-row > select { flex: none; width: 190px; min-width: 0; min-height: 40px; }
+.set-row > input[type=number], .set-row > input[type=time] { width: 130px; text-align: right; }
+.set-row > button { flex: none; min-height: 40px; }
+.set-row.danger:has(input:checked) > span { color: var(--bad); font-weight: 600; } .set-row.danger small { font-weight: 400; }
+.set-row input:user-invalid { border-color: var(--bad); }
+.set-save { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; position: sticky; bottom: 0; padding: 12px 0; background: var(--bg); } .set-save .hint { margin: 0; } .set-save button { min-height: 42px; padding-inline: 20px; }
+
+/* A switch: a checkbox drawn 48 by 28, easy to hit with a thumb. */
+input[type=checkbox].sw { appearance: none; -webkit-appearance: none; flex: none; width: 48px; height: 28px; min-width: 0; margin: 0; border-radius: 99px; background: #8791a3; position: relative; cursor: pointer; transition: background .15s; }
+input[type=checkbox].sw::before { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .35); transition: transform .15s; }
+input[type=checkbox].sw::after { content: ""; position: absolute; inset: -9px -4px; }
+input[type=checkbox].sw:checked { background: #3554d1; } input[type=checkbox].sw:checked::before { transform: translateX(20px); }
+input[type=checkbox].sw:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.set-row.danger input.sw:checked { background: #dc3545; }
+@media (prefers-reduced-motion: reduce) { input[type=checkbox].sw, input[type=checkbox].sw::before { transition: none; } }
+
+.ft-groups { columns: 2; column-gap: 14px; } .ft-groups > section { break-inside: avoid; padding-bottom: 6px; }
+.ft-groups h3 { display: flex; justify-content: space-between; gap: 10px; } .ft-count { font-size: 12.5px; font-weight: 400; color: var(--set-hint); }
+.ft-row { display: flex; align-items: center; gap: 16px; padding: 11px 0; border-top: 1px solid var(--line); }
+.ft-text { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 13.5px; color: var(--text2); } .ft-text b { font-size: 14.5px; font-weight: 600; color: var(--text); }
+.ft-text small { font-size: 12.5px; } .ft-row.off b { color: var(--set-hint); }
+.set .ft-warn { align-self: flex-start; margin-top: 5px; padding: 4px 9px; border-radius: 7px; background: var(--warn-bg); color: var(--warn-ink); }
+.ft-presets { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 6px; }
+.ft-presets button { min-height: 44px; padding: 0 18px; border-width: 1.5px; border-radius: 11px; font-weight: 600; }
+.ft-presets button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.ft-picks .hint { margin: 0; }
+dialog#feature-dialog { width: min(520px, 94vw); max-height: 90vh; padding: 22px 24px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--text); box-shadow: 0 20px 60px rgba(8, 11, 18, .35); }
+dialog#feature-dialog::backdrop { background: rgba(8, 11, 18, .55); } #feature-dialog h2 { font-size: 19px; } #feature-dialog .hint { color: var(--text2); font-size: 13.5px; }
+.ft-uses { list-style: none; margin: 0 0 10px; padding: 0; } .ft-uses li { padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; } .ft-uses span { color: var(--text2); }
+.ft-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; } .ft-actions button { min-height: 44px; }
+
+@media (max-width: 1180px) { .ft-groups { columns: 1; } }
+@media (max-width: 860px) {
+  .set { display: block; }
+  .set-nav { position: static; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); gap: 0; overflow: hidden; }
+  .set-nav button { border-radius: 0; border-top: 1px solid var(--line); padding: 11px 40px 11px 16px; min-height: 56px; justify-content: center; font-size: 15px; position: relative; } .set-nav button:first-child { border-top: 0; }
+  .set-nav button::after { content: "›"; position: absolute; right: 16px; top: 50%; transform: translateY(-50%); color: var(--set-hint); font-size: 20px; font-weight: 400; }
+  .set-nav button[aria-current] { background: none; color: var(--text); }
+  .set-pane { display: none; }
+  .set.inside .set-nav { display: none; } .set.inside .set-pane { display: block; }
+  .set-back { display: inline-flex; align-items: center; min-height: 44px; margin: 0 0 4px -8px; padding: 0 8px; border: 0; background: none; color: var(--accent); font-weight: 600; }
+  .set-card { padding: 14px 16px; }
+  .set-row, label.set-row { flex: none; } .set-row > input:not(.sw), .set-row > select { width: 46%; } .set-row > input[type=number], .set-row > input[type=time] { width: 116px; }
+  .ft-presets button { flex: 1 1 auto; padding: 0 8px; font-size: 13.5px; }
+  .set-save { position: static; }
+  .ft-actions button { flex: 1 1 100%; }
+}

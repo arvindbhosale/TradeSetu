@@ -184,6 +184,7 @@
   // -- shell -----------------------------------------------------------------
 
   function selectTab(name) {
+    if (tabOff(name)) { openSettings("features"); return; }      // a link to a page whose feature is Off
     $$(".tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === name)));
     $$("section.tab").forEach((s) => { s.hidden = s.id !== "tab-" + name; });
     const active = $(`.tabs button[data-tab="${name}"] span`);
@@ -202,6 +203,7 @@
     if (name === "algos") { refreshAlgos(); refreshFnoAlgos(); }
     if (name === "strategies") refreshStrategyList();
     if (name === "scanner") refreshScanner();
+    if (name === "settings") showSettings();
     showChartDesk(name === "charts");
     showScalper(name === "scalper");
     showAutomation(name === "automation");
@@ -347,6 +349,8 @@
     state.app = await api("/state");
     renderPills();
     renderBanner();
+    const key = JSON.stringify(state.app.features);
+    if (state.ready && key !== featuresKey) applyFeatures();      // changed on another device, or closed down by itself
     return state.app;
   }
 
@@ -1695,7 +1699,7 @@
     [...NUMERIC, ...TEXT].forEach((k) => { form[k].value = s[k]; });
     $$("input[name=analyst]", form).forEach((box) => { box.checked = s.analysts.includes(box.value); });
     form.kill_switch.checked = s.kill_switch; form.live_enabled.checked = s.live_enabled; form.fno_naked_live.checked = s.fno_naked_live; form.require_stoploss.checked = s.require_stoploss;
-    form.charts_enabled.checked = s.charts_enabled; form.enforce_trade_window.checked = s.enforce_trade_window;
+    form.enforce_trade_window.checked = s.enforce_trade_window; form.journal_outside_trades.checked = s.journal_outside_trades;
     form.ticker_show.checked = s.ticker_show; fillTickerPicker();
     form.chart_yahoo.checked = s.chart_source === "kite_then_yahoo";
     form.alerts_enabled.checked = s.alerts_enabled; form.telegram_chat_id.value = s.telegram_chat_id; form.telegram_token.value = "";
@@ -1703,8 +1707,7 @@
     $("#tg-saved").textContent = s.api_keys.TELEGRAM_BOT_TOKEN ? `(saved ${s.api_keys.TELEGRAM_BOT_TOKEN})` : "(not set)";
     form.holidays.value = s.holidays.join("\n");
     form.mcx_holidays.value = s.mcx_holidays.join("\n");
-    const year = state.app.today.slice(0, 4), count = s.holidays.filter((d) => d.startsWith(year)).length;
-    $("#holidays-note").textContent = count < 10 ? `${count} holidays listed for ${year}. NSE usually has about 15: the list looks incomplete.` : `${count} holidays listed for ${year}.`;
+    holidaysNote();
     TIMES.forEach((k) => { form[k].value = s[k]; });
     if (form.llm_preset.options.length === 1) {
       const groups = [["Paid AI services", (x) => x.paid], ["Free and self-hosted", (x) => !x.paid]];
@@ -1733,6 +1736,10 @@
     form.api_key.value = "";
     updateKeyHint();
   }
+  function holidaysNote() {
+    const year = state.app.today.slice(0, 4), count = state.app.settings.holidays.filter((d) => d.startsWith(year)).length;
+    $("#holidays-note").textContent = count < 10 ? `${count} holidays listed for ${year}. NSE usually has about 15: the list looks incomplete.` : `${count} holidays listed for ${year}.`;
+  }
   function updateKeyHint() {
     const form = $("#form-settings"), env = state.app.providers[form.llm_provider.value];
     const models = (state.app.llm_models || {})[form.llm_provider.value];
@@ -1757,28 +1764,61 @@
   }
   $("#form-settings").broker.addEventListener("change", renderBrokerFields);
 
-  $("#form-settings").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const form = event.target, button = $("button[type=submit]", form);
-    showError("#settings-error", null); $("#settings-msg").textContent = "";
-    let mcp;
-    try { mcp = JSON.parse(form.mcp.value); } catch (err) { showError("#settings-error", new Error("The MCP configuration is not valid JSON: " + err.message)); return; }
-    if (form.live_enabled.checked && !state.app.settings.live_enabled
-      && !window.confirm("Allow live orders? Orders you confirm in Live mode will be sent to the exchange with real money.")) { form.live_enabled.checked = false; return; }
-    if (form.fno_naked_live.checked && !state.app.settings.fno_naked_live
-      && !window.confirm("Allow live F&O algos to sell options with no bought option to cover them? A gap move can lose far more than the algo's maximum loss.")) { form.fno_naked_live.checked = false; return; }
-    const changes = { llm_provider: form.llm_provider.value, mcp, kill_switch: form.kill_switch.checked, live_enabled: form.live_enabled.checked, fno_naked_live: form.fno_naked_live.checked, require_stoploss: form.require_stoploss.checked, charts_enabled: form.charts_enabled.checked, enforce_trade_window: form.enforce_trade_window.checked,
-      chart_source: form.chart_yahoo.checked ? "kite_then_yahoo" : "kite",
-      alerts_enabled: form.alerts_enabled.checked, telegram_chat_id: form.telegram_chat_id.value, holidays: form.holidays.value,
-      kite_reminder: form.kite_reminder.checked, kite_reminder_time: form.kite_reminder_time.value,
-      mcx_holidays: form.mcx_holidays.value, analysts: $$("input[name=analyst]:checked", form).map((b) => b.value) };
-    NUMERIC.forEach((k) => { changes[k] = Number(form[k].value); });
-    TEXT.forEach((k) => { changes[k] = form[k].value; });
-    TIMES.forEach((k) => { changes[k] = form[k].value; });
-    changes.ticker_show = form.ticker_show.checked;
-    const strip = chosenTickerIndices();
-    if (strip) changes.ticker_indices = strip;
-    changes.broker = form.broker.value;
+  // Every field but the keys is saved when it changes; the broker and the AI service have a Save button, because their
+  // fields belong together. Only what was changed is sent, so a page left open never puts an old value back.
+  const ASK_FIRST = {
+    live_enabled: "Allow live orders? Orders you confirm in Live mode will be sent to the exchange with real money.",
+    fno_naked_live: "Allow live F&O algos to sell options with no bought option to cover them? A gap move can lose far more than the algo's maximum loss.",
+  };
+  const SAVED_TOGETHER = new Set(["llm_preset", "llm_provider", "api_key", "deep_think_llm", "quick_think_llm", "backend_url", "analyst",
+    "max_debate_rounds", "max_risk_discuss_rounds", "broker", "mcp", "mcp_server", "kc_api_key", "kc_api_secret", "dx_api_key", "dx_api_secret", "dx_inr_rate", "dx_testnet"]);
+  let savedTimer = null;
+  function settingsSaved(text = "Saved") {
+    clearTimeout(savedTimer); $("#settings-msg").textContent = text;
+    savedTimer = setTimeout(() => { $("#settings-msg").textContent = ""; }, 4000);
+  }
+  function settingsError(err) {
+    showError("#settings-error", err);
+    if (err) $("#settings-error").scrollIntoView({ block: "nearest" });
+  }
+  async function saveSettings(changes) {
+    settingsError(null);
+    await api("/settings", { method: "PUT", body: changes });
+    await loadState();
+    if (settingsTab.mod) settingsTab.mod.statuses();
+    settingsSaved();
+  }
+  $("#form-settings").addEventListener("change", async (event) => {
+    const box = event.target, form = event.currentTarget, name = box.name;
+    if (box.closest("#tk-pick")) {
+      const strip = chosenTickerIndices();
+      if (strip) try { await saveSettings({ ticker_indices: strip }); tkLoad(); } catch (err) { settingsError(err); }
+      return;
+    }
+    if (!name || name.startsWith("bk_") || SAVED_TOGETHER.has(name) || box.closest("#tgc-panel")) return;
+    if (!box.checkValidity() || (box.type === "number" && box.value === "")) { settingsError(new Error(`${box.closest("label").querySelector("span").firstChild.textContent.trim()}: ${(box.validationMessage || "Enter a number").replace(/\.$/, "")}. Not saved.`)); return; }
+    const now = state.app.settings;
+    if (box.type === "checkbox" && box.checked && ASK_FIRST[name] && !window.confirm(ASK_FIRST[name])) { box.checked = false; return; }
+    const value = box.type === "checkbox" ? box.checked : box.type === "number" ? Number(box.value) : box.value;
+    const changes = name === "chart_yahoo" ? { chart_source: value ? "kite_then_yahoo" : "kite" }
+      : name === "telegram_token" ? { api_keys: { TELEGRAM_BOT_TOKEN: value.trim() } } : { [name]: value };
+    if (name === "telegram_token" && !value.trim()) return;
+    try {
+      await saveSettings(changes);
+      if (name === "ticker_show") tkLoad();
+      if (name === "telegram_token") { box.value = ""; $("#tg-saved").textContent = `(saved ${state.app.settings.api_keys.TELEGRAM_BOT_TOKEN || ""})`; loadTgControl(); }
+      if (name === "telegram_chat_id") loadTgControl();
+      if (name.startsWith("kite_reminder")) loadReminderStatus();
+      if (name === "holidays" || name === "mcx_holidays") { box.value = state.app.settings[name].join("\n"); holidaysNote(); }
+    } catch (err) {
+      settingsError(err);
+      if (box.type === "checkbox") box.checked = name === "chart_yahoo" ? now.chart_source === "kite_then_yahoo" : Boolean(now[name]);   // never show a switch that was not saved
+    }
+  });
+
+  function brokerChanges(form) {
+    const changes = { broker: form.broker.value, mcp_server: form.mcp_server.value };
+    try { changes.mcp = JSON.parse(form.mcp.value); } catch (err) { throw new Error("The Kite server configuration is not valid JSON: " + err.message); }
     changes.kite_connect = { api_key: form.kc_api_key.value.trim() };
     if (form.kc_api_secret.value.trim()) changes.kite_connect.api_secret = form.kc_api_secret.value.trim();
     else if (!changes.kite_connect.api_key) changes.kite_connect.api_secret = "";
@@ -1791,17 +1831,43 @@
       brokerInfo.fields.forEach((f) => { const v = form["bk_" + f.key].value; if (!f.secret || v) keys[f.key] = v; });
       changes.broker_keys = { [form.broker.value]: keys };
     }
+    return changes;
+  }
+  function aiChanges(form) {
+    const changes = { llm_provider: form.llm_provider.value, analysts: $$("input[name=analyst]:checked", form).map((b) => b.value) };
+    ["deep_think_llm", "quick_think_llm", "backend_url"].forEach((k) => { changes[k] = form[k].value; });
+    ["max_debate_rounds", "max_risk_discuss_rounds"].forEach((k) => { changes[k] = Number(form[k].value); });
     const env = state.app.providers[form.llm_provider.value];
     if (env && form.api_key.value) changes.api_keys = { [env]: form.api_key.value };
-    if (form.telegram_token.value) changes.api_keys = { ...(changes.api_keys || {}), TELEGRAM_BOT_TOKEN: form.telegram_token.value };
+    return changes;
+  }
+  $("#form-settings").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.target, open = $(".set-sec:not([hidden])", form), button = open && $("button[type=submit]", open);
+    if (!button) return;                       // Enter in a section without a Save button: its change is already saved
+    const section = open.dataset.sec;
     busy(button, true, "Saving…");
     try {
-      await api("/settings", { method: "PUT", body: changes });
-      await loadState(); fillSettings(); applyChartsSetting(); tkLoad();
-      $("#settings-msg").textContent = state.app.llm_problem ? "Saved. " + state.app.llm_problem : "Saved.";
-    } catch (err) { showError("#settings-error", err); }
+      await saveSettings(section === "broker" ? brokerChanges(form) : aiChanges(form));
+      fillSettings();
+      if (section === "aiset" && state.app.llm_problem) settingsSaved("Saved. " + state.app.llm_problem);
+    } catch (err) { settingsError(err); }
     busy(button, false);
   });
+
+  // The section list and the feature switches live in static/settings.js, loaded when Settings is first opened.
+  const settingsTab = { mod: null, wanted: null };
+  function showSettings() {
+    const section = settingsTab.wanted; settingsTab.wanted = null;
+    if (state.ready) fillSettings();
+    return import("/static/settings.js").then(async (mod) => {
+      settingsTab.mod = mod;
+      const done = mod.mount({ api, h, $, $$, state, selectTab, saved: settingsSaved, refresh: async () => { await loadState(); applyFeatures(); } });
+      if (section) mod.open(section);
+      await done;
+    }).catch((err) => settingsError(new Error("Settings did not load: " + err.message)));
+  }
+  function openSettings(section) { settingsTab.wanted = section; selectTab("settings"); }
 
 
   // -- theme and session ---------------------------------------------------------
@@ -1828,27 +1894,49 @@
 
   // -- charts ----------------------------------------------------------------------
 
-  function applyChartsSetting() {
-    const on = state.app.settings.charts_enabled;
-    $("#tabbtn-charts").hidden = !on;
-    if (!on && !$("#tab-charts").hidden) selectTab("markets");
+  // -- features switched off (Settings → Features; the server side is desk/features.py) --------------------------
+
+  let featuresKey = "";
+  const featureOff = (id) => state.app.features.off.includes(id);
+  const TAB_FEATURES = { markets: ["board"], indices: ["board"], tools: ["tools", "wins", "struct", "oimap", "oflow", "iflow", "crypto"], analyze: ["ai"],
+    charts: ["charts"], scalper: ["scalper"], strategies: ["bt"], simulator: ["sim"], backtest: ["bt"], scanner: ["scanner"],
+    algos: ["foalgo", "stalgo", "overnight", "crypto"], automation: ["auto"], cryptoopt: ["crypto"], cryptopnl: ["crypto"], mcx: ["mcx"], fno: ["expiries"] };
+  const KIND_FEATURES = { stocks: ["stalgo"], fno: ["foalgo"], crypto: ["crypto"], overnight: ["overnight"], supervisor: ["sup"] };
+  const TOOL_FEATURES = { deals: ["tools"], drift: ["tools"], compass: ["tools"], radar: ["tools"], orders: ["wins"], structure: ["struct"], oimap: ["oimap"],
+    orderflow: ["oflow"], indexflow: ["iflow"], liqmap: ["crypto"] };
+  const tabOff = (name) => Boolean(state.ready && TAB_FEATURES[name] && TAB_FEATURES[name].every(featureOff));
+  const firstPage = () => { const b = $$(".tabs button").find((x) => !x.hidden); return b ? b.dataset.tab : "trade"; };
+
+  /** Hide every page and choice of a feature that is Off. What was open on one moves to the first that is left. */
+  function applyFeatures() {
+    featuresKey = JSON.stringify(state.app.features);
+    Object.keys(TAB_FEATURES).forEach((t) => { const b = $(`.tabs button[data-tab="${t}"]`); if (b) b.hidden = tabOff(t); });
+    const choices = (box, key, map) => {
+      const all = $$(`${box} button`);
+      all.forEach((b) => { b.hidden = Boolean(map[b.dataset[key]]) && map[b.dataset[key]].every(featureOff); });
+      return [all.find((b) => b.getAttribute("aria-pressed") === "true"), all.find((b) => !b.hidden)];
+    };
+    const [kind, firstKind] = choices("#algo-kind", "kind", KIND_FEATURES);
+    if (kind && kind.hidden && firstKind) firstKind.click();
+    const [tool, firstTool] = choices("#tool-pick", "tool", TOOL_FEATURES);
+    if (tool && tool.hidden && firstTool) {
+      if ($("#tab-tools").hidden) { toolState.tool = firstTool.dataset.tool; } else firstTool.click();
+    }
+    $("#form-palert").closest(".panel").hidden = featureOff("alerts");
+    $("#tgc-panel").hidden = featureOff("tg");
+    $("#mcx-rules").hidden = featureOff("mcx");
+    applyMarkets();
+    const open = $$("section.tab").find((x) => !x.hidden);
+    if (open && tabOff(open.id.slice(4))) selectTab(firstPage());
   }
 
-  // -- markets the user trades (Settings → Markets you trade) --------------------------------
+  // -- markets the user trades: what Crypto and Currencies hide inside other pages --------------------------
 
   const marketsOn = () => ({ crypto: state.app.settings.crypto_enabled !== false, currency: state.app.settings.currency_enabled !== false });
   /** Hides every crypto page, choice and setting when crypto is off (currencies live only in the chart window,
    * which reads the same switches). Anything left on a hidden choice moves to the first visible one. */
   function applyMarkets() {
-    const { crypto, currency } = marketsOn();
-    ["cryptoopt", "cryptopnl"].forEach((t) => { $(`.tabs button[data-tab="${t}"]`).hidden = !crypto; });
-    if (!crypto && ["cryptoopt", "cryptopnl"].some((t) => !$("#tab-" + t).hidden)) selectTab("markets");
-    const liq = $('#tool-pick button[data-tool="liqmap"]');
-    liq.hidden = !crypto;
-    if (!crypto && liq.getAttribute("aria-pressed") === "true") $('#tool-pick button[data-tool="deals"]').click();
-    const kind = $('#algo-kind button[data-kind="crypto"]');
-    kind.hidden = !crypto;
-    if (!crypto && kind.getAttribute("aria-pressed") === "true") $("#algo-kind button").click();
+    const { crypto } = marketsOn();
     const what = $("#bt-what"), btDelta = $('option[value="delta"]', what);
     btDelta.hidden = btDelta.disabled = !crypto;
     if (!crypto && what.value === "delta") { what.value = "strategy"; what.dispatchEvent(new Event("change")); }
@@ -1856,18 +1944,8 @@
     coin.hidden = coin.disabled = !crypto;
     if (!crypto && market.value === "crypto") { market.value = "india"; market.dispatchEvent(new Event("change")); }
     $("#delta-panel").hidden = !crypto;
-    const box = (name, on) => { $(`#mk-${name}`).checked = on; $(`#mk-${name}-text`).textContent = on ? "On" : "Off"; };
-    box("crypto", crypto); box("currency", currency);
     if (chartDesk.module) chartDesk.module.then((m) => m.setMarkets(marketsOn())).catch(() => {});
   }
-  ["crypto", "currency"].forEach((name) => $(`#mk-${name}`).addEventListener("change", async (e) => {
-    const on = e.target.checked;
-    showError("#mk-error", null); $(`#mk-${name}-text`).textContent = on ? "On" : "Off";
-    try { await api("/settings", { method: "PUT", body: { [`${name}_enabled`]: on } }); await loadState(); }
-    catch (err) { showError("#mk-error", err); }
-    applyMarkets();
-  }));
-
   // -- broker calls today (Settings) --------------------------------------------------------------
   // Counts only: shows whether the desk comes near the broker's rate limits. Refreshed every 10 s while open.
 
@@ -1902,7 +1980,7 @@
 
   function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
 
-  function startCharts() { applyChartsSetting(); }
+  function startCharts() { /* the chart code loads with its page */ }
 
   function chartOptions(height) {
     return { height, autoSize: true,
@@ -2427,7 +2505,7 @@
     showError("#dalgo-list-error", null);
     dalgo.rate = data.inr_rate;
     const notes = [];
-    if (!data.has_keys) notes.push(h("p", { class: "hint warn", text: "No Delta API key saved: paper algos work (they read Delta's public prices), live ones need the key in Settings → Delta Exchange India." }));
+    if (!data.has_keys) notes.push(h("p", { class: "hint warn", text: "No Delta API key saved: paper algos work (they read Delta's public prices), live ones need the key in Settings → Broker." }));
     if (data.testnet) notes.push(h("p", { class: "hint warn", text: "Testnet is on in Settings: live algos trade Delta's demo account (play money)." }));
     const host = $("#dalgo-list");
     if (!data.algos.length) { host.replaceChildren(...notes, h("p", { class: "hint", text: "No crypto algos yet. Create one above." })); return; }
@@ -2727,7 +2805,7 @@
       catch (err) { coptMsg("Not done: " + err.message, true); }
       refreshCoptPositions();
     } });
-    host.replaceChildren(...[out.error ? h("p", { class: "error", text: out.error }) : null, !out.keys ? h("p", { class: "hint", text: "No Delta API key saved (Settings → Delta Exchange India)." }) : null,
+    host.replaceChildren(...[out.error ? h("p", { class: "error", text: out.error }) : null, !out.keys ? h("p", { class: "hint", text: "No Delta API key saved (Settings → Broker)." }) : null,
       table([{ label: "Option", get: (p) => optName(p.symbol) }, { label: "Contracts", get: (p) => p.size, num: true, tone: (p) => tone(p.size) },
         { label: "Entry", get: (p) => usd(p.entry_price), num: true }, { label: "Mark", get: (p) => usd(p.mark), num: true },
         { label: "Open P&L", get: (p) => rupees(p.open_inr), num: true, tone: (p) => tone(p.open_inr) }, { label: "Margin", get: (p) => rupees(p.margin_inr), num: true }, { label: "", get: close }],
@@ -2758,7 +2836,7 @@
       out.options_paper && out.options_paper.pnl != null ? tile(`Options paper P&L (${out.options_paper.positions} open)`, rupees(out.options_paper.pnl), tone(out.options_paper.pnl)) : null,
       acc && !acc.error ? tile("Delta wallet", rupees(acc.balance_inr)) : null, acc && !acc.error ? tile("Free margin", rupees(acc.available_inr)) : null].filter(Boolean));
     const host = $("#cpnl-account");
-    if (!acc) host.replaceChildren(h("p", { class: "hint", text: "No Delta API key saved. Add it in Settings → Delta Exchange India to see the account here." }));
+    if (!acc) host.replaceChildren(h("p", { class: "hint", text: "No Delta API key saved. Add it in Settings → Broker to see the account here." }));
     else if (acc.error) host.replaceChildren(h("p", { class: "error", text: acc.error }));
     else host.replaceChildren(...[
       acc.testnet ? h("p", { class: "hint warn", text: "Testnet account (play money)." }) : null,
@@ -3141,7 +3219,7 @@
       if (night && form.direction.value === "both") form.direction.value = "long";
       $("#fno-overnight-note").hidden = !night;
       $("#fno-overnight-note").textContent = night
-        ? "Enters once a day at the entry time (until 15:25) on the days ticked below and closes everything at the exit time on the next trading day, holidays skipped (NRML). It never uses a contract that expires on the entry day. A stoploss or target the next morning does not stop that day's new entry. If Settings → Trade window is enforced, the entry time must be inside it."
+        ? "Enters once a day at the entry time (until 15:25) on the days ticked below and closes everything at the exit time on the next trading day, holidays skipped (NRML). It never uses a contract that expires on the entry day. A stoploss or target the next morning does not stop that day's new entry. If Settings → Trading rules is enforced, the entry time must be inside it."
         : "";
       $$(".fno-structure", form).forEach((el) => { el.hidden = futures; });
       if ($("#fno-steps").kind !== (futures ? "futures" : "structure")) $("#fno-steps").setKind(futures ? "futures" : "structure");
@@ -3967,7 +4045,7 @@
     try { r = await api("/kite/reminder"); } catch (err) { return; }
     const last = r.last_day ? `Last: ${r.last_day}, ${r.last_outcome}.` : "";
     const missing = !r.telegram ? "Needs the bot token and chat id above. " : !r.link ? "Open the desk once from its usual address so the message can carry a login link. " : "";
-    const nse = r.nse_holidays ? ` NSE's holiday list is loaded (${r.nse_holidays} days).` : " NSE's holiday list could not be loaded, so only your holiday list below is used: add this and next year's holidays there, or exit days and expiry counts will miss them.";
+    const nse = r.nse_holidays ? ` NSE's holiday list is loaded (${r.nse_holidays} days).` : " NSE's holiday list could not be loaded, so only your own list is used: add this and next year\'s holidays in Settings → Holidays, or exit days and expiry counts will miss them.";
     $("#kr-status").textContent = r.enabled ? (missing + last + nse).trim() : "Off.";
   }
 
@@ -4057,7 +4135,7 @@
 
   $("#tg-link").addEventListener("click", async (event) => {
     const out = $("#tg-link-out"), button = event.target;
-    if (!state.app.settings.api_keys.TELEGRAM_BOT_TOKEN) { out.replaceChildren(h("div", { class: "error", text: "Paste the bot token and press Save settings first." })); return; }
+    if (!state.app.settings.api_keys.TELEGRAM_BOT_TOKEN) { out.replaceChildren(h("div", { class: "error", text: "Paste the bot token first." })); return; }
     busy(button, true, "Opening…");
     try {
       const r = await api("/telegram/link", { method: "POST" });
@@ -4084,7 +4162,8 @@
     const fixed = [year, year + 1].flatMap((y) => [`${y}-01-26`, `${y}-05-01`, `${y}-08-15`, `${y}-10-02`, `${y}-12-25`]);
     const all = new Set(box.value.split(/[\s,;]+/).filter(Boolean).concat(fixed));
     box.value = [...all].sort().join("\n");
-    $("#holidays-note").textContent = "Added Republic Day, Maharashtra Day, Independence Day, Gandhi Jayanti and Christmas. The festival holidays change every year: add them from NSE's list, then Save.";
+    $("#holidays-note").textContent = "Added Republic Day, Maharashtra Day, Independence Day, Gandhi Jayanti and Christmas. The festival holidays change every year: add them from NSE's list.";
+    box.dispatchEvent(new Event("change", { bubbles: true }));
   });
 
   // -- two-factor sign-in ---------------------------------------------------------------------
@@ -4565,7 +4644,7 @@
     const alert = d.last_alert ? ` Last Telegram message ${d.last_alert.at}: ${d.last_alert.sent ? `${d.last_alert.lines} breaks sent` : d.last_alert.error || "not sent"}.` : "";
     $("#structure-status").textContent = `${d.describe} Read ${d.scanned_at || "not yet"}${d.busy ? " (reading now…)" : ""}.`
       + (d.watch ? "" : " Not reading by itself: tick \"Keep reading the list as candles close\" and save.")
-      + (d.alerts && d.watch ? (d.telegram ? " Telegram alerts are on." : " Telegram alerts are on, but no Telegram chat is linked in Settings → Alerts.") : " Telegram alerts are off.") + alert;
+      + (d.alerts && d.watch ? (d.telegram ? " Telegram alerts are on." : " Telegram alerts are on, but no Telegram chat is linked in Settings → Alerts and Telegram.") : " Telegram alerts are off.") + alert;
     $("#tool-updated").textContent = `${rows.length} of ${d.rows.length} shown`;
     const f = $("#form-structure");
     if (!f.dataset.filled) {
@@ -7858,11 +7937,12 @@
     bta.start.value = iso(month); bta.end.value = today; bta.end.max = today;
     $("#form-order").product.value = state.app.settings.product;
     $("#form-order").risk_pct.value = state.app.settings.risk_per_trade_pct;
-    fillSettings(); setMode("paper"); startSectors(); startCharts(); startSecurity(); startYourData(); startOptimiser(); startPairs(); startSignalTest(); startPriceAlerts(); startAiScan(); startOptionsBacktest(); startPrevdayBacktest(); startEmaRetestBacktest(); startFuturesBacktest(); startStructures(); startPortfolios(); startScreens(); startOptionChain(); startMarginCalc(); startAlgos(); startFnoAlgos(); startDeltaAlgos(); startDeltaBacktest(); startCryptoOptions(); startBuilder(); startScanner(); startGtt(); startMarketTools(); renderTheme(); startTicker(); applyMarkets();
+    fillSettings(); setMode("paper"); startSectors(); startCharts(); startSecurity(); startYourData(); startOptimiser(); startPairs(); startSignalTest(); startPriceAlerts(); startAiScan(); startOptionsBacktest(); startPrevdayBacktest(); startEmaRetestBacktest(); startFuturesBacktest(); startStructures(); startPortfolios(); startScreens(); startOptionChain(); startMarginCalc(); startAlgos(); startFnoAlgos(); startDeltaAlgos(); startDeltaBacktest(); startCryptoOptions(); startBuilder(); startScanner(); startGtt(); startMarketTools(); renderTheme(); startTicker(); state.ready = true; applyFeatures();
     syncSharedDates(); showBacktestPane($("#bt-what").value);
     if (state.app.hosted) { $("#logout").hidden = false; $("#logout-2").hidden = false; $("#logout").title = "Signed in as " + state.app.user; }
     const wanted = location.hash.slice(1);        // an app shortcut or a reload opens the same section
     if (wanted && $(`.tabs button[data-tab="${wanted}"]`) && !$(`.tabs button[data-tab="${wanted}"]`).hidden) selectTab(wanted);
+    else if (tabOff("markets")) selectTab(firstPage());
     if (state.app.llm_problem) showError("#analyze-error", new Error(state.app.llm_problem));
     setInterval(() => loadState().catch(() => {}), 30000);
   })();

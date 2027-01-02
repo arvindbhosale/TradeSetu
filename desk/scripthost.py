@@ -351,11 +351,11 @@ class ScriptHost:
                 self._notify(f"Script “{run['name']}” stopped with an error",
                              f"Exit code {code}. Open Automation → its log to see why.", "bad")
 
-    def stop_all(self) -> None:
+    def stop_all(self, why: str = "stopped (desk closing)") -> None:
         with self._lock:
             ids = list(self._running)
         for script_id in ids:
-            self.stop(script_id, quiet=True, why="stopped (desk closing)")
+            self.stop(script_id, quiet=True, why=why)
 
     def tick(self) -> None:
         """Start and stop scripts on their schedules. The algo engine calls this every few seconds."""

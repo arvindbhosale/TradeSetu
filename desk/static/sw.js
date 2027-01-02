@@ -2,8 +2,8 @@
 // TradeSetu service worker. It makes the desk installable and keeps the
 // interface files ready, and that is all: prices, orders and account data are
 // never cached, because a stale price or order status is worse than none.
-const CACHE = "desk-shell-v63";
-const SHELL = ["/static/app.css", "/static/strategy.css", "/static/strategy.js", "/static/strategy-result.js", "/static/app.js", "/static/theme.js", "/static/lightweight-charts.js",
+const CACHE = "desk-shell-v64";
+const SHELL = ["/static/app.css", "/static/strategy.css", "/static/settings.css", "/static/settings.js", "/static/strategy.js", "/static/strategy-result.js", "/static/app.js", "/static/theme.js", "/static/lightweight-charts.js",
   "/static/offline.html", "/static/icon-192.png", "/static/logo-mark.png", "/static/favicon.ico", "/static/algo-pnl.js"];
 
 self.addEventListener("install", (event) => {

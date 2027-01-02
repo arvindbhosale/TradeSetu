@@ -782,7 +782,7 @@ function openSettings() {
           h("option", { value: "touch", text: "the first tick past the level", selected: p.trigger_confirm === "touch" }),
           h("option", { value: "close1m", text: "a 1-minute close past the level", selected: p.trigger_confirm === "close1m" })))),
       h("div", { style: "margin-top:8px" }, check("sell_hotkeys", "Hotkeys for Sell CE / Sell PE (Alt+Shift+↑ / ↓)")),
-      h("p", { class: "hint", text: `Settings → orders a day (${S.view.orders_a_day}) also caps orders here; a split order counts each part.` })));
+      h("p", { class: "hint", text: `Settings → Trading rules → Orders a day (${S.view.orders_a_day}) also caps orders here; a split order counts each part.` })));
   dialog("Pro Scalper settings", [form], "Save", true).then(async (ok) => {
     if (!ok) return;
     const body = {};

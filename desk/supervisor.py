@@ -176,7 +176,7 @@ class Supervisor:
                         out.append(self.act("rule", "hold", kind, algo["id"], why))
         elif any(a["mode"] == "live" and a["enabled"] for _, a in active) and self._once("no-limit"):
             out.append(self.act("rule", "suggest", None, None, "Live algos are running with no daily loss limit. Set "
-                                "one in Settings → Risk: it turns the kill switch on by itself."))
+                                "one in Settings → Trading rules: it turns the kill switch on by itself."))
         for kind, algo in active:
             if kind == "stock" and cfg["loss_pct"] and algo["enabled"] and algo["position"] > 0 \
                     and not algo.get("exit_requested"):
@@ -238,7 +238,7 @@ class Supervisor:
     def review(self, background: bool = False) -> dict:
         """Ask the AI service once. In the background it returns at once; the answer lands in the log."""
         if not self.ask:
-            raise ValueError("No AI service is set up. Add one in Settings → AI.")
+            raise ValueError("No AI service is set up. Add one in Settings → AI service.")
         if problem := self.llm_problem():
             raise ValueError(problem)
         with self._lock:

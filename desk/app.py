@@ -164,19 +164,16 @@ def _quit_when_stdin_closes(server: uvicorn.Server) -> None:
 def _start_engines(app) -> None:
     """Start the clocks. After a restore only market data runs: whatever can trade, watch a position or read the
     Telegram bot waits until the user starts this desk, because the old one may still be doing it."""
-    trading = [app.state.algos, app.state.chain_recorder, app.state.scalper, app.state.overnight_buy,
-               app.state.price_alerts, app.state.telegram_control]
-
     def start_trading():
-        for engine in trading:
-            engine.start()
+        app.state.algos.start()                  # the clock: also carries the checks that are never switched off
+        app.state.features.begin("trading")      # the rest, except what is Off in Settings → Features
 
     app.state.start_trading = start_trading
     if hold():
         logging.getLogger(__name__).warning("Restored from a backup: on hold until started in Settings → Your data.")
     else:
         start_trading()
-    app.state.sectors.start()
+    app.state.features.begin("data")
     _start_indices(app)
 
 
@@ -188,17 +185,24 @@ def _start_indices(app) -> None:
     def loop():
         while True:
             try:
+                board, more = app.state.features.runs("board"), app.state.features.runs("tools")
+                if not board and not more:
+                    indices.refresh_lists()       # once a day: index members, which scans and backtests choose from
+                    time.sleep(60)
+                    continue
                 indices.tick()
                 wanted = {r["symbol"] for i in ("nifty50", "niftynext50", "niftybank", "niftyit", "niftyfinance", "niftyauto",
                                                 "niftypharma", "niftyfmcg", "niftymetal", "niftyrealty", "niftyenergy")
                           for r in indices.constituents(i)}
                 tools = app.state.tools
-                with contextlib.suppress(Exception):
-                    tools.tick()
+                if more:
+                    with contextlib.suppress(Exception):
+                        tools.tick()
                 broad = {r["symbol"] for r in indices.constituents("nifty500")} | wanted | set(app.state.sectors.symbols())
-                wanted |= set(tools.result_symbols(broad))        # stocks that reported, for Results Drift
-                with contextlib.suppress(Exception):
-                    app.state.financials.want_results(tools.drift_wants())   # their quarter's sales and profit
+                if more:
+                    wanted |= set(tools.result_symbols(broad))        # stocks that reported, for Results Drift
+                    with contextlib.suppress(Exception):
+                        app.state.financials.want_results(tools.drift_wants())   # their quarter's sales and profit
                 app.state.sectors.extra = sorted(wanted)
             except Exception:  # noqa: BLE001 - try again next round
                 logging.getLogger(__name__).exception("index refresh failed")

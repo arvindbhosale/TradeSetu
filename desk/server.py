@@ -99,6 +99,7 @@ from .deltaalgo import DeltaAlgos
 from .deltapaper import DeltaPaper
 from .disclaimer import Disclaimer
 from .emaretest import EmaRetestWatch
+from .features import SETTING_KEYS as FEATURE_KEYS, Features, connect as connect_features
 from .financials import Financials, peer_rows
 from .fno import BSE_INDICES, Derivatives, exchange_of
 from .fnoalgo import FnoAlgoEngine, arm_phrase as fno_arm_phrase
@@ -206,8 +207,11 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     algos = AlgoEngine(desk, fetch=fetch, library=library)
     peaks = OpenPeaks(desk, desk.ledger.path.parent / "open_peaks.json", now=desk._now)
     algos.extra_ticks.append(peaks.tick)
+    features = Features(settings, desk.notifier)         # Settings → Features: what runs and what does not
+    algos.extra_ticks.append(features.tick)
+    algos.gate, algos.runs = features.gate("stalgo"), lambda: features.runs("stalgo")
     scanner = Scanner(desk, fetch=fetch)
-    algos.extra_ticks.append(scanner.tick)
+    algos.extra_ticks.append(features.job("scanner", scanner.tick))
     sectors = Sectors(kite, fetch=fetch, settings=settings)
     derivatives = Derivatives(kite)
     desk.contract_lookup = derivatives.contract
@@ -221,7 +225,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     tools = MarketTools(sectors, indices, fundamentals, fetch=fetch, get_json=offline_json,
                         download=(lambda url: (_ for _ in ()).throw(OSError("offline"))) if fetch is not None else None,
                         results=financials.results, nse=financials.client)
-    ticker = Ticker(indices, lambda: settings.get("ticker_indices"))
+    ticker = Ticker(indices, lambda: settings.get("ticker_indices"),
+                    board_on=lambda: features.runs("board", "tools"))
     sectors.extra = []                      # filled from index lists so contributor prices stay warm
     first_oi: dict = {"day": None, "values": {}}
     algos.extra_ticks.append(derivatives.tick)
@@ -249,7 +254,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
 
     algos.extra_ticks.append(settle_paper_options)
     fno_algos = FnoAlgoEngine(desk, derivatives, fetch=fetch, library=library)
-    algos.extra_ticks.append(fno_algos.tick)
+    algos.extra_ticks.append(features.job("foalgo", fno_algos.tick))
+    fno_algos.gate = features.gate("foalgo")
     algo_pnl = AlgoPnl(desk.ledger.path.parent / "algo_pnl.db", now=desk._now)     # each algo trade's P&L by the minute
     fno_algos.pnl_log = algo_pnl
     algo_ratios = AlgoRatios(algo_pnl, desk.ledger, settings, now=desk._now)      # their Sharpe and Calmar, beside the backtest's
@@ -274,7 +280,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     algos.extra_live.append(fno_algos.live_names)
     delta_algos = DeltaAlgos(settings, library, notifier=desk.notifier, path=desk.ledger.path.parent / "delta_algos.json")
     delta_algos.pnl_log = algo_pnl
-    algos.extra_ticks.append(delta_algos.tick)
+    algos.extra_ticks.append(features.job("crypto", delta_algos.tick))
+    delta_algos.gate = features.gate("crypto")
     delta_feed = DeltaFeed(lambda: app.state.delta_public)       # Delta's real market, no key: charts, backtests
     algos.extra_ticks.append(desk.close_paper_mcx)
     chart_orders = ChartOrders(desk, desk.ledger.path.parent / "chart_orders.json", derivatives)
@@ -285,6 +292,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     stream = KiteStream(kite)
     desk.live_price = stream.price
     scalper = Scalper(desk, derivatives, stream, path=desk.ledger.path.parent / "scalper.json")
+    scalper.gate = features.gate("scalper")
     desk.algo_claims = lambda instrument, source, mode: (fno_algos.claimed(instrument, source, mode)
                                                          + scalper.claimed(instrument, source, mode))
     index_contract = desk.contract_lookup
@@ -303,7 +311,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         return data.bars_for("^NSEI", "5m", start, end, fetch=fetch)
 
     prevday_watch = PrevDayWatch(scalper, nifty_5m, path=desk.ledger.path.parent / "prevday.json")
-    algos.extra_ticks.append(prevday_watch.tick)
+    algos.extra_ticks.append(features.job("scalper", prevday_watch.tick))
 
     def index_candles(instrument: str, interval: str, start: str, end: str):
         """Index candles for EMA Retest: Kite first (today's included), else Yahoo."""
@@ -319,9 +327,9 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         return data.bars_for(YAHOO_SPOT[name], interval, start, end, fetch=fetch)
 
     emaretest_watch = EmaRetestWatch(scalper, index_candles, path=desk.ledger.path.parent / "emaretest.json")
-    algos.extra_ticks.append(emaretest_watch.tick)
+    algos.extra_ticks.append(features.job("scalper", emaretest_watch.tick))
     rules_watch = RulesWatch(scalper, index_candles, library, path=desk.ledger.path.parent / "rulewatch.json")
-    algos.extra_ticks.append(rules_watch.tick)
+    algos.extra_ticks.append(features.job("scalper", rules_watch.tick))
 
     def vix_closes():
         """India VIX daily closes (date, close), oldest first: Kite first, else Yahoo."""
@@ -336,18 +344,19 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         return [(stamp.date(), float(close)) for stamp, close in frame["Close"].dropna().items()]
 
     overnight_buy = OvernightBuy(scalper, vix_closes, path=desk.ledger.path.parent / "overnightbuy.json")
+    overnight_buy.gate = features.gate("overnight")
     desk.algo_claims = lambda instrument, source, mode: (fno_algos.claimed(instrument, source, mode)
                                                          + scalper.claimed(instrument, source, mode)
                                                          + overnight_buy.claimed(instrument, source, mode))
     # Order flow (estimate): records the futures in its list from the stream while the market is open.
     order_flow = OrderFlow(stream, derivatives, desk.ledger.path.parent / "orderflow")
-    algos.extra_ticks.append(order_flow.tick)
+    algos.extra_ticks.append(features.job("oflow", order_flow.tick))
     # Index stocks flow: records every Nifty 50 / Sensex stock, the index and its future while the market is open.
     index_weights = Weights(desk.ledger.path.parent / "indexflow" / "weights.json",
                             nse=financials.client if fetch is None else None,
                             bse_members=lambda: [r["symbol"] for r in indices.constituents("bsesensex")])
     index_flow = IndexFlow(stream, index_weights, order_flow.contract, desk.ledger.path.parent / "indexflow")
-    algos.extra_ticks.append(index_flow.tick)
+    algos.extra_ticks.append(features.job("iflow", index_flow.tick))
 
     def supervisor_ask(prompt: str) -> str:
         from tradingagents.llm_clients import create_tier_client
@@ -360,7 +369,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         return str(content)
 
     supervisor = Supervisor(desk, algos, fno_algos, ask=supervisor_ask, llm_problem=lambda: llm_ready())
-    algos.extra_ticks.append(supervisor.tick)
+    algos.extra_ticks.append(features.job("sup", supervisor.tick))
     hosted = auth is not None
     passkeys = Passkeys(home() / "passkeys.json", auth.username) if hosted else None
     remembered = RememberedDevices(home() / "remembered-devices.json", auth._hash,
@@ -381,7 +390,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                                        login_link=lambda: (public_base() + "/broker/login") if public_base() else "",
                                        is_trading_day=reminder.is_trading_day)
     telegram_link.busy = telegram_control.polling
-    algos.extra_ticks.append(telegram_control.tick)
+    algos.extra_ticks.append(features.job("tg", telegram_control.tick))
 
     def order_revenue(symbol: str) -> float | None:
         """Yearly revenue in ₹ crore when the desk has it (fetched in the background otherwise)."""
@@ -410,9 +419,9 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                            ask=order_ask, llm_problem=lambda: (llm_ready() or (None if settings.get("order_scan_ai")
                                                                                else "AI reading is off")),
                            revenue=order_revenue, is_trading_day=reminder.is_trading_day)
-    algos.extra_ticks.append(order_wins.tick)
+    algos.extra_ticks.append(features.job("wins", order_wins.tick))
     structure_watch = StructureWatch(kite, desk.notifier, fetch=fetch, is_trading_day=reminder.is_trading_day)
-    algos.extra_ticks.append(structure_watch.tick)
+    algos.extra_ticks.append(features.job("struct", structure_watch.tick))
     local_hosts = ("127.0.0.1", "localhost", "::1", "testserver")
     allowed = {h.strip().lower() for h in (allowed_hosts or []) if h.strip()}
 
@@ -443,18 +452,29 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     app.state.telegram_control = telegram_control
     # Orders from outside (API keys, webhooks, Python scripts) and approval before they go: desk/automation.py.
     automation = Automation(desk, home())
-    automation.on_waiting.append(lambda item, text: telegram_control.ask_approval(
+    automation.on_waiting.append(lambda item, text: features.runs("tg") and telegram_control.ask_approval(
         text, item["id"], 60 * int(automation.cfg["approval_minutes"]),
         lambda approve: automation.decide(item["id"], approve, by="Telegram")))
     app.state.self_url = ""                  # set by desk.app once it knows its port; scripts call back on it
     script_host = ScriptHost(home() / "scripts", automation, base_url=lambda: app.state.self_url,
                              allowed=not hosted or os.environ.get("DESK_ALLOW_SCRIPTS", "").strip() == "1",
                              now=desk._now, notify=lambda title, body, level: desk.notifier.notify(title, body, level))
-    algos.extra_ticks.append(script_host.tick)
+    algos.extra_ticks.append(features.job("auto", script_host.tick))
     app.state.automation, app.state.script_host = automation, script_host
     app.state.order_wins = order_wins
     app.state.stream, app.state.scalper = stream, scalper
     app.state.overnight_buy = overnight_buy
+    app.state.features = features
+    connect_features(features, algos=algos, fno_algos=fno_algos, delta_algos=delta_algos, scanner=scanner, scalper=scalper,
+                     overnight_buy=overnight_buy, chart_orders=chart_orders, order_flow=order_flow, index_flow=index_flow,
+                     script_host=script_host, automation=automation,
+                     books={"crypto": lambda: [app.state.cpaper, app.state.dpaper, app.state.dopaper],
+                            "cur": lambda: [app.state.fxpaper]})
+    features.engine("rec", chain_recorder, "trading")
+    features.engine("scalper", scalper, "trading")
+    features.engine("overnight", overnight_buy, "trading")
+    features.engine("tg", telegram_control, "trading")
+    features.engine(("board", "tools"), sectors, "data")
     app.state.structure_watch = structure_watch
 
     def _secure(request: Request) -> bool:
@@ -501,6 +521,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                     return JSONResponse({"error": "Missing or unknown API key (send it as the X-API-Key header)."},
                                         status_code=401)
                 request.state.api_caller = caller
+            if off := features.refuse_request(request.method, path):
+                return JSONResponse({"error": off, "feature_off": True}, status_code=409)
             response = await call_next(request)
             response.headers["Cache-Control"] = "no-store"
             response.headers["X-Content-Type-Options"] = "nosniff"
@@ -544,6 +566,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                 return JSONResponse({"error": "missing or wrong session token"}, status_code=401)
         if held["on"] and not allowed_on_hold(request.method, path):
             return JSONResponse({"error": backup_module.ON_HOLD, "on_hold": True}, status_code=423)
+        if path.startswith("/api/") and (off := features.refuse_request(request.method, path)):
+            return JSONResponse({"error": off, "feature_off": True}, status_code=409)
         started = time.monotonic()
         response = await call_next(request)
         took = time.monotonic() - started
@@ -721,7 +745,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                 _set_device_cookie(response, request, remembered.add(agent, client))
                 desk.notifier.notify("Keep me signed in turned on",
                                      f"{device_name(agent)} from {client} stays signed in for {REMEMBER_DAYS} days. "
-                                     f"Remove it in Settings → Signed-in devices if that was not you.", "info")
+                                     f"Remove it in Settings → Sign-in and devices if that was not you.", "info")
             return response
 
         @app.post("/api/passkey/options")
@@ -922,6 +946,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
             "trend_methods": __import__("desk.trend", fromlist=["METHODS"]).METHODS,
             "fundamental_labels": FUNDAMENTAL_LABELS, "optimise_objectives": OBJECTIVES,
             "structures": _structures(), "screens": _screens(), "portfolios": _portfolios(),
+            "features": features.summary(),
             "strategies": [s.describe() for s in library.all()],
             "indicators": indicators.describe(), "candle_patterns": _candle_patterns(), "rule_ops": RULE_OPS, "rule_time_ops": RULE_TIME_OPS,
             "rule_pa_ops": custom_module.PA_OPS, "rule_when": custom_module.WHEN, "rule_timeframes": custom_module.TIMEFRAMES,
@@ -933,6 +958,8 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
     @app.put("/api/settings")
     def put_settings(payload: dict):
         changes = body_of(payload)
+        if any(key in changes for key in FEATURE_KEYS):
+            raise ValueError("Features are switched in Settings → Features (/api/features).")
         if changes.get("crypto_enabled") is False and settings.get("crypto_enabled"):
             busy = [a["name"] for a in app.state.delta_algos.list() if a["enabled"] or a["position"]]
             if busy:
@@ -944,6 +971,17 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         if isinstance(kite, Switch):
             kite.use(settings.get("broker"))      # a different broker: the old connection closes
         return {"settings": updated, "llm_problem": llm_ready()}
+
+    @app.get("/api/features")
+    def features_view():
+        return features.view()
+
+    @app.put("/api/features")
+    def features_change(payload: dict):
+        """Switch features: {"changes": {id: true|false}, "when_closed": bool}. One that holds a position or has an
+        order waiting is left as it is and comes back in ``blocked``, unless ``when_closed``."""
+        body = body_of(payload)
+        return features.change(body.get("changes"), body.get("when_closed") is True)
 
     @app.post("/api/llm/test")
     def llm_test():
@@ -1688,9 +1726,9 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         if not settings.get("charts_enabled"):
             raise ValueError("Charts are switched off in Settings.")
         if venue in ("crypto", "delta") and not settings.get("crypto_enabled"):
-            raise ValueError("Crypto is switched off in Settings → Markets you trade.")
+            raise ValueError("Crypto is switched off in Settings → Features.")
         if venue == "forex" and not settings.get("currency_enabled"):
-            raise ValueError("Currencies are switched off in Settings → Markets you trade.")
+            raise ValueError("Currencies are switched off in Settings → Features.")
         if venue == "crypto":
             out = app.state.crypto.candles(symbol, tf)
             return {**out, "market": "crypto", "tf": tf, "session": {"open": True, "note": "Crypto trades all day, every day."}}
@@ -2022,6 +2060,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
 
     from .pricealerts import CONDITIONS as ALERT_CONDITIONS, MARKETS as ALERT_MARKETS, PriceAlerts
     app.state.price_alerts = PriceAlerts(home() / "price_alerts.json", desk.notifier.notify, _india_prices, _crypto_prices)
+    features.engine("alerts", app.state.price_alerts, "trading")
 
     @app.get("/api/price-alerts")
     def price_alerts_list():

@@ -254,7 +254,7 @@ def _option_product(client: DeltaClient, symbol: str) -> dict:
 def preview(client: DeltaClient, raw: dict, rate: float) -> dict:
     """A real option order before it is sent: contracts, the price it will be sent at, premium, fee, the phrase."""
     if not client.has_keys:
-        raise OptionError("Add your Delta API key in Settings → Delta Exchange India first.")
+        raise OptionError("Add your Delta API key in Settings → Broker first.")
     side = str(raw.get("side", "")).lower()
     if side not in ("buy", "sell"):
         raise OptionError("Choose Buy or Sell.")

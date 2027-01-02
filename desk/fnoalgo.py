@@ -216,6 +216,7 @@ class FnoAlgoEngine(LegAdjust):
         self._algos: dict[str, dict] = {}
         self._price_error: str | None = None
         self._retry_at: dict[str, datetime] = {}
+        self.gate = lambda: None                # Settings → Features: why nothing new may be opened now, or None
         self.pnl_log = None                     # algopnl.AlgoPnl, set by the server: each trade's P&L by the minute
         with contextlib.suppress(OSError, json.JSONDecodeError):
             stored = json.loads(self.path.read_text(encoding="utf-8"))
@@ -706,6 +707,8 @@ class FnoAlgoEngine(LegAdjust):
     def set_enabled(self, algo_id: str, enabled: bool, phrase: str = "", force: bool = False) -> dict:
         with self._lock:
             algo = self.get(algo_id)
+            if enabled and self.gate():
+                raise AlgoError(self.gate())
             algo.update(armed=None, again=None)              # an entry that was waiting is not carried over a stop
             self._drop_adjust(algo)
             if enabled:
@@ -1456,7 +1459,7 @@ class FnoAlgoEngine(LegAdjust):
             return "Running: done for today", True
         if self.desk.settings.get("kill_switch"):
             return "Blocked: kill switch is on", False
-        if algo.get("hold_until") and today <= algo["hold_until"]:
+        if self.gate() or (algo.get("hold_until") and today <= algo["hold_until"]):
             return "Running: new entries held", True
         if again:
             return self._enter_again(algo, again, now)
@@ -1605,7 +1608,7 @@ class FnoAlgoEngine(LegAdjust):
         if self._metal(algo) or not cfg.get("enforce_trade_window"):
             return None
         if algo.get("own_levels"):
-            return (f"Note: Settings → Trade window ({cfg['trade_start']}-{cfg['trade_end']}) is enforced, so signals "
+            return (f"Note: Trade window ({cfg['trade_start']}-{cfg['trade_end']}) is enforced (Settings → Trading rules), so signals "
                     f"outside it are missed, while the backtest takes every one. Turn it off, or widen it to "
                     f"09:15-15:29, to match the backtest.")
         times = [algo["entry_time"]] if overnight(algo) or algo.get("schedule") == "positional" else []
@@ -1613,7 +1616,7 @@ class FnoAlgoEngine(LegAdjust):
         outside = sorted({t for t in times if not cfg["trade_start"] <= t < cfg["trade_end"]})
         if not outside:
             return None
-        return (f"Note: Settings → Trade window ({cfg['trade_start']}-{cfg['trade_end']}) is enforced, so no entry is "
+        return (f"Note: Trade window ({cfg['trade_start']}-{cfg['trade_end']}) is enforced (Settings → Trading rules), so no entry is "
                 f"made at {', '.join(outside)}. Widen the window, turn it off, or choose an entry time inside it.")
 
     @staticmethod
@@ -2599,7 +2602,7 @@ class FnoAlgoEngine(LegAdjust):
             return "a leg is closing, stopped or entering again"
         if self.desk.settings.get("kill_switch"):
             return "the kill switch is on"
-        if algo.get("hold_until") and now.strftime("%Y-%m-%d") <= algo["hold_until"]:
+        if self.gate() or (algo.get("hold_until") and now.strftime("%Y-%m-%d") <= algo["hold_until"]):
             return "new entries are held"
         if self.desk.flattening(algo["mode"], now.strftime("%Y-%m-%d")):
             return "the daily loss limit was hit"

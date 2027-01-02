@@ -26,7 +26,7 @@ const LW = /** @type {any} */ (window).LightweightCharts;
 const STORE = "desk-chartdesk";
 const TYPES = { candles: "Candles", ha: "Heikin Ashi", line: "Line", area: "Area" };
 const VENUES = { crypto: "Crypto", delta: "Delta India", forex: "Currencies & gold", india: "NSE / BSE", imported: "Imported" };
-/** Settings → Markets you trade: a market switched off is not offered (the desk sends this with the catalog). */
+/** Settings → Features: a market switched off is not offered (the desk sends this with the catalog). */
 let markets = { crypto: true, currency: true };
 /** @param {{crypto?: boolean, currency?: boolean}|null|undefined} m */
 export function setMarkets(m) { if (m) markets = { crypto: m.crypto !== false, currency: m.currency !== false }; }

@@ -4,7 +4,7 @@ presets, P&L alerts and an end-of-day summary.
 The same bot that sends the alerts reads its messages here (Telegram's ``getUpdates``; no webhook, so nothing on
 the desk has to be reachable from the internet). The rules that keep it safe:
 
-* Only the linked chat (Settings → Alerts → Chat id) is answered, and only a private chat. Anyone else who writes
+* Only the linked chat (Settings → Alerts and Telegram → Chat id) is answered, and only a private chat. Anyone else who writes
   to the bot is ignored, and you get an alert that someone tried.
 * Every order needs two taps: the button, then "Yes" on a confirmation that says exactly what will be sent. The
   confirmation is a one-time code held in memory for 60 seconds: a second tap, a repeated delivery from Telegram
@@ -393,6 +393,7 @@ class TelegramControl(BuyBuilder):
             except Exception:  # noqa: BLE001 - the loop must keep running
                 logger.exception("telegram control failed")
                 self._stop.wait(10)
+        self.status["running"] = False
 
     def poll(self, timeout: int = 0) -> int:
         """Read new messages once (``timeout`` seconds of long polling) and answer them. Returns how many."""
@@ -402,6 +403,8 @@ class TelegramControl(BuyBuilder):
             self._menu_sent = True
         updates = self.api("getUpdates", {"offset": self.runtime["offset"] or None, "timeout": timeout,
                                           "allowed_updates": ["message", "callback_query"]}, timeout=timeout + 15) or []
+        if self._stop.is_set():
+            return 0                             # switched off while waiting: nothing is read or acted on
         self.status["running"] = True
         for update in updates:
             # Mark it read before acting on it: a crash part-way never makes Telegram hand it over again.
@@ -435,7 +438,7 @@ class TelegramControl(BuyBuilder):
         chat, sender = message.get("chat") or {}, message.get("from") or {}
         text = str(message.get("text") or "").strip()
         if text.startswith("/start desk") and self.link is not None and self.link.offer(message):
-            return                                   # Settings → Link my Telegram
+            return                                   # Settings → Alerts and Telegram → Link my Telegram
         if not self._allowed(chat, sender):
             if chat.get("id") is not None:
                 self._stranger(chat, sender)
@@ -517,7 +520,7 @@ class TelegramControl(BuyBuilder):
 
     def _pin(self, text: str) -> None:
         if not self.cfg["pin_hash"]:
-            self.send("No PIN is set (Settings → Telegram control), so there is nothing to unlock.")
+            self.send("No PIN is set (Settings → Alerts and Telegram), so there is nothing to unlock.")
             return
         now = self._wall()
         with self._lock:
@@ -553,7 +556,7 @@ class TelegramControl(BuyBuilder):
             self._save()
         self._resume = None
         self.send("🔒 Locked. Send your PIN to unlock." if self.cfg["pin_hash"] else
-                  "No PIN is set. Set one in Settings → Telegram control to lock orders.")
+                  "No PIN is set. Set one in Settings → Alerts and Telegram to lock orders.")
 
     # -- what the account holds -------------------------------------------------------------------------------------
     @property
@@ -1214,7 +1217,7 @@ class TelegramControl(BuyBuilder):
     def cmd_presets(self) -> None:
         presets = self.cfg["presets"]
         if not presets:
-            self.send("No presets yet. Save them in the app: Settings → Telegram control → Order presets.")
+            self.send("No presets yet. Save them in the app: Settings → Alerts and Telegram → Order presets.")
             return
         buttons = [[self._button(f"{p['name']} · {p['lots']} lot{'s' if p['lots'] > 1 else ''}",
                                  {"kind": "preset", "preset": p["id"], "mode": self.mode})] for p in presets]

@@ -13,7 +13,7 @@ clock, paper or live.
   the mark price and closes the position itself if Delta's bracket could not be placed. Paper checks the mark price.
 - **Daily loss limit** (₹, per algo, the IST calendar day): once the day's booked loss reaches it, the algo closes its
   position and takes no new trade until midnight.
-- **Live safety.** Live needs Settings → Live orders on, the Delta key, and the typed arming phrase. Delta nets every
+- **Live safety.** Live needs Settings → Trading rules → Allow live orders on, the Delta key, and the typed arming phrase. Delta nets every
   position in a contract, so only one live algo may trade a contract, and nothing else should trade it by hand: the
   algo compares its position with Delta's on every check, and stops if they differ.
 
@@ -79,6 +79,7 @@ class DeltaAlgos:
         self.settings, self.library, self.notifier = settings, library, notifier
         self.path = path or home() / "delta_algos.json"
         self._now = now
+        self.gate = lambda: None                # Settings → Features: why nothing new may be opened now, or None
         self.pnl_log = None                    # algopnl.AlgoPnl, set by the server: each algo's P&L by the day
         self._mark: dict[str, tuple] = {}      # the last price read for an algo, its contract's size, the option priced
         self._factory = client_factory or (lambda cfg: DeltaClient(cfg.get("api_key", ""), cfg.get("api_secret", ""),
@@ -258,6 +259,8 @@ class DeltaAlgos:
     def set_enabled(self, algo_id: str, enabled: bool, phrase: str = "") -> dict:
         with self._lock:
             algo = self.get(algo_id)
+            if enabled and self.gate():
+                raise DeltaAlgoError(self.gate())
             if enabled and algo["mode"] == "live":
                 if " ".join(str(phrase).upper().split()) != arm_phrase(algo["name"]):
                     raise DeltaAlgoError(f'Type "{arm_phrase(algo["name"])}" to let this algo place live orders.')
@@ -437,6 +440,9 @@ class DeltaAlgos:
             if not fresh:
                 if first:
                     self._log(algo, f"{bar}: the strategy already says {_word(want)}. Waiting for a new signal.")
+                return self._running(algo)
+            if self.gate():
+                self._log(algo, f"{bar}: {_word(want)} signal not taken: Crypto is being switched off in Settings.")
                 return self._running(algo)
             if self.settings.get("kill_switch"):
                 self._log(algo, f"{bar}: {_word(want)} signal not taken: the kill switch is on.")

@@ -48,7 +48,7 @@ def preview(client: DeltaClient, algos: list[dict], raw: dict, rate: float) -> d
     if side not in ("buy", "sell"):
         raise DeltaTradeError("Choose Buy or Sell.")
     if not client.has_keys:
-        raise DeltaTradeError("Add your Delta API key in Settings → Delta Exchange India first.")
+        raise DeltaTradeError("Add your Delta API key in Settings → Broker first.")
     owner = _owner(algos, symbol)
     if owner:
         raise DeltaTradeError(f"The live crypto algo \"{owner}\" trades {symbol}. Delta keeps one position a contract, "

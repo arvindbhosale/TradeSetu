@@ -89,6 +89,11 @@ The screenshots use sample data, not real prices.
 
 ---
 
+## What's new (1 January 2027)
+
+- **New Settings page**: nine short sections in a list on the left (on a phone, one list, then one section at a time). Each section shows how it stands now. A change is saved at once; only **Broker** and **AI service** have a **Save** button. See [Settings](#3-settings).
+- **Switch off what you do not use** (Settings → **Features**): 25 features, each with its own switch, and one-tap picks for **Options only** and **Shares only**. Off hides its pages and stops its work in the background. See [Features](#features-switch-off-what-you-do-not-use).
+
 ## What's new (31 December 2026)
 
 - **EMA swing with trailing stoploss**: a built-in strategy for index futures on 15-minute candles, with its own stoploss, target and trailing stoploss, held overnight. In Backtest and, in paper mode, as an algo. See [EMA swing with trailing stoploss](#ema-swing-with-trailing-stoploss-index-futures).
@@ -266,7 +271,7 @@ The badge on its left says where the values come from:
 | **Market closed** | The last values of the day, checked every 5 minutes. |
 | **Offline · connect your broker** | No broker is connected. The values (grey) are the last daily closes; INDIA VIX shows a dash. |
 
-Choose which indices it shows, or switch it off, in Settings under **Index strip**. Newly ticked indices go at the end. All the strip's values come in one quote call, made by the desk however many pages are open.
+Choose which indices it shows, or switch it off, in **Settings → Display**. Newly ticked indices go at the end. All the strip's values come in one quote call, made by the desk however many pages are open.
 
 ### Install it as an app
 
@@ -274,11 +279,11 @@ TradeSetu can be installed on a phone, tablet or computer. It then opens from th
 
 | Device | How |
 |---|---|
-| **Android (Chrome)** | Open the desk, then **Settings → Install as an app**, or the browser menu → *Install app*. |
+| **Android (Chrome)** | Open the desk, then **Settings → Display → Install as an app**, or the browser menu → *Install app*. |
 | **iPhone / iPad (Safari)** | Share button → **Add to Home Screen**. |
 | **Windows, Mac, Linux (Chrome or Edge)** | **Install app** at the foot of the left menu, or the install icon in the address bar. |
 
-On a phone the menu moves to a bar along the bottom; swipe it sideways to reach every section. The theme switch, manual and sign-out are at the top of **Settings**.
+On a phone the menu moves to a bar along the bottom; swipe it sideways to reach every section. The theme switch and manual are in **Settings → Display**, sign-out in **Settings → Sign-in and devices**.
 
 ![The desk on a phone](img/18-phone.png)
 
@@ -625,7 +630,7 @@ How it behaves:
 - **Indian prices come from your broker only**, and only while that market is open (NSE/BSE 09:15–15:30, MCX in its own hours). The broker must be connected and logged in. A delayed free price is never used, because it would fire late or on yesterday's close.
 - **Crypto** is checked all day, every day, from the exchange's public prices.
 - Prices are checked every 15 seconds while TradeSetu is running. On the desktop app that means the app must be open; on a server it runs all the time.
-- The message goes to the **Alerts** list below and, when set up, to **Telegram** (Settings → Alerts to your phone).
+- The message goes to the **Alerts** list below and, when set up, to **Telegram** (Settings → Alerts and Telegram).
 
 ### Learn from your trades
 
@@ -696,9 +701,32 @@ The statement ignores surcharge, the basic exemption, rebates, grandfathering (s
 
 ![Settings](img/04-settings.png)
 
-Press **Save settings** after any change.
+Choose a section on the left. On a phone, press a section in the list, and **‹ All settings** to go back. A change is saved as soon as you make it ("Saved" shows at the top right). **Broker**, **AI service** and **Control from Telegram** have their own **Save** button, because their boxes belong together.
 
-### AI model
+| Section | What is in it |
+|---|---|
+| **Features** | Switch off what you do not use |
+| **Broker** | Your broker, its keys, Delta Exchange India |
+| **Trading rules** | Live orders, kill switch, order limits, risk on each trade, trade hours, MCX rules |
+| **Alerts and Telegram** | Telegram link, alerts, login reminder, Control from Telegram |
+| **AI service** | The AI company, its key and models |
+| **Display** | Theme, install, index strip, chart prices |
+| **Sign-in and devices** | Two-step sign-in, passkeys, devices, Sign out |
+| **Your data** | Download everything, restore, broker calls |
+| **Holidays** | NSE and MCX closed days |
+
+### Features: switch off what you do not use
+
+Every feature is On until you switch it off. **Off** hides its pages and choices, and its background work stops: no checks, no recording, no price stream of its own. Nothing is deleted, and On brings everything back.
+
+- **What do you trade?** **Options only** and **Shares only** set all the switches in one tap; change any of them afterwards. **Everything** switches all of them on.
+- **Always on, no switch**: Trade, P&L, reading your live fills, stoplosses (chart orders and paper GTTs too), the daily loss limit and the kill switch.
+- **A feature in use is not cut off.** If it holds a position or has an order out, the desk lists what it holds and asks. **Turn off after these close** takes no new trades from that moment, keeps watching the stoploss and target of what is open, and switches the feature off when it is closed. Paper and live alike.
+- **Running algos with no position are stopped, waiting price triggers and orders cancelled** when you switch their feature off. Switching it on later does not start them again: you start them yourself.
+- **What Off costs.** *Save option prices*, *Order flow* and *Index stocks flow* record while the market is open; the time they are Off cannot be filled in later. *Price alerts* you set are kept but not checked. Telegram **presets** need *Pro Scalper*. With *Crypto* off, positions you opened by hand at Delta stay at Delta with their stoploss there; the desk does not show them.
+- It saves little processor time (everything together uses well under 1% of one core when idle). What you gain is a shorter menu, fewer requests to your broker and less disk use.
+
+### AI service
 
 Needed only for the **AI Analyze** section and AI backtests. Charts, strategies, backtests, the scanner and algos do not use it.
 
@@ -712,7 +740,7 @@ To use a free service:
 2. The provider and model names fill in. The hint tells you where to get the key.
 3. Paste the key in **API key** and save.
 
-For any other service with an OpenAI-compatible API (FreeLLM and similar): choose *Any OpenAI-compatible service*, put its base address in **Endpoint URL** (it usually ends in `/v1`), put its model name in both model boxes, and paste its key.
+For any other service with an OpenAI-compatible API (FreeLLM and similar): choose *Any OpenAI-compatible service*, put its base address in **Service address (endpoint URL)**, under *Analysts, rounds and address* (it usually ends in `/v1`), put its model name in both model boxes, and paste its key.
 
 After saving, press **Test AI connection**. The desk sends one small request to each model and shows the answer or the exact reason it failed (wrong address, rejected key, unknown model name, rate limit). Fix what it reports before running an analysis.
 
@@ -724,11 +752,11 @@ Free tiers limit how many requests you may make. One analysis makes dozens of re
 
 | Setting | What it does |
 |---|---|
-| **Max order value** | No single buy may be worth more than this. |
-| **Max orders a day** | No more buys than this in a day. |
-| **Buy size, % of capital** | How much a suggested or scanner order uses. |
-| **Max per stock, %** | Ceiling on one holding. |
-| **Limit buffer %** | How far from the last price a limit order is placed so it fills (0.3% by default). |
+| **Biggest order** | No single buy may be worth more than this. |
+| **Orders a day** | No more buys than this in a day. |
+| **Buy size** (under *Buy size, capital and order type*) | How much a suggested or scanner order uses. |
+| **Most in one share** | Ceiling on one holding. |
+| **Limit price distance** | How far from the last price a limit order is placed so it fills (0.3% by default). |
 | **Paper capital** | Starting money of the paper account. |
 
 The size and count limits apply to buys only. A sell is never blocked by them, so you can always exit.
@@ -737,16 +765,16 @@ The size and count limits apply to buys only. A sell is never blocked by them, s
 
 | Setting | What it does |
 |---|---|
-| **Capital for risk** | The capital the risk % is a share of. 0 uses the paper capital. Set it to your real trading capital before trading live. |
-| **Risk a trade, %** | What **Work out quantity** on the order ticket risks: 1% by default, at most 10%. |
-| **Refuse above, %** | A manual order whose stoploss would lose more than this share of capital is refused (2% by default; 0 turns the check off). |
-| **Refuse a manual share buy without a stoploss** | Off by default. On, a buy of shares from the ticket needs a stoploss price. |
+| **Capital these are a share of** | The capital the risk % is a share of. 0 uses the paper capital. Set it to your real trading capital before trading live. |
+| **Risk a trade** | What **Work out quantity** on the order ticket risks: 1% by default, at most 10%. |
+| **Refuse an order risking more than** | A manual order whose stoploss would lose more than this share of capital is refused (2% by default; 0 turns the check off). |
+| **Refuse a share buy without a stoploss** | Off by default. On, a buy of shares from the ticket needs a stoploss price. |
 
 The loss counted is the fall from the entry to the stoploss times the quantity, plus the charges of buying and selling. A price that gaps through the stoploss (news overnight, a circuit) fills worse, so the real loss can be larger. Algos follow their own exit rules and are not checked against this limit.
 
 ### Daily loss limit
 
-**Daily loss limit (₹)**, in Risk limits. When today's loss on an account reaches it:
+**Stop for the day at a loss of**, in Settings → Trading rules. When today's loss on an account reaches it:
 
 1. The kill switch turns on by itself: no new buys, by you or any algo.
 2. Intraday algos on that account sell what they hold (stock MIS and F&O MIS).
@@ -760,33 +788,32 @@ Pro Scalper has its own **Daily loss limit (₹)** as well, in Pro Scalper → S
 
 | Setting | Default | Meaning |
 |---|---|---|
-| **Start buying at** | 09:30 | No new buy before this. |
-| **Stop buying at** | 15:00 | No new buy from this time. |
-| **Square off intraday at** | 15:00 | Intraday algos sell whatever they hold at this time. |
-| **Take new buys only inside this window** | on | Untick to allow orders at any time, including after-market orders. |
+| **Start buying** | 09:30 | No new buy before this. |
+| **Stop buying** | 15:00 | No new buy from this time. |
+| **Close intraday positions** | 15:00 | Intraday algos sell whatever they hold at this time. |
+| **Buy only inside these hours** | on | Switch off to allow orders at any time, including after-market orders. |
 
 Selling is allowed whenever the market is open.
 
 ### Safety switches
 
-- **Kill switch**: blocks every new buy and buy GTT, paper and live, manual and automatic. Selling stays allowed, so you and your algos can always exit. Use it when something looks wrong.
-- **Allow live orders with real money**: off by default. Nothing reaches Zerodha until this is ticked.
-- **Show the Charts tab**: untick to hide charts.
-- **If Kite cannot serve a chart, fall back to delayed Yahoo data**: off by default. With it off, charts come from Kite only.
+- **Block every new order** (the kill switch): blocks every new buy and buy GTT, paper and live, manual and automatic. Selling stays allowed, so you and your algos can always exit. Use it when something looks wrong.
+- **Allow live orders**: off by default. No live order reaches your broker until this is on.
+- **Use delayed Yahoo prices if the broker has none** (Settings → Display): off by default. With it off, charts come from Kite only.
 
 ### Alerts to your phone (Telegram)
 
-![Alerts and holidays in Settings](img/22-alerts-holidays.png)
+![Alerts and Telegram in Settings](img/22-alerts-holidays.png)
 
 1. In Telegram, open a chat with **@BotFather**, send `/newbot`, follow the two questions, and copy the token it gives you.
 2. Open your new bot's chat and press **Start** (a bot cannot message you until you do).
 3. Open a chat with **@userinfobot**; it replies with your numeric id. That is your chat id.
-4. In Settings paste the **Bot token** and **Chat id**, tick **Send alerts to Telegram**, and Save.
+4. In Settings paste the **Bot token** and **Chat id**, and switch on **Send alerts to Telegram**.
 5. Press **Send a test alert**. A message should arrive within seconds; if not, the reason is shown.
 
 The same alerts always appear on the Journal & alerts page, with or without Telegram.
 
-Instead of steps 3 and the chat id: save the bot token, press **Link my Telegram**, and press **Start** in the bot chat that opens. The chat id fills in by itself and the bot confirms.
+Instead of steps 3 and the chat id: paste the bot token, press **Link my Telegram**, and press **Start** in the bot chat that opens. The chat id fills in by itself and the bot confirms.
 
 **Morning Kite login reminder.** Kite logins end at 6 AM each day. At 08:30 IST (change the time under the box) on NSE trading days, if the desk is not logged in to Kite yet, the bot sends "Log in to Kite for today" with a link. The link opens the Kite login for your desk (sign in to the desk first if it asks). No message on weekends, on holidays in your list below or on NSE's own holiday list, or when you have already logged in. It uses the same bot and chat, even with **Send alerts** off. The desk must be running at that time: a server always is; the desktop app must be open. Every person who runs their own desk links their own Telegram and gets their own reminder.
 
@@ -794,7 +821,7 @@ Instead of steps 3 and the chat id: save the bot token, press **Link my Telegram
 
 ![Control from Telegram in Settings](img/tg-control-settings.png)
 
-The same bot can close positions, show P&L and place your saved orders. Turn it on under **Settings → Control from Telegram**, pick the **Account** (Paper or Live) the bot works on, and Save. Then press **Send the menu to my Telegram**: four buttons appear under the chat box.
+The same bot can close positions, show P&L and place your saved orders. Turn it on under **Settings → Alerts and Telegram**, under **Control from Telegram**, pick the **Account** (Paper or Live) the bot works on, and Save. Then press **Send the menu to my Telegram**: four buttons appear under the chat box.
 
 - **📋 Positions**: each open position with its quantity, average, last price and P&L, and a **Close** button. A position with a stoploss the desk manages (a Pro Scalper trade or a chart order) also gets **Stoploss to cost**.
 - **📊 P&L**: the running P&L of each open position and the total, taken when you ask. On Live it also shows your broker's own day M2M (closed positions included).
@@ -824,7 +851,7 @@ The same bot can close positions, show P&L and place your saved orders. Turn it 
 List the days NSE is closed, one per line as `YYYY-MM-DD`. On those days the top bar shows **Holiday**, orders are refused and algos do not run.
 
 - **Add the fixed-date holidays** fills in the five that never move (26 Jan, 1 May, 15 Aug, 2 Oct, 25 Dec) for this year and next.
-- The festival holidays change every year. The desk reads NSE's own list once a week and uses it together with this one. If NSE refuses the desk (common on a cloud server), Settings → Alerts says the list could not be loaded: then paste the *trading holidays* from nseindia.com → Resources → Holidays once a year and Save.
+- The festival holidays change every year. The desk reads NSE's own list once a week and uses it together with this one. If NSE refuses the desk (common on a cloud server), Settings → Alerts and Telegram says the list could not be loaded: then paste the *trading holidays* from nseindia.com → Resources → Holidays once a year.
 - The note under the box warns when the current year looks incomplete (NSE usually has about 15).
 
 A holiday missing from both lists is treated as a normal day: the desk will try, and the broker will reject the orders.
@@ -838,7 +865,7 @@ Adds a second step to signing in: a code from an authenticator app on your phone
 ![Setting up two-factor sign-in](img/21-two-factor.png)
 
 1. Install an authenticator app (Google Authenticator, Microsoft Authenticator, Authy, 1Password).
-2. In Settings → **Two-factor sign-in**, type your desk password and press **Set up two-factor**.
+2. In Settings → **Sign-in and devices**, type your desk password and press **Set up two-factor**.
 3. Scan the QR code with the app (or type the key shown under it).
 4. Enter the 6-digit code the app shows and press **Turn on**.
 5. **Save the eight recovery codes** shown next, somewhere other than your phone. They are shown once. Each works one time in place of a code.
@@ -856,7 +883,7 @@ Sign in with your phone's or laptop's fingerprint, face or screen-lock PIN: no p
 **Add one** (on each device you use):
 
 1. Open the desk on that device, signed in as usual.
-2. Settings → **Passkeys**: give it a name ("My phone"), type your desk password, press **Add a passkey on this device**.
+2. Settings → **Sign-in and devices** → Passkeys: give it a name ("My phone"), type your desk password, press **Add a passkey on this device**.
 3. The phone or browser asks for your fingerprint, face or PIN. Done.
 
 **Sign in:** on the sign-in page press **Sign in with a passkey** and confirm with your fingerprint, face or PIN.
@@ -873,7 +900,7 @@ Sign in with your phone's or laptop's fingerprint, face or screen-lock PIN: no p
 
 Choose the broker the desk trades through. **Zerodha Kite** is the tested broker. **Upstox, Dhan, Angel One, Fyers and Groww** are experimental: they are built on each broker's published API but have not yet been run against a live account. Use them in Paper mode first, compare holdings, positions and prices with your broker's own app, and check every live order there.
 
-Pick the broker, fill in its fields and press **Save settings**. Secret fields show only their last four characters once saved; leave them empty to keep the saved value. Then on the **Trade** tab press **Connect**, then **Log in to …**.
+Pick the broker, fill in its fields and press **Save**. Secret fields show only their last four characters once saved; leave them empty to keep the saved value. Then on the **Trade** tab press **Connect**, then **Log in to …**.
 
 | Broker | What to enter | Signing in |
 |---|---|---|
@@ -901,7 +928,7 @@ The simplest way to use Kite, and the one to use on the desktop app. TradeSetu t
 
 1. Open developers.kite.trade, sign in and create an app (or open yours).
 2. Set the app's **Redirect URL** to the address shown in the panel. On the desktop app it is `http://127.0.0.1:47800/broker/callback`; on a server it is your desk's address followed by `/broker/callback`.
-3. Copy the app's **API key** and **API secret** into the panel and press **Save settings**. The secret then shows only its last four characters, and stays in the settings file on this computer.
+3. Copy the app's **API key** and **API secret** into the panel and press **Save**. The secret then shows only its last four characters, and stays in the settings file on this computer.
 4. On **Trade** press **Connect**, then **Log in to Kite**.
 
 **One login a day.** Kite's login lasts until 6 AM the next morning. TradeSetu saves it the moment you log in (`kite-session.json` in its folder, readable only by you), so closing and reopening the app, or restarting the server, does not ask again. Orders, algos, charts, F&O and the margin calculator all use that one login. You are asked again only after 6 AM, after **Log out of Kite**, or if Zerodha ends the session (for example after you change your password or log out of all apps).
@@ -1621,7 +1648,7 @@ Enter at a time you choose and exit at a time you choose on the **next trading d
 - The F&O algo never uses a contract that expires on the entry day: on expiry day it takes the next expiry (the next month's future).
 - A stoploss or target the next morning closes that trade only; that day's new entry still happens.
 - If the desk was off at the exit time, it closes the trade as soon as it runs again.
-- **Settings → Trade window** (default 09:30-15:00) applies when it is enforced: a 15:15 entry is then held back. The algo shows a note when you create it. Widen the window, turn it off, or choose an entry time inside it.
+- **Settings → Trading rules → Trade hours** (default 09:30-15:00) applies when it is enforced: a 15:15 entry is then held back. The algo shows a note when you create it. Widen the window, turn it off, or choose an entry time inside it.
 - Option strategies in the backtest use modelled premiums (India VIX), and real ones only where the live chain recorder saved them. A stock's options and futures need the F&O list refreshed from Kite (F&O tab).
 
 ### AI scan: find a winning strategy across an index
@@ -1803,7 +1830,7 @@ The backtest trades the index itself (points before costs: does the rule have an
 - It reads the index's candles each time one closes, and watches the stoploss and target on the live index price. The card shows both levels.
 - It holds overnight. At the exit time on expiry day it moves to the next month's contract and keeps the same stoploss and target.
 - **Maximum loss** works as well and starts at 0 (none), so the algo follows the strategy alone, as the backtest does.
-- **Settings → Trade window** (09:30-15:00 unless changed) also holds its entries. A signal outside the window is missed, not delayed. To follow the backtest, widen the window to 09:15-15:30.
+- **Settings → Trading rules → Trade hours** (09:30-15:00 unless changed) also holds its entries. A signal outside the window is missed, not delayed. To follow the backtest, widen the window to 09:15-15:30.
 
 ### Option strategies: straddles, condors, spreads, hedges
 
@@ -1850,7 +1877,7 @@ Signal mode needs a bullish or bearish preset: your own legs started from a spre
 
 Press **Leg settings** on a leg to give that leg its own:
 
-- **Entry time** and **Exit time**: for intraday only. The leg is bought or sold at its own entry time, at the strike that is ATM+n **at that time**, and closed at its own exit time while the other legs stay. Example: sell the ATM call at 10:00 and buy it back at 13:00, while the put runs 09:20 to 15:15. A leg's own times replace the strategy's for that leg, earlier or later, inside market hours (09:15-15:29). The position opens at the first leg's entry time and ends at the last leg's exit time; the strategy's **Entry time** and **Exit time** apply only to legs left blank, so when every leg has its own times they are not used. A bought leg that enters after, or leaves before, a sale of its type is allowed, with a warning in the backtest result and in **Preview entry now**: for that time the sale is uncovered and needs far more margin. Live, such an algo starts only with **Allow naked F&O shorts** on in Settings. Live entries also follow **Settings → Trade window** (09:30-15:00 unless you change it): a leg due at 09:21 waits until the window opens. **Preview entry now** warns about such a time; widen the window or turn it off if you want the 09:21 entry.
+- **Entry time** and **Exit time**: for intraday only. The leg is bought or sold at its own entry time, at the strike that is ATM+n **at that time**, and closed at its own exit time while the other legs stay. Example: sell the ATM call at 10:00 and buy it back at 13:00, while the put runs 09:20 to 15:15. A leg's own times replace the strategy's for that leg, earlier or later, inside market hours (09:15-15:29). The position opens at the first leg's entry time and ends at the last leg's exit time; the strategy's **Entry time** and **Exit time** apply only to legs left blank, so when every leg has its own times they are not used. A bought leg that enters after, or leaves before, a sale of its type is allowed, with a warning in the backtest result and in **Preview entry now**: for that time the sale is uncovered and needs far more margin. Live, such an algo starts only with **Allow naked F&O shorts** on in Settings. Live entries also follow **Settings → Trading rules → Trade hours** (09:30-15:00 unless you change it): a leg due at 09:21 waits until the window opens. **Preview entry now** warns about such a time; widen the window or turn it off if you want the 09:21 entry.
 - **Stoploss**, **Target** and **Trailing stoploss** (each move of X moves the stoploss Y), in **₹ on the option price** or **% of the entry price**. Example: sold at ₹120 with a ₹30 stoploss, the leg is bought back at ₹150; with a trail of ₹10 by ₹5, at ₹100 (₹20 lower) the stoploss is ₹140. These work in every mode.
 - **Re-enter after stoploss** and **Re-enter after target**: up to 5 times, when the premium comes back to the entry premium, straight away at a new strike, or straight away at the same strike, after the minutes you set.
 - **Enter on a range breakout** (intraday): the leg watches the high and low of its own option price, or of the index, from its entry time until the time you set, and enters when the price then goes above the high or below the low.
@@ -2343,7 +2370,7 @@ It never opens a trade, starts an algo, changes its size or settings, goes live,
 - An F&O algo past 80% of its maximum loss is flagged (it closes itself at the maximum).
 - Live algos running with no daily loss limit are flagged.
 
-**AI review** (optional). In market hours, every few minutes (15 by default), the algos' state goes to the AI service in Settings → AI, which answers with actions from the list above. Its answer is checked: only those four actions, only algos that are running, a reason for each; anything else is refused and logged. The AI acts at most **Most AI actions a day** times (3 by default); after that its answers become suggestions. Treat it as a second opinion: a language model can be wrong, and its trading judgement cannot be backtested honestly, so run it on paper first. Each review is one request to your AI service.
+**AI review** (optional). In market hours, every few minutes (15 by default), the algos' state goes to the AI service in Settings → AI service, which answers with actions from the list above. Its answer is checked: only those four actions, only algos that are running, a reason for each; anything else is refused and logged. The AI acts at most **Most AI actions a day** times (3 by default); after that its answers become suggestions. Treat it as a second opinion: a language model can be wrong, and its trading judgement cannot be backtested honestly, so run it on paper first. Each review is one request to your AI service.
 
 Every step, carried out or not, is listed under **What it did** with the reason. **Check now** runs the fixed rules at once; **Ask the AI now** runs one AI review.
 
@@ -2519,7 +2546,7 @@ What it does with real money:
 
 Things to know before using real money:
 
-- One NIFTY lot (65) of a ₹90 option is about ₹5,850, plus charges. Your **Max order value** and **Max orders per day** in Settings apply. The kill switch stops new buys, not the sells.
+- One NIFTY lot (65) of a ₹90 option is about ₹5,850, plus charges. Your **Biggest order** and **Orders a day** in Settings → Trading rules apply. The kill switch stops new buys, not the sells.
 - Kite must be logged in when the options are chosen, through the day (to buy) and at the selling time. The GTT protects the stoploss without a login; the sell does not happen without one, and is made as soon as you log in.
 - A price that opens below the stoploss is sold by the GTT near the opening price, which can be far below the stoploss. A GTT sell that does not fill at its limit stays open at Kite: check Kite's order book when you get a "GTT stoploss fired" alert.
 - Alerts and Telegram say **(LIVE)** for every real buy and sell. **Results** shows paper and live trades separately; the **Mode** column marks each trade.
@@ -2529,14 +2556,14 @@ Things to know before using real money:
 
 Algos → **Crypto (Delta)** runs one strategy on one Delta Exchange India perpetual future: BTCUSD, ETHUSD, gold as **XAUTUSD** or **PAXGUSD** (1 contract = 0.001 troy ounce), or any other perpetual Delta lists. It runs around the clock, weekends too.
 
-1. **Settings → Delta Exchange India.** Paste the API key and secret from india.delta.exchange → Account → API Keys. Give the key **Trading** permission and whitelist the IP address of the computer or server the desk runs on; Delta refuses the key from any other address and the error names the address it saw. Keys from Delta Global do not work. Keys from Delta's demo account work only with **Testnet** ticked. Enter **Delta's rupee rate** (rupees per US dollar, from Delta's deposit or wallet screen). Paper algos need no key.
+1. **Settings → Broker → Delta Exchange India.** Paste the API key and secret from india.delta.exchange → Account → API Keys. Give the key **Trading** permission and whitelist the IP address of the computer or server the desk runs on; Delta refuses the key from any other address and the error names the address it saw. Keys from Delta Global do not work. Keys from Delta's demo account work only with **Testnet** ticked. Enter **Delta's rupee rate** (rupees per US dollar, from Delta's deposit or wallet screen). Paper algos need no key.
 2. **Algos → Crypto (Delta) → New crypto algo.** Pick the contract, strategy and candle. **Trade**: Buy only, Sell (short) only, or Buy and Sell (short), which is long on a buy signal and short on a sell signal. **Budget** is the margin in rupees; with **Leverage** it decides the number of contracts, shown under the box. A budget below one contract's margin is reported, never rounded up.
 3. **Exit rules.** Stoploss and Target are % of the entry price: at 5x leverage a 1% move is 5% of the margin. The form shows both in rupees. A stoploss that would come after liquidation is refused. The **Daily loss limit** (₹) closes the position and stops new trades until midnight.
 4. Start on **Paper**. Paper fills at Delta's mark price and pays Delta's taker fee plus 18% GST. Funding is not simulated.
 
 How it trades: the algo reads each finished candle from Delta and opens a trade only on a **new** signal. A signal that has already stood for a while is not bought, and neither is one missed while the desk was off. An exit or opposite signal closes the position whenever it is seen. Live, the Stoploss and Target are placed on Delta as the position's bracket, so Delta closes the position even with the desk off. If Delta refuses the bracket, the desk watches the mark price and closes the position itself. A close done on Delta is booked on the next check.
 
-Live safety: Settings → Live orders must be on, and you type the arming phrase. Delta keeps one position per contract, so only one live algo may trade a contract. Do not trade that contract by hand: the algo compares its position with Delta's on every check and stops if they differ. Run live algos on one desk only (the server or this computer). P&L is shown in rupees at the rate in Settings. Crypto gains are taxed at 30% with 1% TDS, and losses cannot be set off. Ask your CA how futures are treated.
+Live safety: Settings → Trading rules → Allow live orders must be on, and you type the arming phrase. Delta keeps one position per contract, so only one live algo may trade a contract. Do not trade that contract by hand: the algo compares its position with Delta's on every check and stops if they differ. Run live algos on one desk only (the server or this computer). P&L is shown in rupees at the rate in Settings. Crypto gains are taxed at 30% with 1% TDS, and losses cannot be set off. Ask your CA how futures are treated.
 
 **Delta elsewhere in the app.**
 - **Charts → Delta India.** Delta perpetuals (BTCUSD, ETHUSD, XAUTUSD, PAXGUSD and the rest), priced in US dollars. The forming candle streams live from Delta's WebSocket (1m to 1D; the weekly chart refreshes every 15 seconds). Charts always show the real market, even with Testnet ticked. Replay is not available for Delta yet.
@@ -2686,7 +2713,7 @@ With either premium choice the ticket shows where the stoploss and target land a
 | **Close open trades when the daily loss limit is reached** | on | Also closes what is open at that moment. |
 | **Most lots in one order** | 2 | |
 | **Most open lots at once** | 4 | |
-| **Most trades a day** | 0 (no limit) | Settings → orders a day still counts; a split order counts each part. |
+| **Most trades a day** | 0 (no limit) | Settings → Trading rules → Orders a day still counts; a split order counts each part. |
 | **Pause after this many losses in a row** | 3, for 10 minutes | A short break after a run of losing trades. 0 never pauses. |
 | **Ask before each order** | on | |
 
