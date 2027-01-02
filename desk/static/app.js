@@ -432,13 +432,18 @@
   const strategyLists = new Map();
   function strategyOptions(select, keep = () => true, withOwn = false) {
     strategyLists.set(select, [keep, withOwn]);
-    const current = select.value, list = state.app.strategies.filter((s) => keep(s) && (s.futures_only ? withOwn === "futures" : withOwn === true || !s.own_levels));
+    const current = select.value, kept = (s) => keep(s) && (s.futures_only ? withOwn === "futures" : withOwn === true || !s.own_levels);
+    select.replaceChildren(...strategyGroups(kept));
+    if (state.app.strategies.some((s) => s.key === current && kept(s))) select.value = current;
+  }
+  /** The strategies ``keep`` passes, as a pick list's groups: the user's own first, then by style. */
+  function strategyGroups(keep) {
+    const list = state.app.strategies.filter(keep);
     const group = (label, items) => (items.length ? h("optgroup", { label }, items.map((s) => h("option", { value: s.key, text: s.name }))) : null);
     const styles = [["Legend", "Market legends"], ["Trend", "Trend following"], ["Breakout", "Breakout"], ["Swing", "Swing trading"],
       ["Mean reversion", "Mean reversion (sideways markets)"], ["Scalping", "Scalping & intraday (1-15 min candles)"], ["Overnight", "Buy today, sell tomorrow"], ["Machine learning", "Machine learning"], ["Baseline", "Baseline"], ["Other", "Other"]];
-    select.replaceChildren(...[group("My strategies", list.filter((s) => s.custom)),
-      ...styles.map(([key, label]) => group(label, list.filter((s) => !s.custom && (s.style || "Other") === key)))].filter(Boolean));
-    if (list.some((s) => s.key === current)) select.value = current;
+    return [group("My strategies", list.filter((s) => s.custom)),
+      ...styles.map(([key, label]) => group(label, list.filter((s) => !s.custom && (s.style || "Other") === key)))].filter(Boolean);
   }
   // A strategy's settings as form fields: a number, or a pick list where the setting has choices; the technical ones
   // under Advanced. ``only`` limits a setting's choices ({ direction: [1] }).
@@ -500,7 +505,7 @@
   // -- one Backtest screen: what to test, then one set of dates and capital ----------------
 
   const BT_PANES = { strategy: "#bt-strategy", aiscan: "#bt-aiscan", structures: "#bt-structures", options: "#bt-options", prevday: "#bt-prevday", emaretest: "#bt-emaretest", futures: "#bt-futures", delta: "#bt-delta",
-    optimise: "#bt-optimise", portfolio: "#bt-portfolio", agents: "#bt-agents", pairs: "#bt-pairs", signal: "#bt-signal" };
+    optimizer: "#bt-optimizer", optimise: "#bt-optimise", portfolio: "#bt-portfolio", agents: "#bt-agents", pairs: "#bt-pairs", signal: "#bt-signal" };
   const BT_SHARED = ["#form-bt", "#form-sbt", "#form-obt", "#form-pdbt", "#form-erbt", "#form-fbt"];     // these take From, To and Capital from the top
 
   function syncSharedDates() {
@@ -515,6 +520,7 @@
     const result = $("#bt-result");
     if ($(BT_PANES[kind]).contains(result) === false) result.hidden = true;
     if (kind === "structures" && result.hidden) $("#sbt-setup").hidden = false;      // its result went to another backtest
+    if (kind === "optimizer") optimizer.show();
   }
 
   $("#bt-what").addEventListener("change", (event) => showBacktestPane(event.target.value));
@@ -534,6 +540,9 @@
   const strategyUi = window.deskStrategy({ $, $$, h, inr, inr2, api, busy, showError, SERIES_CHOICES, seriesWord, strikeWords });
   const strategyResult = window.deskStrategyResult({ $, $$, h, inr, inr2, rupees, pct, table, tone, stepsText, addsText, drawChart });
   const strategyName = (key) => ((state.app.strategies.find((x) => x.key === key) || {}).name || key);
+  // The strategy optimizer's pages (static/optimizer.js).
+  const optimizer = window.deskOptimizer({ $, $$, h, api, state, inr, rupees, busy, download, strategyGroups, reloadStrategies: () => reloadStrategies(), refreshAlgos: () => refreshAlgos(), refreshFnoAlgos: () => refreshFnoAlgos(),
+    algoName: (text) => algoName(text), openAlgos: (kind) => { selectTab("algos"); $(`#algo-kind button[data-kind=${kind}]`).click(); } });
   const algoPnl = window.deskAlgoPnl({ h, inr, inr2, tone, table });       // static/algo-pnl.js
   let sbtPage = null, fnoPage = null;                   // the two setup pages, made in startStructures and startFnoAlgos
 
@@ -1925,6 +1934,9 @@
     $("#form-palert").closest(".panel").hidden = featureOff("alerts");
     $("#tgc-panel").hidden = featureOff("tg");
     $("#mcx-rules").hidden = featureOff("mcx");
+    const what = $("#bt-what"), tuner = $('option[value="optimizer"]', what);
+    tuner.hidden = tuner.disabled = featureOff("optimizer");
+    if (tuner.disabled && what.value === "optimizer") { what.value = "strategy"; what.dispatchEvent(new Event("change")); }
     applyMarkets();
     const open = $$("section.tab").find((x) => !x.hidden);
     if (open && tabOff(open.id.slice(4))) selectTab(firstPage());

@@ -60,6 +60,7 @@ The screenshots use sample data, not real prices.
    - [Positional (swing) backtests](#positional-swing-backtests)
    - [Buy today, sell tomorrow (BTST / STBT)](#buy-today-sell-tomorrow-btst--stbt)
    - [AI scan](#ai-scan-find-a-winning-strategy-across-an-index)
+   - [Strategy optimizer: test 1,000 variations](#strategy-optimizer-test-1000-variations)
    - [Optimise a strategy (walk-forward)](#optimise-a-strategy-walk-forward)
    - [Pair trading: two stocks that move together](#pair-trading-two-stocks-that-move-together)
    - [Test a stock-picking signal across an index](#test-a-stock-picking-signal-across-an-index)
@@ -89,10 +90,14 @@ The screenshots use sample data, not real prices.
 
 ---
 
+## What's new (2 January 2027)
+
+- **Strategy optimizer**: takes one strategy, tests up to 3,000 variations of it (other numbers, candle sizes, stoploss, risk:reward, and extra filters), and shows the few that still made money on months they had never seen. Backtest → **What to test** → **Strategy optimizer**. See [Strategy optimizer](#strategy-optimizer-test-1000-variations).
+
 ## What's new (1 January 2027)
 
 - **New Settings page**: nine short sections in a list on the left (on a phone, one list, then one section at a time). Each section shows how it stands now. A change is saved at once; only **Broker** and **AI service** have a **Save** button. See [Settings](#3-settings).
-- **Switch off what you do not use** (Settings → **Features**): 25 features, each with its own switch, and one-tap picks for **Options only** and **Shares only**. Off hides its pages and stops its work in the background. See [Features](#features-switch-off-what-you-do-not-use).
+- **Switch off what you do not use** (Settings → **Features**): every feature has its own switch, and one-tap picks for **Options only** and **Shares only**. Off hides its pages and stops its work in the background. See [Features](#features-switch-off-what-you-do-not-use).
 
 ## What's new (31 December 2026)
 
@@ -1437,6 +1442,7 @@ Everything is on one screen. At the top, **What to test** picks the kind of back
 | **Option strategy** (straddle, strangle, iron condor…) | [Option strategies](#option-strategies-straddles-condors-spreads-hedges) |
 | **Buy index options: calls or puts** | [Options buying backtest](#options-buying-backtest-simulated) |
 | **Index futures** | [Index futures backtest](#index-futures-backtest) |
+| More tools: **Strategy optimizer** | [Strategy optimizer](#strategy-optimizer-test-1000-variations) |
 | More tools: **Find the best settings**, **ETF portfolios**, **AI agents' ratings** | [Optimise](#optimise-a-strategy-walk-forward), [Portfolios](#portfolios-ray-dalios-all-weather), [AI agents](#ai-agents-backtest) |
 
 1. Choose **Stocks**, then enter the **Stock**, the **Candle** size and the **Trade type**: **Intraday** (buy and sell the same day) or **Positional** (hold for days). Day candles are always positional.
@@ -1669,6 +1675,36 @@ Verdicts: **Beats buy and hold**, **Works** (passed, but holding the same stocks
 **Download Excel** gives a colour-coded workbook: the ranking (Summary), the method and caveats (Read me), each stock, the stoploss and target trials, every backtest run, and stocks left out. The explanation is written from the numbers by fixed rules; no AI model invents figures.
 
 Notes: day candles only (intraday across 50+ stocks would hit the broker's history limits, three requests a second on Kite). Prices come from your broker when it is signed in, else Yahoo, and are saved, so a second scan of the same dates loads faster. A Nifty 50 scan at the Standard search is about 12,000 backtests and takes a few minutes; it runs in the background and **Stop** keeps what was tested so far. Today's index members are the stocks that did well enough to be in it, so every past result is flattered (survivorship). Set `DESK_SCAN_WORKERS` to change how many processor cores it uses (default: all but one, at most 4).
+
+### Strategy optimizer: test 1,000 variations
+
+Backtest → **What to test** → **Strategy optimizer**. It takes one strategy, changes it in many ways, and tells you which changes, if any, held up. It works on stocks and index futures. Options are not covered yet.
+
+![Strategy optimizer: the best variations failed on the locked months (made-up prices)](img/46-strategy-optimizer.png)
+
+1. **Strategy to improve.** Choose a built-in or saved strategy, or the example **9 EMA crosses VWAP**. Choose the stock or index, candle size, dates, and the stoploss and target you use now. Your strategy as it is gets tested too, so you can compare.
+2. **Settings to change.** Tick what may change; **Edit the ranges** sets From, To and Step. For the example: EMA length, candle size, stoploss, **Risk:reward** (1:2 on a 0.5% stoploss sells at +1%), a fixed target, no target, and the last time for a new trade.
+3. **Filters to try adding.** One more condition before a trade is taken, such as *Above 200 EMA* or *Volume above average*. Each is tried with and without, at most 2 at a time. The strategy's own rules always stay.
+4. Choose **300**, **1,000** or **3,000** variations and press **Start testing**. You can leave the page. **Stop and show results so far** ends it early.
+
+**How a winner is chosen.** With a thousand tries, some variation always looks good by luck. So the dates are split:
+
+- **Choosing part** (the first 70%): all variations are compared here. One needs at least 30 trades, a profit after charges, and similar settings that also made money.
+- **Locked part** (the last 30%): only the best 5 are tested here, once. **Passed** means it made money there too, without a much deeper fall. Judge a variation by this column.
+- **Other stocks** shows on how many others the same variation made money.
+- **Chance that the best pick is luck**: above 50%, do not trust the winner, even if it passed.
+
+**Nothing held up** is a common and useful answer. The page says why, and what to try. More variations do not mean a better winner: 3,000 tries find more lucky ones than 300.
+
+Good to know:
+
+- **Each run on the same stock and dates makes a pass worth less**, because you have seen those months. The page counts the runs and warns from the second one.
+- **Create paper algo** is on each variation that passed. The algo is made on paper and stopped; you start it. Index futures algos read day candles, so a futures variation on smaller candles is saved as a strategy instead.
+- **Enough history matters.** Without a broker login, small candles go back only about 60 days, which is too short. It needs 90 trading days, and a year or more to mean much.
+- **VWAP and volume need candles with volume.** An index has none, so those strategies run on index futures only for the life of the current contract.
+- It does not run while the market is open and an algo is live, so it cannot slow an order down.
+- **Download in Excel** has every variation tested. The last 20 runs are kept.
+- Do not need it? Switch it off in Settings → **Features**.
 
 ### Optimise a strategy (walk-forward)
 

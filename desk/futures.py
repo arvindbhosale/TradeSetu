@@ -112,7 +112,7 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
     params = BacktestParams(capital=capital, risk_free_rate_pct=risk_free_rate_pct, intraday=intraday,
                             positional=intraday and positional, trade_start=trade_start, trade_end=trade_end, square_off=square_off)
     params.validate()
-    stamps = bars.index
+    index = stamps = bars.index
     opens, highs, lows, closes = (bars[c].to_numpy(float) for c in ("Open", "High", "Low", "Close"))
     if levels is not None:
         levels = levels.reindex(stamps)
@@ -297,11 +297,13 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
             add_more(i, at * (1 + slip) if pos > 0 else at * (1 - slip))
 
     fmt = "%Y-%m-%d %H:%M" if intraday else "%Y-%m-%d"
+    stamps = list(index)           # plain timestamps from here on: an index read one by one is slow
+    midnights = list(index.normalize()) if roll_at else []
     for i in range(len(bars)):
         stamp = stamps[i]
         # 1. the roll: continuous prices jump by the basis on the first day after an expiry
-        if pos and stamp.normalize() in roll_at and i > 0:
-            basis = closes[i - 1] * carry_pct / 100 * roll_at[stamp.normalize()] / 365
+        if pos and roll_at and i > 0 and midnights[i] in roll_at:
+            basis = closes[i - 1] * carry_pct / 100 * roll_at[midnights[i]] / 365
             charge = fee("SELL", closes[i - 1]) + fee("BUY", closes[i - 1] + basis)
             cash -= charge
             total_charges += charge
@@ -390,10 +392,10 @@ def run_futures(bars: pd.DataFrame, signal: pd.Series, *, underlying: str, lot_s
             trade["adds"], trade["average_price"] = list(added), round(entry, 2)
         trades.append(trade)
 
-    curve = pd.Series(equity, index=stamps)
+    curve = pd.Series(equity, index=index)
     hold = capital * bars["Close"] / bars["Close"].iloc[0]
     if intraday:
-        day = stamps.normalize()
+        day = index.normalize()
         curve, hold = curve.groupby(day).last(), hold.groupby(day).last()
         in_market = int(round(in_market / len(bars) * len(curve)))
     metrics = _metrics(curve, trades, params, total_charges, in_market)

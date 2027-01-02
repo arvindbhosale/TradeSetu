@@ -9,6 +9,7 @@ DNS-rebinding page fails the Host check.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hmac
 import html
 import json
@@ -3939,6 +3940,210 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
         job = runner.submit("optimise", f"Optimise {strategy.name} on {canonical}", work)
         return {"job": job.view()}
 
+    # -- strategy optimizer (Backtest > Strategy optimizer) --------------------------------------------------
+
+    optimizer_opened, optimizer_speed = home() / "optimizer_runs.json", home() / "optimizer_speed.json"
+
+    def optimizer_busy() -> str:
+        """Why no variation may be tested now: the market is open and a live algo needs the computer. Empty when it may."""
+        now = desk._now()
+        if not market.is_trading_day(now) or not market.OPEN <= now.time() < market.CLOSE:
+            return ""
+        names = everything_live()
+        return (f"The market is open and {names[0]} is running live{f' with {len(names) - 1} more' if len(names) > 1 else ''}. "
+                f"The optimizer waits, so it cannot slow an order down. Start it after 15:30.") if names else ""
+
+    def optimizer_base(payload: dict):
+        """(the strategy to improve, index future or stock, positional or not), checked."""
+        from . import options as opt, variants
+        kind = str(payload.get("kind", "stock"))
+        if kind not in ("stock", "futures"):
+            raise ValueError("Test on a stock or an index future")
+        interval = str(payload.get("interval", "5m"))
+        if interval not in data.INTERVALS:
+            raise ValueError(f"interval must be one of {', '.join(data.INTERVALS)}")
+        positional = trade_type_of(payload, interval) == "positional"
+        if kind == "futures" and str(payload.get("underlying", "")).upper() not in opt.SPOT:
+            raise ValueError(f"Choose an index: {', '.join(opt.SPOT)}")
+        now = payload.get("now") or {}                  # the strategy's own stoploss and target today
+        if not isinstance(now, dict):
+            raise ValueError("now must be an object")
+        levels = [_number(now, key, 0.0) for key in ("stop", "target", "rr")]
+        if not 0 <= levels[0] <= 50 or not 0 <= levels[1] <= 50 or not 0 <= levels[2] <= 20:
+            raise ValueError("Stoploss and target must be 0 to 50%, and risk:reward at most 1:20")
+        if levels[1] and levels[2]:
+            raise ValueError("Set a target or a risk:reward, not both")
+        params = payload.get("strategy_params")
+        if params is not None and not isinstance(params, dict):
+            raise ValueError("strategy_params must be an object")
+        return variants.base(library, str(payload.get("strategy", "")), params, interval, futures=kind == "futures",
+                             shorts=kind == "futures" and payload.get("direction") == "both", stop=levels[0],
+                             target=levels[1], rr=levels[2]), kind, positional
+
+    def optimizer_locked(payload: dict) -> tuple[str, str, str, list[dict]]:
+        """(instrument, first locked day, last day, earlier runs that opened about the same locked months)."""
+        from . import stratopt
+        start, end = date_of(payload.get("start"), "Start date"), date_of(payload.get("end"), "End date")
+        if end <= start:
+            raise ValueError("End date must be after the start date")
+        name = (str(payload.get("underlying", "")).upper() if payload.get("kind") == "futures"
+                else symbol_of(payload.get("symbol")))
+        first, last = pd.Timestamp(start), min(pd.Timestamp(end), pd.Timestamp(desk._now().date()))
+        cut = (first + (last - first) * (1 - stratopt.LOCKED_PCT / 100)).strftime("%Y-%m-%d")
+        return name, cut, end, stratopt.opened_before(optimizer_opened, name, cut, end)
+
+    features.describe("optimizer", lambda: [{"name": j["title"], "note": "testing now: it is stopped and its results are lost",
+                                             "holds": False} for j in scan_runner.list() if j["kind"] == "optimizer"
+                                            and j["status"] in ("queued", "running")])
+
+    @app.get("/api/optimizer/options")
+    def optimizer_options():
+        from . import options as opt, stratopt, variants
+        return {"examples": [{"key": k, "name": v["name"]} for k, v in variants.EXAMPLES.items()], "tests": stratopt.TESTS,
+                "max_filters": stratopt.MAX_FILTERS, "locked_pct": stratopt.LOCKED_PCT, "min_trades": stratopt.MIN_TRADES,
+                "max_values": variants.MAX_VALUES, "underlyings": list(opt.SPOT), "workers": _scan_workers(),
+                "speed": _read_json(optimizer_speed, {}).get("per_candle", 4.5e-6), "busy": optimizer_busy()}
+
+    @app.post("/api/optimizer/setup")
+    def optimizer_setup(payload: dict):
+        """What can be changed about the chosen strategy, in the words and with the first ranges the page shows."""
+        from . import variants
+        payload = body_of(payload)
+        base, _, positional = optimizer_base(payload)
+        found = optimizer_locked(payload) if payload.get("start") and (payload.get("symbol") or payload.get("kind") == "futures") else None
+        plan = base.plan
+        cfg = settings.all()
+        return {"name": base.name, "words": base.words(), "settings": [s.view() for s in base.settings_cache()],
+                "filters": base.filters(), "room": base.room(), "needs_volume": base.needs_volume(),
+                "plan": {k: plan[k]["kind"] != "none" for k in ("stop", "target")} if plan else None,
+                "can_sell_short": variants.can_sell_short(library, base.key),
+                "until": None if positional or base.interval == "1d" or not base.room() else cfg["trade_end"],
+                "opened_before": [{k: r[k] for k in ("strategy", "at")} for r in found[3]] if found else [],
+                "busy": optimizer_busy()}
+
+    @app.post("/api/optimizer")
+    def optimizer_start(payload: dict):
+        from . import options as opt, stratopt, variants, xlsxexport
+        payload = body_of(payload)
+        if (why := optimizer_busy()):
+            raise ValueError(why)
+        base, kind, positional = optimizer_base(payload)
+        tests = payload.get("tests", 1000)
+        if isinstance(tests, bool) or tests not in stratopt.TESTS:
+            raise ValueError(f"Test {', '.join(f'{n:,}' for n in stratopt.TESTS)} variations")
+        instrument, _, end, before = optimizer_locked(payload)
+        start = date_of(payload.get("start"), "Start date")
+        cfg = settings.all()
+        intraday = base.interval != "1d" and not positional
+        axes = stratopt.axes_of(base, payload, trade_end=cfg["trade_end"] if intraday else None)
+        filters, most = stratopt.filters_of(base, payload, any(a["key"] == "until" for a in axes))
+        space = stratopt.Space(base, axes, filters, most)
+        if space.size < 2:
+            raise ValueError("Nothing to test: tick at least one setting with more than one value, or one filter")
+        sizes = next((a["values"] for a in axes if a["key"] == "interval"), [])
+        sizes = [base.interval, *[i for i in sizes if i != base.interval]]
+        capital = _number(payload, "capital", cfg["paper_capital"])
+        window = {"trade_start": cfg["trade_start"], "trade_end": cfg["trade_end"], "square_off": cfg["square_off"]}
+        also = bool(payload.get("others"))
+        run = {"kind": kind, "capital": capital, "direction": "both" if base.shorts else "long", "holidays": sorted(market.HOLIDAYS),
+               "safe_pct": cfg["risk_free_rate_pct"]}
+        if kind == "stock":
+            run["stock"] = {"capital": capital, "slippage_bps": cfg["slippage_bps"], "risk_free_rate_pct": cfg["risk_free_rate_pct"],
+                            "exchange": "BSE" if instrument.endswith(".BO") else "NSE", "positional": positional, **window}
+            BacktestParams(**run["stock"], intraday=base.interval != "1d").validate()
+        else:
+            lots = int(_number(payload, "lots", 1))
+            if not 1 <= lots <= 50:
+                raise ValueError("Lots must be from 1 to 50")
+            run["futures"] = {"lots": lots, "capital": capital, "margin_pct": 12.0, "slippage_pct": 0.02, "carry_pct": 7.0,
+                              "positional": positional, "strategy_name": base.name,
+                              "risk_free_rate_pct": cfg["risk_free_rate_pct"], **window}
+
+        def candles(name: str, interval: str):
+            """(candles, futures settings of this index, a note on where the prices came from)"""
+            if kind == "stock":
+                bars, source = stock_bars(name, interval, start, end)
+                return bars, {}, source["note"]
+            front = next((c for c in derivatives.futures() if c["underlying"] == name), None)
+            bars, source, continuous = futures_candles(name, interval, start, end, front)
+            bars = bars[(bars.index >= pd_ts(start)) & (bars.index < pd_ts(end) + pd.Timedelta(days=1))]
+            lot = (front or {}).get("lot_size") or opt.LOT_DEFAULT.get(name, 50)
+            return bars, {"underlying": name, "lot_size": int(lot), "exchange": exchange_of(name), "continuous": continuous}, f"Prices: {source}."
+
+        def work(job):
+            began = time.monotonic()
+            job.progress = {"done": 0, "total": min(tests, space.size), "now": "Loading candles"}
+            bars = {}
+            for interval in sizes:
+                bars[interval], own, note = candles(instrument, interval)
+                job.log(note)
+                if kind == "futures":
+                    run["futures"].update(own)
+            dry = [k for k, b in bars.items() if "Volume" not in b or not b["Volume"].sum() > 0]
+            use = space
+            if dry:
+                if base.needs_volume():
+                    raise ValueError(f"{base.name} uses VWAP or volume, and the candles found for {instrument} have no volume "
+                                     f"(an index itself is not traded). Test it on a stock, or on index futures for the life of "
+                                     f"the current contract.")
+                kept = [f for f in filters if not variants.FILTERS[f][4]]
+                if len(kept) < len(filters):
+                    job.log("Left out the filters that need volume: these candles have none.")
+                    use = stratopt.Space(base, axes, kept, min(most, len(kept)))
+            bars, cut = stratopt.split(bars)
+            if kind == "futures":
+                need = float(bars[base.interval]["Close"].max()) * run["futures"]["lot_size"] * run["futures"]["lots"] * 0.12
+                if need > capital:
+                    raise ValueError(f"₹{capital:,.0f} does not cover the margin of {run['futures']['lots']} lot(s) of {instrument} "
+                                     f"(about ₹{need:,.0f}). Enter more capital.")
+            loaded = time.monotonic()
+            last = min(b.index[-1] for b in bars.values()).strftime("%Y-%m-%d")
+
+            def opened():
+                stratopt.remember_opening(optimizer_opened, instrument, cut.strftime("%Y-%m-%d"), last, base.name,
+                                          desk._now().strftime("%Y-%m-%d %H:%M"))
+
+            others = {}
+            if also:
+                names = [n for n in (stratopt.OTHER_STOCKS if kind == "stock" else opt.SPOT) if n != instrument][:5]
+                others = {n.removesuffix(".NS"): functools.lru_cache(maxsize=3)(lambda interval, n=n: candles(n, interval)[:2])
+                          for n in names}
+            result = stratopt.optimise(
+                base, use, bars, cut, run, tests=tests, others=others, on_open=opened, workers=_scan_workers(), log=job.log,
+                progress=lambda p: setattr(job, "progress", p), stopped=lambda: job.stop_requested,
+                cancelled=lambda: features.state("optimizer") == "off", blocked=lambda: bool(optimizer_busy()))
+            count = sum(len(b) for b in bars.values()) / len(bars)
+            if result["tested"] >= 100:
+                with contextlib.suppress(OSError):
+                    optimizer_speed.write_text(json.dumps({"per_candle": (time.monotonic() - loaded) * _scan_workers()
+                                                           / result["tested"] / count}))
+            result.update(kind=kind, instrument=instrument, interval=base.interval, trade_type="positional" if positional else "intraday",
+                          capital=capital, lots=run.get("futures", {}).get("lots"), direction=run["direction"],
+                          opened_before=[{k: r[k] for k in ("strategy", "at")} for r in before] if result["funnel"]["opened"] else [],
+                          slippage=f"{cfg['slippage_bps']:g} basis points" if kind == "stock" else "0.02%")
+            folder = home() / "optimizer"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{job.id}.xlsx").write_bytes(xlsxexport.optimizer_workbook(result, APP_NAME))
+            for old in sorted(folder.glob("*.xlsx"), key=os.path.getmtime)[:-20]:
+                old.unlink(missing_ok=True)
+            result.pop("rows")                          # every variation is in the workbook
+            result["workbook"] = f"/api/optimizer/{job.id}.xlsx"
+            job.log(f"Done in {round(time.monotonic() - began)} seconds")
+            return result
+
+        job = scan_runner.submit("optimizer", f"Optimize {base.name} on {instrument.removesuffix('.NS')}", work)
+        return {"job": job.view()}
+
+    @app.get("/api/optimizer/{job_id}.xlsx")
+    def optimizer_workbook(job_id: str):
+        if not re.fullmatch(r"[0-9a-f]{12}", job_id):
+            raise HTTPException(404, "no such run")
+        path = home() / "optimizer" / f"{job_id}.xlsx"
+        if not path.exists():
+            raise HTTPException(404, "That run's workbook is no longer kept. Run the optimizer again.")
+        return Response(path.read_bytes(), media_type=XLSX_TYPE,
+                        headers={"Content-Disposition": f'attachment; filename="strategy-optimizer-{job_id}.xlsx"'})
+
     # -- pair trading and the signal test (Backtest > More tools) ----------------------------------------
 
     @app.get("/api/pairs/options")
@@ -4460,6 +4665,40 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                f"stoploss in the entry candle) inside one candle and counted as the stoploss." if x["ambiguous"] else ".")))
         return result
 
+    def futures_candles(underlying: str, interval: str, start: str, end: str, front: dict | None, load_from: str | None = None,
+                        spot_only: bool = False):
+        """(candles, where from, True for continuous futures): the index future's own candles where Kite keeps them, else
+        the index's. ``spot_only``: the index's candles, from ``load_from``."""
+        import pandas as pd
+
+        from . import options as opt
+        load_from = load_from or start
+        stock = underlying not in opt.SPOT
+        spot_name = opt.SPOT.get(underlying) or f"NSE:{underlying}"
+        yahoo_name = opt.YAHOO_SPOT.get(underlying) or (f"{underlying}.NS" if stock else None)
+        bars, source, continuous = None, "", False
+        if kite.connected and front and not spot_only:
+            instrument = f"{front['exchange']}:{front['tradingsymbol']}"
+            with contextlib.suppress(KiteError, data.NoData):
+                if interval == "1d":
+                    bars = _kite_range_raw(kite, instrument, "1d", start, end, continuous=True)
+                    source, continuous = "Kite continuous futures (day candles)", True
+                else:
+                    contract = _kite_range_raw(kite, instrument, interval, start, end)
+                    if not contract.empty and contract.index[0] <= pd_ts(start) + pd.Timedelta(days=5):
+                        bars, source = contract, f"Kite, the {front['tradingsymbol']} contract's own candles"
+        if (bars is None or bars.empty) and kite.connected:
+            with contextlib.suppress(KiteError, data.NoData):
+                bars = _kite_range_raw(kite, spot_name, interval, load_from, end)
+                source = "Kite index candles (the basis is ignored)" if spot_only else ("Kite index candles as a proxy (Kite keeps intraday candles only for the live contract; "
+                          "the basis is ignored)" if interval != "1d" else "Kite index candles as a proxy (basis and rolls ignored)")
+        if (bars is None or bars.empty) and yahoo_name:
+            bars = data.bars_for(yahoo_name, interval, load_from, end, fetch=fetch)
+            source = "Yahoo index candles as a proxy (basis and rolls ignored). Log in to Kite for real futures prices"
+        if bars is None or bars.empty:
+            raise ValueError("No candles for this index. Log in to Kite (it has every index and its futures).")
+        return bars, source, continuous
+
     @app.post("/api/backtest/futures")
     def backtest_futures(payload: dict):
         import pandas as pd
@@ -4492,29 +4731,7 @@ def create_app(settings: Settings | None = None, kite: KiteMCP | None = None,
                 front = next((c for c in derivatives.chain(underlying) if c["type"] == "FUT"), None)
         else:
             front = next((c for c in derivatives.futures() if c["underlying"] == underlying), None)
-        spot_name = opt.SPOT.get(underlying) or f"NSE:{underlying}"
-        yahoo_name = opt.YAHOO_SPOT.get(underlying) or (f"{underlying}.NS" if stock else None)
-        bars, source, continuous = None, "", False
-        if kite.connected and front and not own:
-            instrument = f"{front['exchange']}:{front['tradingsymbol']}"
-            with contextlib.suppress(KiteError, data.NoData):
-                if interval == "1d":
-                    bars = _kite_range_raw(kite, instrument, "1d", start, end, continuous=True)
-                    source, continuous = "Kite continuous futures (day candles)", True
-                else:
-                    contract = _kite_range_raw(kite, instrument, interval, start, end)
-                    if not contract.empty and contract.index[0] <= pd_ts(start) + pd.Timedelta(days=5):
-                        bars, source = contract, f"Kite, the {front['tradingsymbol']} contract's own candles"
-        if (bars is None or bars.empty) and kite.connected:
-            with contextlib.suppress(KiteError, data.NoData):
-                bars = _kite_range_raw(kite, spot_name, interval, load_from, end)
-                source = "Kite index candles (the basis is ignored)" if own else ("Kite index candles as a proxy (Kite keeps intraday candles only for the live contract; "
-                          "the basis is ignored)" if interval != "1d" else "Kite index candles as a proxy (basis and rolls ignored)")
-        if (bars is None or bars.empty) and yahoo_name:
-            bars = data.bars_for(yahoo_name, interval, load_from, end, fetch=fetch)
-            source = "Yahoo index candles as a proxy (basis and rolls ignored). Log in to Kite for real futures prices"
-        if bars is None or bars.empty:
-            raise ValueError("No candles for this index. Log in to Kite (it has every index and its futures).")
+        bars, source, continuous = futures_candles(underlying, interval, start, end, front, load_from, spot_only=own)
         if stock:
             source = source.replace("index candles", "stock candles")
         levels = strategy.levels(bars, **strategy.resolve(payload.get("strategy_params"))) if own else None
@@ -5575,6 +5792,14 @@ def _exit_weekday(payload: dict) -> int | None:
     if not 0 <= day <= 4:
         raise ValueError("Exit day must be Monday to Friday, or blank for the expiry rule")
     return day
+
+
+def _read_json(path: Path, default):
+    try:
+        found = json.loads(path.read_text(encoding="utf-8"))
+        return found if isinstance(found, type(default)) else default
+    except (OSError, ValueError):
+        return default
 
 
 def _number(payload: dict, key: str, default: float) -> float:
